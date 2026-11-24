@@ -52,6 +52,7 @@ export class Daemon {
   readonly codexRollouts = new CodexRolloutTracker();
   readonly kimiQuota: KimiQuota;
   readonly claudeQuota = new ClaudeAccountQuota();
+  readonly agyQuota = new ClaudeAccountQuota();
   readonly uploads: UploadStore;
   private pollTimer: NodeJS.Timeout | undefined;
   private closing = false;

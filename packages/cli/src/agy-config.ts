@@ -9,7 +9,6 @@ export const AGY_EVENTS = [
   'PreInvocation',
   'PostInvocation',
   'Stop',
-  'PreToolUse',
   'PostToolUse',
 ] as const;
 
@@ -102,7 +101,7 @@ export function transformAgy(
       const current = tarmac[event];
       if (current !== undefined && !Array.isArray(current)) throw new Error(`tarmac.${event} must be an array`);
       tarmac[event] = [...(Array.isArray(current) ? current : []),
-        event === 'PreToolUse' || event === 'PostToolUse' ? { matcher: '*', hooks: [handler] } : handler];
+        event === 'PostToolUse' ? { matcher: '*', hooks: [handler] } : handler];
       changes.push({ event, command: marked, action: 'add' });
     }
     next.tarmac = tarmac;

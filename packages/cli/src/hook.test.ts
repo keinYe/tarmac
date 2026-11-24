@@ -270,3 +270,36 @@ test('Antigravity protojson camelCase payload and toolCall are normalized on the
     assert.equal(events[1].payload.tool_name, 'run_command');
   } finally { await daemon.close(); await rm(dir, { recursive: true }); }
 });
+
+test('Antigravity statusLine forwards raw bytes and reports quota snapshots even with empty session_id', async () => {
+  const dir = await directory();
+  const events: HookEnvelope[] = [];
+  const daemon = await fakeDaemon(dir, (frame, socket) => {
+    events.push(frame.event as HookEnvelope);
+    socket.write(JSON.stringify({ v: VERSION, type: 'result', id: frame.id, ok: true }) + '\n');
+  });
+  const forward = `${JSON.stringify(process.execPath)} -e 'process.stdin.pipe(process.stdout)'`;
+  const input = JSON.stringify({
+    session_id: '',
+    conversation_id: '',
+    model: { id: 'Gemini 4 Neon (High)' },
+    quota: { 'gemini-5h': { remaining_fraction: 0.8, reset_time: '2026-11-24T17:00:00Z' } },
+  });
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./main.ts', import.meta.url)), 'statusline', 'agy', '--forward', forward], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TARMAC_SOCKET: daemon.socketPath, TARMAC_SESSION_ID: 'pty', TARMAC_INSTANCE_ID: 'run' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let output = ''; let errors = '';
+    child.stdout.on('data', chunk => output += chunk);
+    child.stderr.on('data', chunk => errors += chunk);
+    child.stdin.on('error', () => {}); child.stdin.end(input);
+    assert.equal((await once(child, 'close'))[0], 0);
+    assert.equal(output, input);
+    assert.equal(errors, '');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].provider, 'agy');
+    assert.equal(events[0].payload.hook_event_name, 'StatusLine');
+    assert.equal(events[0].payload.session_id, '');
+  } finally { await daemon.close(); await rm(dir, { recursive: true }); }
+});

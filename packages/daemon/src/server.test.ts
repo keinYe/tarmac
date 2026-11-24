@@ -470,6 +470,72 @@ test('Claude quota is shared by sessions of one configuration directory, never a
   } finally { await t.cleanup(); }
 });
 
+test('Antigravity statusLine supplies quota snapshots and shares latest quota per account', async () => {
+  const t = await setup();
+  const home = process.env.HOME;
+  process.env.HOME = t.dir;
+  try {
+    const client = await t.connect();
+    const [a, b, other] = [
+      await create(client, { env: { TARMAC_TEST_PROVIDER: 'agy' } }),
+      await create(client, { env: { TARMAC_TEST_PROVIDER: 'agy' } }),
+      await create(client, { env: { TARMAC_TEST_PROVIDER: 'agy' } }),
+    ];
+    await waitFor(async () => (await listAll(client)).every(info => info.foreground?.provider === 'agy'));
+    const writeTranscript = async (id: string, input: number, output: number) => {
+      const file = path.join(t.dir, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl');
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify({
+        step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: input, cache_read_tokens: 50, output_tokens: output,
+      }) + '\n');
+      return file;
+    };
+    const [idA, idB, idOther] = ['agy-a', 'agy-b', 'agy-other'];
+    await Promise.all([writeTranscript(idA, 100, 20), writeTranscript(idB, 200, 30), writeTranscript(idOther, 300, 40)]);
+    const status = (info: SessionInfo, id: string, email: string, at: number, remaining?: number) => {
+      const event = {
+        ...hook(info, `agy-status-${id}-${at}`, 'StatusLine', {
+          session_id: id,
+          email,
+          model: { id: 'Gemini 4 Neon (High)' },
+          ...(remaining === undefined ? {} : {
+            quota: {
+              'gemini-5h': { remaining_fraction: remaining, reset_time: '2026-11-24T17:00:00Z' },
+              'gemini-weekly': { remaining_fraction: 0.9, reset_time: '2026-12-01T12:00:00Z' },
+            },
+          }),
+        }),
+        provider: 'agy' as const,
+      };
+      event.hookStartedAt = at;
+      return client.request({ type: 'hook', event });
+    };
+    const now = Date.now();
+    await status(a, idA, 'dev@example.com', now - 2000, 0.84);
+    await status(b, idB, 'dev@example.com', now - 1000);
+    await status(other, idOther, 'other@example.com', now - 1000);
+
+    const viewA = await sessionOf(client, a);
+    assert.equal(viewA.usage?.totalTokens, 170);
+    assert.equal(viewA.usage?.rateLimits?.windows[0].usedPercent, 16);
+    assert.equal(viewA.usage?.rateLimits?.windows[1].usedPercent, 10);
+    assert.equal(viewA.usage?.rateLimits?.source, undefined);
+    assert.equal(viewA.hooks.verified, false, 'statusLine alone does not verify lifecycle hooks');
+
+    await waitFor(async () => (await sessionOf(client, b)).usage?.rateLimits?.source === 'shared');
+    assert.equal((await sessionOf(client, b)).usage?.rateLimits?.windows[0].usedPercent, 16);
+    assert.equal((await sessionOf(client, other)).usage?.rateLimits, undefined, 'different email accounts never share quota');
+
+    // Older snapshot must not overwrite newer data; wrong process is rejected.
+    await status(a, idA, 'dev@example.com', now - 5000, 0.01);
+    assert.equal((await sessionOf(client, a)).usage?.rateLimits?.windows[0].usedPercent, 16);
+    await assert.rejects(client.request({
+      type: 'hook',
+      event: { ...hook(b, 'agy-wrong-pid', 'StatusLine', { session_id: idB }), provider: 'agy', agentPid: a.pid },
+    }), /does not belong/);
+  } finally { process.env.HOME = home; await t.cleanup(); }
+});
+
 test('a failed usage read names its cause, is logged once without content and is retried after the delay', async context => {
   const t = await setup();
   try {

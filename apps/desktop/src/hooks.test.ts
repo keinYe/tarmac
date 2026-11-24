@@ -91,7 +91,7 @@ test('Antigravity: missing, install with backup, current, exact undo', async () 
     assert.deepEqual(await t.installer.status('agy'), { state: 'missing' });
     const plan = await t.installer.preview('agy');
     assert.equal(plan.target, target);
-    assert.equal(plan.adds.length, 6);
+    assert.equal(plan.adds.length, 5);
     assert.deepEqual(plan.removes, []);
     const applied = await t.installer.apply();
     assert.equal(applied.backup, undefined);

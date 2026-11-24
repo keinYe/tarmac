@@ -49,10 +49,10 @@ async function main(args: string[]): Promise<void> {
     process.exitCode = 0;
     return;
   }
-  if (args[0] === 'statusline' && args[1] === 'claude') {
+  if (args[0] === 'statusline' && (args[1] === 'claude' || args[1] === 'agy')) {
     const forward = option(args, '--forward');
     if (!forward?.trim()) throw new Error('--forward must name the existing statusLine command');
-    try { await statusline(process.stdin, forward); }
+    try { await statusline(process.stdin, forward, process.env, args[1]); }
     catch { /* Never leak statusLine stdin or inject a telemetry error into stdout. */ }
     return;
   }
@@ -104,7 +104,7 @@ async function main(args: string[]): Promise<void> {
     process.stdout.write(JSON.stringify(await applyShellRc(plan, backups)) + '\n');
     return;
   }
-  throw new Error('usage: tarmac ctl <list|screen|text|key|create|close> [...] | bridge [--data-dir <absolute-directory>] | hook <claude|codex|kimi> | statusline claude --forward <existing-command> | config snippet --provider kimi --command <hook-command> | config plan --provider <claude|codex> --dir <absolute-directory> --command <hook-command> [--operation install|uninstall] | config install|uninstall --plan <file> | shell-rc plan [--operation install|uninstall] [--shell <path>] | shell-rc install|uninstall --plan <file> --backup-dir <absolute-directory>');
+  throw new Error('usage: tarmac ctl <list|screen|text|key|create|close> [...] | bridge [--data-dir <absolute-directory>] | hook <claude|codex|kimi|agy> | statusline <claude|agy> --forward <existing-command> | config snippet --provider kimi --command <hook-command> | config plan --provider <claude|codex|agy> --dir <absolute-directory> --command <hook-command> [--operation install|uninstall] | config install|uninstall --plan <file> | shell-rc plan [--operation install|uninstall] [--shell <path>] | shell-rc install|uninstall --plan <file> --backup-dir <absolute-directory>');
 }
 
 main(process.argv.slice(2)).catch(error => {

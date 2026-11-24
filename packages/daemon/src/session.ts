@@ -16,6 +16,7 @@ import type { CodexRolloutTracker, RolloutBinding, RolloutFile } from './codex-r
 import { UsageReader, HookUsage } from './usage.ts';
 import { claudeAccountOf, claudeTranscript, claudeRateLimits, claudeSnapshotLimits } from './claude-usage.ts';
 import type { ClaudeAccountQuota } from './claude-usage.ts';
+import { agyAccountOf, agySnapshotLimits, agyTranscript } from './agy-usage.ts';
 import { kimiHome, kimiTranscript } from './kimi-usage.ts';
 import type { KimiQuota } from './kimi-quota.ts';
 import type { UploadStore } from './uploads.ts';
@@ -31,6 +32,7 @@ export interface SessionHost {
   readonly codexRollouts: CodexRolloutTracker;
   readonly kimiQuota: KimiQuota;
   readonly claudeQuota: ClaudeAccountQuota;
+  readonly agyQuota: ClaudeAccountQuota;
   readonly uploads: UploadStore;
   // daemon.log: metadata only, never conversation content or paths.
   log(message: string): void;
@@ -76,6 +78,8 @@ export class SessionContext {
   private usageReader: UsageReader | undefined;
   private readonly hookUsage = new HookUsage();
   private statusLimits: { sessionId: string; file: string; limits: TokenUsage['rateLimits'] } | undefined;
+  private agyStatusLimits: { sessionId: string; limits: TokenUsage['rateLimits'] } | undefined;
+  private agyAccount: string | undefined;
   private hookTranscript: { provider: Provider; agentRunId: string; agentSessionId: string; file: string } | undefined;
   private nextUsagePoll = 0;
   private usageRetryAt = 0;
@@ -494,6 +498,39 @@ export class SessionContext {
     }
     if (event.payload.hook_event_name === 'StatusLine') {
       const id = event.payload.session_id;
+      const at = Number.isSafeInteger(event.hookStartedAt) && event.hookStartedAt! > 0
+        && event.hookStartedAt! <= Date.now() ? event.hookStartedAt! : Date.now();
+      if (event.provider === 'agy') {
+        if (typeof id !== 'string' || (id && this.info.agent && this.info.agent.agentSessionId !== id)) {
+          throw new Error('statusLine does not match current conversation');
+        }
+        const limits = agySnapshotLimits(event.payload, new Date(at).toISOString());
+        const account = agyAccountOf(event.payload);
+        this.agyAccount = account;
+        if (this.agyStatusLimits?.sessionId && id && this.agyStatusLimits.sessionId !== id) {
+          this.agyStatusLimits = undefined;
+        }
+        if (limits) {
+          this.host.agyQuota.offer(account, limits);
+          if (!this.agyStatusLimits?.limits || at >= Date.parse(this.agyStatusLimits.limits.observedAt)) {
+            this.agyStatusLimits = { sessionId: id, limits };
+          }
+        }
+        if (id && !this.hookTranscript) {
+          const file = await agyTranscript(id, os.homedir());
+          if (!sameInstance() || this.info.foreground?.pid !== current.pid || this.info.foreground?.provider !== current.provider) {
+            throw new Error('agent changed before statusLine confirmation');
+          }
+          if (file) {
+            this.hookTranscript = { provider: 'agy', agentRunId: String(current.pid), agentSessionId: id, file };
+            this.usageConversation = { provider: 'agy', id };
+          }
+        }
+        this.nextUsagePoll = 0;
+        await this.refreshUsage();
+        this.host.broadcast(this);
+        return { duplicate: false };
+      }
       const file = event.payload.transcript_path;
       if (event.provider !== 'claude' || typeof id !== 'string' || !id || typeof file !== 'string' || !path.isAbsolute(file)
         || (this.info.agent && this.info.agent.agentSessionId !== id)) throw new Error('statusLine does not match current conversation');
@@ -502,8 +539,6 @@ export class SessionContext {
         this.usageReader = undefined;
         this.info.usage = undefined;
       }
-      const at = Number.isSafeInteger(event.hookStartedAt) && event.hookStartedAt! > 0
-        && event.hookStartedAt! <= Date.now() ? event.hookStartedAt! : Date.now();
       const limits = claudeSnapshotLimits(event.payload, id, file, new Date(at).toISOString());
       if (limits && (!this.statusLimits?.limits || at >= Date.parse(this.statusLimits.limits.observedAt))) {
         this.statusLimits = { sessionId: id, file, limits };
@@ -538,6 +573,9 @@ export class SessionContext {
       this.info.usageError = undefined;
       this.hookUsage.reset();
       this.statusLimits = undefined;
+      if (this.agyStatusLimits?.sessionId && this.agyStatusLimits.sessionId !== this.info.agent?.agentSessionId) {
+        this.agyStatusLimits = undefined;
+      }
     }
     if (!accepted.duplicate && !isSubagentEvent(event.payload) && this.info.agent?.provider === event.provider
       && this.info.agent.agentSessionId === event.payload.session_id && this.info.agent.agentRunId === String(current.pid)
@@ -594,6 +632,8 @@ export class SessionContext {
       this.info.usageError = undefined;
       this.hookUsage.reset();
       this.statusLimits = undefined;
+      this.agyStatusLimits = undefined;
+      this.agyAccount = undefined;
       this.leaveCodexRollout();
       if (isHookProvider(found.provider)) this.state.bind(this.instanceId, String(found.pid));
       else this.state.reset();
@@ -698,6 +738,17 @@ export class SessionContext {
         const account = claudeAccountOf(file);
         if (account && limits) this.host.claudeQuota.offer(account, limits);
         const shared = account ? this.host.claudeQuota.get(account) : undefined;
+        if (shared && (!usage.rateLimits || Date.parse(shared.observedAt) > Date.parse(usage.rateLimits.observedAt))) {
+          usage.rateLimits = { ...shared, source: 'shared' };
+        }
+      }
+      if (usage?.provider === 'agy') {
+        const snapshot = this.agyStatusLimits && (!this.agyStatusLimits.sessionId || this.agyStatusLimits.sessionId === usage.agentSessionId)
+          ? this.agyStatusLimits.limits : undefined;
+        const previous = this.info.usage?.agentSessionId === usage.agentSessionId && this.info.usage.agentRunId === agentRunId
+          ? this.info.usage.rateLimits : undefined;
+        usage.rateLimits = snapshot && (!previous || Date.parse(snapshot.observedAt) >= Date.parse(previous.observedAt)) ? snapshot : previous;
+        const shared = this.agyAccount ? this.host.agyQuota.get(this.agyAccount) : undefined;
         if (shared && (!usage.rateLimits || Date.parse(shared.observedAt) > Date.parse(usage.rateLimits.observedAt))) {
           usage.rateLimits = { ...shared, source: 'shared' };
         }

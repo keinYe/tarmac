@@ -20,13 +20,15 @@ export function parsePayload(data: Uint8Array, eventName?: 'StatusLine', provide
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid-payload');
   const payload = value as Record<string, unknown>;
   if (eventName) payload.hook_event_name = eventName;
-  // Antigravity sends protojson camelCase identity fields.
+  // Antigravity sends protojson camelCase identity fields for hooks, and snake_case for statusLine.
   if (provider === 'agy') {
     if (!payload.hook_event_name && typeof payload.hookEventName === 'string') payload.hook_event_name = payload.hookEventName;
     if (!payload.session_id && typeof payload.conversationId === 'string') payload.session_id = payload.conversationId;
+    if (payload.session_id === undefined && typeof payload.conversation_id === 'string') payload.session_id = payload.conversation_id;
   }
+  const allowEmptySession = provider === 'agy' && payload.hook_event_name === 'StatusLine';
   if (typeof payload.hook_event_name !== 'string' || !payload.hook_event_name
-    || typeof payload.session_id !== 'string' || !payload.session_id) throw new Error('invalid-payload');
+    || typeof payload.session_id !== 'string' || (!allowEmptySession && !payload.session_id)) throw new Error('invalid-payload');
   return payload;
 }
 
