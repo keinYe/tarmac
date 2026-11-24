@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Daemon } from './server.ts';
 import { Client } from '../../protocol/src/client.ts';
 import type { SystemSample } from '../../protocol/src/index.ts';
-import { parseNetstat, parseProcNetDev, parseVmStat, physical } from './system.ts';
+import { parseNetstat, parseProcNetDev, parseVmStat, physical, sampleSystem } from './system.ts';
 
 test('/proc/net/dev sums physical interfaces only', () => {
   const text = `Inter-|   Receive                                                |  Transmit
@@ -63,11 +63,20 @@ test('the daemon answers system with counters of its machine', async () => {
     assert.equal(sample.utcOffset, 0 - new Date(sample.at).getTimezoneOffset());
     assert.ok(sample.cores > 0 && sample.cpuTotal >= sample.cpuIdle && sample.cpuIdle >= 0);
     assert.ok(sample.memTotal > 0 && sample.memAvailable > 0 && sample.memAvailable <= sample.memTotal);
-    if (process.platform === 'win32') assert.equal(sample.net, null);
+    if (process.platform === 'win32') assert.ok(sample.net === null || (sample.net.rx >= 0 && sample.net.tx >= 0));
     else assert.ok(sample.net && sample.net.rx >= 0 && sample.net.tx >= 0);
   } finally {
     client.close();
     await daemon.stop();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('sampleSystem reads win32 network counters and degrades to null on error', async () => {
+  const sample = await sampleSystem('win32', async () => ({ rx: 1200, tx: 340 }));
+  assert.deepEqual(sample.net, { rx: 1200, tx: 340 });
+
+  const degraded = await sampleSystem('win32', async () => { throw new Error('helper down'); });
+  assert.equal(degraded.net, null);
+  assert.ok(degraded.cores > 0 && degraded.memTotal > 0);
 });

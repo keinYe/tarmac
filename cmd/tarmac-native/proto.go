@@ -36,16 +36,18 @@ type detail struct {
 
 // A pointer keeps an empty process table as [] while other replies omit the field.
 type reply struct {
-	ID        int64      `json:"id"`
-	Processes *[]process `json:"processes,omitempty"`
-	Items     []detail   `json:"items,omitempty"`
-	Error     string     `json:"error,omitempty"`
+	ID        int64        `json:"id"`
+	Processes *[]process   `json:"processes,omitempty"`
+	Items     []detail     `json:"items,omitempty"`
+	Net       *netCounters `json:"net,omitempty"`
+	Error     string       `json:"error,omitempty"`
 }
 
 // system is the OS side; inspect returns what it can read and leaves the rest empty.
 type system interface {
 	snapshot() ([]process, error)
 	inspect(pid uint32) detail
+	net() (netCounters, error)
 }
 
 // serve answers one request per line until in closes, which happens when the daemon exits.
@@ -80,6 +82,13 @@ func serve(in io.Reader, out io.Writer, sys system) error {
 				res.Items = make([]detail, 0, len(req.Pids))
 				for _, pid := range req.Pids {
 					res.Items = append(res.Items, sys.inspect(pid))
+				}
+			case "net":
+				counters, err := sys.net()
+				if err != nil {
+					res.Error = err.Error()
+				} else {
+					res.Net = &counters
 				}
 			default:
 				res.Error = "unknown op"

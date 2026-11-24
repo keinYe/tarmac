@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { helperPath, normalizeDetails, normalizeSnapshot, programName } from './winproc.ts';
+import { helperPath, normalizeDetails, normalizeNet, normalizeSnapshot, programName } from './winproc.ts';
 import { providerFromProcess, selectForegroundWindows } from './process.ts';
 import type { ProcessEntry } from './process.ts';
 
@@ -88,4 +88,21 @@ test('Windows foreground without an agent follows a single chain and stops at br
 
 test('Windows sibling agents have no unique owner and report the shell', () => {
   assert.equal(selectForegroundWindows(10, [win(10, 1, 'pwsh'), win(11, 10, 'claude'), win(12, 10, 'codex')])?.pid, 10);
+});
+
+test('normalizeNet validates non-negative finite rx/tx counters', () => {
+  assert.deepEqual(normalizeNet({ rx: 1234, tx: 5678 }), { rx: 1234, tx: 5678 });
+  assert.deepEqual(normalizeNet({ rx: 0, tx: 0 }), { rx: 0, tx: 0 });
+  for (const bad of [
+    null,
+    [],
+    {},
+    { rx: 10 },
+    { rx: -1, tx: 0 },
+    { rx: 0, tx: Number.NaN },
+    { rx: Number.POSITIVE_INFINITY, tx: 0 },
+    { rx: '10', tx: 0 },
+  ]) {
+    assert.throws(() => normalizeNet(bad), /invalid net counters/);
+  }
 });

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type { SystemSample } from '../../protocol/src/index.ts';
+import { netCounters as winNetCounters } from './winproc.ts';
 
 // `system` request: cumulative CPU, memory and network counters of this machine for the App
 // title bar. The App asks the daemon of the session's host, so remote hosts report their own.
@@ -56,10 +57,11 @@ export function parseVmStat(text: string): number | undefined {
   return (pages('free') + pages('inactive') + pages('speculative')) * pageSize;
 }
 
-async function readNet(platform: NodeJS.Platform): Promise<SystemSample['net']> {
+async function readNet(platform: NodeJS.Platform, winNet: () => Promise<Net> = winNetCounters): Promise<SystemSample['net']> {
   try {
     if (platform === 'linux') return parseProcNetDev(await readFile('/proc/net/dev', 'utf8'));
     if (platform === 'darwin') return parseNetstat((await run('netstat', ['-ibn'], { timeout: TIMEOUT_MS })).stdout);
+    if (platform === 'win32') return await winNet();
   } catch { /* reported as not collected */ }
   return null;
 }
@@ -71,7 +73,7 @@ async function readAvailable(platform: NodeJS.Platform): Promise<number> {
   catch { return os.freemem(); }
 }
 
-export async function sampleSystem(platform: NodeJS.Platform = process.platform): Promise<SystemSample> {
+export async function sampleSystem(platform: NodeJS.Platform = process.platform, winNet?: () => Promise<Net>): Promise<SystemSample> {
   const cpus = os.cpus();
   let cpuIdle = 0;
   let cpuTotal = 0;
@@ -79,7 +81,7 @@ export async function sampleSystem(platform: NodeJS.Platform = process.platform)
     cpuIdle += times.idle;
     cpuTotal += times.user + times.nice + times.sys + times.idle + times.irq;
   }
-  const [memAvailable, net] = await Promise.all([readAvailable(platform), readNet(platform)]);
+  const [memAvailable, net] = await Promise.all([readAvailable(platform), readNet(platform, winNet)]);
   const now = new Date();
   return { at: now.getTime(), utcOffset: -now.getTimezoneOffset(), cores: cpus.length, cpuIdle, cpuTotal, memTotal: os.totalmem(), memAvailable, net };
 }

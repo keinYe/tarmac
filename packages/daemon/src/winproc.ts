@@ -9,6 +9,7 @@ import type { ProcessEntry } from './process.ts';
 // from Windows 11, so the process table, command lines and working directories come from it.
 
 export interface WinDetails { pid: number; argv?: string[]; cwd?: string; executable?: string }
+export interface WinNet { rx: number; tx: number }
 interface RawProcess { pid?: unknown; ppid?: unknown; name?: unknown; startedAt?: unknown }
 
 const TIMEOUT_MS = 1000;
@@ -50,6 +51,16 @@ export function normalizeDetails(raw: unknown): WinDetails[] {
     if (typeof item.executable === 'string' && path.win32.isAbsolute(item.executable)) details.executable = item.executable;
     return [details];
   });
+}
+
+export function normalizeNet(raw: unknown): WinNet {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid net counters');
+  const { rx, tx } = raw as Record<string, unknown>;
+  if (typeof rx !== 'number' || !Number.isFinite(rx) || rx < 0
+    || typeof tx !== 'number' || !Number.isFinite(tx) || tx < 0) {
+    throw new Error('invalid net counters');
+  }
+  return { rx, tx };
 }
 
 interface Pending { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
@@ -119,6 +130,10 @@ export async function inspect(pids: number[]): Promise<Map<number, WinDetails>> 
   if (!pids.length) return new Map();
   const details = normalizeDetails((await current().request({ op: 'inspect', pids })).items);
   return new Map(details.map(item => [item.pid, item]));
+}
+
+export async function netCounters(): Promise<WinNet> {
+  return normalizeNet((await current().request({ op: 'net' })).net);
 }
 
 export function stopHelper(): void {
