@@ -166,4 +166,42 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 - 安装方案只增删以 ` # tarmac-app` 结尾的条目，用户文件的其他内容和键顺序保持不变；应用前必须先展示方案，文件自计划以来被改过就拒绝应用；旧文件复制到数据目录的 `hook-config-backups/`；不跟随符号链接。
 - 环境由调用方注入（`AgentEnv`：home、cwd、会话的启动环境变量），adapter 不读取运行进程自身的环境，所以测试与各会话互不影响。
 - 网络只经调用方注入的 `HttpClient`。只有 Kimi 额度会用到它，凭据边界见 [hooks 与用量](app-hooks-usage.md) 。trait 不提供读取凭据的通用能力。
-- agent 记录（transcript、rollout、wire）都是未公开的内部格式：解析必须容错，失败时不推测数据，降级为「运行中」。
+- agent 的 transcript、rollout 等记录是未公开的内部格式：解析必须容错，失败时不推测数据，降级为「运行中」。
+
+## 9. Daemon 本体与 CLI（`tarmac-core`、`apps/tarmac`）
+
+### 9.1 会话与运行实例模型
+
+- 每个会话由 `sessionId`（UUID v4）和当次运行 `instanceId`（UUID v4）标识；`SessionInfo`（协议 v4）含 `title`（由 `tarmac-term` 的 OSC 0/2 追踪）且去掉了 v3 的 `replay`。
+- PTY 通过 `portable-pty`（Windows 走 ConPTY）创建；启动环境注入 `TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM=Tarmac`、`TARMAC_SOCKET`、`TARMAC_SESSION_ID`、`TARMAC_INSTANCE_ID`、`TARMAC_HOOK_FAILURE_DIR`，并在要求 token 时注入 `TARMAC_TOKEN`；清除继承的 `ELECTRON_RUN_AS_NODE` 与 `TERM_PROGRAM_VERSION`；未在 `options.env` 显式传入 `NO_COLOR` 时从子进程环境删除。
+- 每个存活会话在 `tarmac-core` 中持有一个 `Terminal(Mode::Authoritative)`、一个 `OutputChunker`（按完整 UTF-8 字符边界切分）和一个 `OutputLog`（默认保留 8 MiB）。终端查询应答写回 PTY；同步更新（DEC 2026）超时由主循环驱动 `flush_sync`。
+- 会话进程退出或收到 `close`/`shutdown` 时：先终止根进程，等待 1500 ms 宽限期，超时后经 `tarmac_sys::process::kill_tree` 清理进程树；清理该会话 `uploads/<sessionId>/`，持久化并广播最新状态，最后释放该会话的 owner 控制权。
+
+### 9.2 `attach`、输出流与流控
+
+- 客户端发送 `attach { sessionId, instanceId, ifFree? }`：
+  - 若 `ifFree == true` 且当前已有其他未断开的 `owner` 连接（且非同一 `appId` 的重连），返回 `SESSION_BUSY`（`"session controlled by another connection"`），不切换 owner。
+  - 若切换了之前的 `owner`，向旧 `owner` 发送 `ServerEvent::Resync { reason: "control transferred to another connection" }` 并清除其 attach/ready 状态。
+  - 截取权威终端的结构化快照 `snapshot = terminal.snapshot()` 与当时 `seq = output_log.last_seq()`，建立 `Subscriber::new(seq)`，设置 `target = seq`（未收到 `ack(seq >= target)` 前 `ready = false`，拒绝 `input` 与 `resize`），先发送 `ServerEvent::Snapshot { seq, cols, rows, format: 1, data }`，再回 `attach` 的 `Result(SessionInfo)` 并泵送积压记录。
+- `OutputLog` 中的连续 `Record::Output` 打包为一条 `ServerEvent::Output { first, chunks }` 发送，**保留每条记录在 `OutputChunker` 中的原始边界**（单帧未编码负载上限 1 MiB，超过即切到下一帧）；遇到 `Record::Resize` 则发送 `ServerEvent::Resize { seq, cols, rows }`。
+- 每个订阅连接未确认字节上限为 `UNACKED_OUTPUT_BYTES`（2 MiB）；超出后暂停推送直到收到 `ack`。若订阅者落后于 `OutputLog` 保留窗口（`Error::Behind`），发送 `ServerEvent::Resync { reason: "replay log was compacted past this connection" }` 并取消该连接的 attach 状态与 owner。
+- 单连接同时在途请求超过 32 个、单帧超过 `FRAME_BYTES`（8 MiB）、未认证请求（Windows token 模式下首个请求必须是 `auth`）、或单连接写队列积压超过 `FRAME_BYTES`（8 MiB）时，断开连接并只将原因写入 `daemon.log`。
+
+### 9.3 租约、桌面生命周期与外部控制
+
+- **数据目录租约**：POSIX 沿用 `<data_dir>/daemon-leases/` 符号链接单调票据（`tarmac:active:<pid>:<nonce>:<sha256>`，与旧版 Node daemon 互通互斥）与 `tarmac-runtime.json`（`{app: "tarmac-app", version: 1}`）；已有无标记 socket 时拒绝启动。Windows 依赖 named pipe `first_pipe_instance(true)` 保证单实例独占。
+- **桌面生命周期**：`desktop-register` 登记桌面连接并记录可选 `appId`（≤ 64 字节）；`desktop-exit { confirmed? }` 在仍有其他存活桌面连接时返回 `"detached"`，在无其他桌面且存在存活会话或在途 `create` 且 `confirmed != true` 时返回 `"confirmation-required"`，否则返回 `"shutdown"` 并在返回后优雅停机。
+- **`tarmac ctl` 与 `remote-*`**：逐条遵守 [tarmac-ctl.md](tarmac-ctl.md)。`remote-list` 实时探测前台进程；`remote-screen`/`remote-text`/`remote-key`/`remote-close` 在写入前等终端解析队列排空，且写操作经会话级串行队列按到达顺序在同一个检验回合中实时重算前台 PID 与 `--expect-pid` 比对；全部 `remote-*` 不 `attach`、不改变 `owner` 或 `ready`。
+
+### 9.4 存储兼容、hook 响应路径与日志
+
+- **注册表 `registry.json`**：读取支持 `v: 1`（单会话迁移为已退出会话）、`v: 2` 与 `v: 3`；兼容期间继续写 `v: 3` 并保留条目中的未知字段；损坏或版本不认识时拒绝启动且不覆盖原文件。启动恢复出的历史会话一律标为 `alive: false`、`agent: null`、`hooks.verified: false`。写入通过单写者后台合并队列写 `registry.tmp` → fsync → `rename` → `sync_directory`。
+- **输入记录 `events.jsonl` 与 `read.json`**：启动 `initialize()` 扫描并截断不完整末尾行并 `sync_all()`（不完整末尾置可见提示但不阻塞终端）；`read.json` 原子写入并按已有记录上限裁剪。运行期 `accept()` 立即追加写入 `events.jsonl`（写入失败立即返回错误并进入 poisoned），而 `fsync` 默认采用 50 ms 后台批合并并在 `shutdown`/`stop` 前强制 `sync()`（不在 hook 500 ms 同步应答路径里阻塞等待 `fsync`）。
+- **hook 响应路径**：`receive_hook` 在 Linux 上先做轻量前台校验（`/proc/<root>/stat` 与 `/proc/<pid>/stat` 确认已绑定的前台进程仍在当前终端前台组内时免去全表扫描），内存更新 `state`、`history`、`hook_usage`、`status_line_limits` 并立即返回 ACK；`persist()` 与 `refresh_usage` 在后台异步驱动，避免 `claude agents --json` 或大记录读取拖慢 hook 应答。
+- **上传与日志**：`uploads/<sessionId>/` 在会话进程退出时删除、daemon 启动时清空；`daemon.log` 单文件上限 1 MiB，轮转保留 `daemon.log.1`，只记录错误与连接关闭原因，不记录终端内容、hook 载荷或用户输入正文。
+
+### 9.5 单二进制 `apps/tarmac`
+
+- 单二进制提供子命令：`daemon`、`hook`、`statusline`、`ctl`、`bridge`、`config`（`snippet` / `plan` / `install` / `uninstall`）、`shell-rc`（`plan` / `install` / `uninstall`），并接受可选的前导 `cli` 参数（兼容旧 Windows `tarmac-native.exe cli …` 入口）。
+- `tarmac bridge` 只在 POSIX 上运行；启动时若目标数据目录无监听器，清理环境变量中的 `TARMAC_*` 与 `SSH_*` 后脱离终端拉起 `tarmac daemon --data-dir …`；输出一行 `BridgeHeader`（`tarmacBridge: 1`，`protocol: 4`）后透明转发 stdio 与 daemon socket 字节流。
+- `tarmac ctl` 忽略继承的 `TARMAC_*`，永不拉起 daemon，遇到 v3 旧 daemon（`ClientError::is_legacy_daemon`）返回 `code: "failed"` 并说明原因，遇到 v4 不支持的 `remote-*` 返回 `code: "unsupported"`。
