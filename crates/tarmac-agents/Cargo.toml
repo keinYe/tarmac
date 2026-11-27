@@ -1,0 +1,14 @@
+[package]
+name = "tarmac-agents"
+description = "Tarmac agent adapters: detection, hooks, install plans, usage, approval detection, resume"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# Dependencies (proto, sys, term) are added with the implementation.
+[dependencies]
+
+[lints]
+workspace = true

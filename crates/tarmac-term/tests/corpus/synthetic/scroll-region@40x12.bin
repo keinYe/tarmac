@@ -1,0 +1,17 @@
+row 0
+row 1
+row 2
+row 3
+row 4
+row 5
+row 6
+row 7
+row 8
+row 9
+row 10
+row 11[3;8r[8;1H
+scrolled-in-region
+
+[3;1HMMreverse-index[2S[1T[5;1H[2L[1M[?6h[1;1Horigin-top[20;1HclampedED[?6l[r[12;1H
+full-scroll
+[4;10r[?6h[2;2Hin-origin

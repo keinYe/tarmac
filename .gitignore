@@ -22,3 +22,6 @@ build/
 # App M0 dependencies and generated bundles
 node_modules/
 dist/
+
+# Rust build output
+/target/

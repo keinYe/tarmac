@@ -1,0 +1,4 @@
+[1mbold[22m [2mdim[22m [3mitalic[23m [4mul[24m [4:2mdouble[4:3mcurly[4:4mdotted[4:5mdashed[21mdbl[24m
+[5mblink[25m [7minverse[27m [8mhidden[28m [9mstrike[29m
+[31;42mansi[91;104mbright[38;5;208;48;5;17m256[38;2;10;20;30;48;2;200;100;50mtrue[38:2::1:2:3mcolon-rgb[58;5;196;4mul-color[58:2::9:8:7mul-rgb[59m[39;49m
+]8;id=lnk;https://example.com/a\link-a]8;;\ ]8;;file:///tmp/blink-b[1;3;4;31;46m

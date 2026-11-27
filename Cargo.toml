@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tarmac-proto",
+    "crates/tarmac-sys",
+    "crates/tarmac-term",
+    "crates/tarmac-agents",
+    "crates/tarmac-core",
+    "apps/tarmac",
+    "apps/tarmac-app",
+]
+# Patched upstream crates are wired in through [patch.crates-io] below, not built as members.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.3.0-dev"
+edition = "2024"
+license = "MIT"
+publish = false
+rust-version = "1.100"
+
+[workspace.dependencies]
+# Internal crates are added here (`tarmac-proto = { path = "crates/tarmac-proto" }` …) when the
+# first member depends on them; unused entries are reported by cargo.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+base64 = "0.22.1"
+thiserror = "2.0.21"
+sha2 = "0.10.9"
+getrandom = "0.3.4"
+tokio = { version = "1.54.1", default-features = false }
+libc = "0.2.191"
+windows-sys = "0.61.2"
+# Exact versions: both are patched in vendor/ (see vendor/README.md).
+alacritty_terminal = { version = "=0.26.0", default-features = false, features = ["serde"] }
+vte = { version = "=0.15.0", default-features = false }
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+zstd = { version = "0.13.6", default-features = false }
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[patch.crates-io]
+alacritty_terminal = { path = "vendor/alacritty_terminal" }
+vte = { path = "vendor/vte" }
+
+[profile.release]
+debug = false

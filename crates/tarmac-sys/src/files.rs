@@ -1,0 +1,200 @@
+//! The daemon token file and the ownership and permission checks of the data directory
+//! (docs/app-rust-spec.md section 4.1).
+
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+
+/// Name of the token file inside the data directory.
+pub const TOKEN_FILE: &str = "daemon.token";
+
+/// Whether a directory must be fsynced after a rename inside it. Windows cannot: FlushFileBuffers
+/// needs write access a directory handle lacks, and NTFS journals the rename itself.
+pub const SYNCS_DIRECTORIES: bool = cfg!(not(windows));
+
+/// Writes `token` and a newline to `<data_dir>/daemon.token` atomically: a 0600 temporary file in
+/// the same directory is written and fsynced, renamed over the target, and on POSIX the directory
+/// is fsynced too.
+pub fn write_token(data_dir: &Path, token: &str) -> io::Result<()> {
+    let temporary = data_dir.join(format!("{TOKEN_FILE}.{}.tmp", std::process::id()));
+    let result = write_new(&temporary, format!("{token}\n").as_bytes())
+        .and_then(|()| fs::rename(&temporary, data_dir.join(TOKEN_FILE)));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    sync_directory(data_dir)
+}
+
+fn write_new(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let file = options.open(path)?;
+        // A leftover file keeps its old mode through O_CREAT; make it private either way.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        write_synced(file, content)
+    }
+    #[cfg(not(unix))]
+    write_synced(options.open(path)?, content)
+}
+
+fn write_synced(mut file: File, content: &[u8]) -> io::Result<()> {
+    file.write_all(content)?;
+    file.sync_all()
+}
+
+/// The token in `<data_dir>/daemon.token`, or `None` when the file is missing, unreadable or does
+/// not hold exactly 64 lower-case hex digits (surrounding whitespace aside).
+pub fn read_token(data_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(data_dir.join(TOKEN_FILE)).ok()?;
+    let token = text.trim();
+    let valid = token.len() == 64
+        && token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    valid.then(|| token.to_owned())
+}
+
+/// Flushes a directory's entries after a rename. A no-op where [`SYNCS_DIRECTORIES`] is false.
+pub fn sync_directory(directory: &Path) -> io::Result<()> {
+    if SYNCS_DIRECTORIES {
+        File::open(directory)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Whether the current user owns the file. Always true on Windows, whose per-user profile ACL
+/// protects the data directory and whose metadata has no owner.
+pub fn owned_by_current_user(metadata: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.uid() == crate::unix::current_uid()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+/// Whether group and others have no permission bits. Always true on Windows, whose mode bits are
+/// synthesized from the read-only attribute and say nothing about access.
+pub fn private_mode(metadata: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        mode_is_private(metadata.mode())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+#[cfg(unix)]
+const fn mode_is_private(mode: u32) -> bool {
+    mode & 0o077 == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::temp_dir;
+
+    #[test]
+    fn token_file_is_written_atomically_and_read_back_only_when_valid() {
+        let dir = temp_dir();
+        assert_eq!(
+            read_token(dir.path()),
+            None,
+            "a missing token is retried, not invented"
+        );
+        let token = "0123456789abcdef".repeat(4);
+        write_token(dir.path(), &token).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap(),
+            format!("{token}\n")
+        );
+        assert_eq!(read_token(dir.path()), Some(token.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join(TOKEN_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            leftovers,
+            [TOKEN_FILE],
+            "the temporary file is renamed away"
+        );
+
+        // Replacing keeps the file private and swaps the content.
+        let next = "f".repeat(64);
+        write_token(dir.path(), &next).unwrap();
+        assert_eq!(read_token(dir.path()), Some(next));
+    }
+
+    #[test]
+    fn malformed_token_files_count_as_missing() {
+        let dir = temp_dir();
+        for content in [
+            "not-a-token\n",
+            &"A".repeat(64),
+            &"a".repeat(63),
+            &"a".repeat(65),
+            "",
+        ] {
+            fs::write(dir.path().join(TOKEN_FILE), content).unwrap();
+            assert_eq!(read_token(dir.path()), None, "{content:?}");
+        }
+        fs::write(dir.path().join(TOKEN_FILE), [0xff, 0xfe]).unwrap();
+        assert_eq!(read_token(dir.path()), None, "non-UTF-8 content");
+    }
+
+    #[test]
+    fn directories_are_fsynced_only_on_posix() {
+        assert_eq!(SYNCS_DIRECTORIES, !cfg!(windows));
+        let dir = temp_dir();
+        sync_directory(dir.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_keeps_uid_and_mode_checks() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(!mode_is_private(0o40777));
+        assert!(!mode_is_private(0o40750));
+        assert!(mode_is_private(0o40700));
+        assert!(mode_is_private(0o100600));
+        let dir = temp_dir();
+        let metadata = fs::metadata(dir.path()).unwrap();
+        assert!(owned_by_current_user(&metadata));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!private_mode(&fs::metadata(dir.path()).unwrap()));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(private_mode(&fs::metadata(dir.path()).unwrap()));
+    }
+
+    // Pending verification on a real Windows machine.
+    #[cfg(windows)]
+    #[test]
+    fn windows_ownership_relies_on_the_profile_acl() {
+        let dir = temp_dir();
+        let metadata = fs::metadata(dir.path()).unwrap();
+        assert!(owned_by_current_user(&metadata));
+        assert!(private_mode(&metadata));
+    }
+}

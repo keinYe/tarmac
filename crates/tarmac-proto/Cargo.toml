@@ -1,0 +1,28 @@
+[package]
+name = "tarmac-proto"
+description = "Tarmac protocol v4: messages, framing, limits, data directory and IPC addresses, clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[features]
+# Async client over tokio's AsyncRead/AsyncWrite (daemon side, bridge, App background tasks).
+tokio = ["dep:tokio"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+# sync: request replies and wakeups; time: request timeouts (the caller's runtime provides the driver).
+tokio = { workspace = true, optional = true, features = ["io-util", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

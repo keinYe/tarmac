@@ -1,0 +1,443 @@
+diff -ruN -x target vendor-orig-alacritty_terminal/src/grid/mod.rs vendor/alacritty_terminal/src/grid/mod.rs
+--- vendor-orig-alacritty_terminal/src/grid/mod.rs	2026-11-26 05:11:16.000443633 -0800
++++ vendor/alacritty_terminal/src/grid/mod.rs	2026-11-26 05:50:12.276526610 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff). Apache-2.0.
+ //! A specialized 2D grid implementation optimized for use in a terminal.
+ 
+ use std::cmp::{max, min};
+@@ -31,6 +32,7 @@
+ }
+ 
+ #[derive(Debug, Default, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct Cursor<T> {
+     /// The location of this cursor.
+     pub point: Point,
+@@ -53,6 +55,7 @@
+ }
+ 
+ #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct Charsets([StandardCharset; 4]);
+ 
+ impl Index<CharsetIndex> for Charsets {
+@@ -109,11 +112,11 @@
+ #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct Grid<T> {
+     /// Current cursor for writing data.
+-    #[cfg_attr(feature = "serde", serde(skip))]
++    #[cfg_attr(feature = "serde", serde(default))]
+     pub cursor: Cursor<T>,
+ 
+     /// Last saved cursor.
+-    #[cfg_attr(feature = "serde", serde(skip))]
++    #[cfg_attr(feature = "serde", serde(default))]
+     pub saved_cursor: Cursor<T>,
+ 
+     /// Lines in the grid. Each row holds a list of cells corresponding to the
+diff -ruN -x target vendor-orig-alacritty_terminal/src/index.rs vendor/alacritty_terminal/src/index.rs
+--- vendor-orig-alacritty_terminal/src/index.rs	2026-11-26 05:11:16.000756215 -0800
++++ vendor/alacritty_terminal/src/index.rs	2026-11-26 05:49:58.863470699 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff). Apache-2.0.
+ //! Line and Column newtypes for strongly typed tty/grid/terminal APIs.
+ 
+ /// Indexing types and implementations for Grid and Line.
+@@ -15,6 +16,7 @@
+ 
+ /// Horizontal direction.
+ #[derive(Debug, Copy, Clone, Eq, PartialEq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub enum Direction {
+     Left,
+     Right,
+diff -ruN -x target vendor-orig-alacritty_terminal/src/selection.rs vendor/alacritty_terminal/src/selection.rs
+--- vendor-orig-alacritty_terminal/src/selection.rs	2026-11-26 05:11:16.000847598 -0800
++++ vendor/alacritty_terminal/src/selection.rs	2026-11-26 05:50:10.537519039 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff). Apache-2.0.
+ //! State management for a selection in the grid.
+ //!
+ //! A selection should start when the mouse is clicked, and it should be
+@@ -9,6 +10,9 @@
+ use std::mem;
+ use std::ops::{Bound, Range, RangeBounds};
+ 
++#[cfg(feature = "serde")]
++use serde::{Deserialize, Serialize};
++
+ use crate::grid::{Dimensions, GridCell, Indexed};
+ use crate::index::{Boundary, Column, Line, Point, Side};
+ use crate::term::Term;
+@@ -17,6 +21,7 @@
+ 
+ /// A Point and side within that point.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ struct Anchor {
+     point: Point,
+     side: Side,
+@@ -90,6 +95,7 @@
+ 
+ /// Different kinds of selection.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub enum SelectionType {
+     Simple,
+     Block,
+@@ -116,6 +122,7 @@
+ /// [`lines`]: enum.Selection.html#method.lines
+ /// [`update`]: enum.Selection.html#method.update
+ #[derive(Debug, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct Selection {
+     pub ty: SelectionType,
+     region: Range<Anchor>,
+diff -ruN -x target vendor-orig-alacritty_terminal/src/term/color.rs vendor/alacritty_terminal/src/term/color.rs
+--- vendor-orig-alacritty_terminal/src/term/color.rs	2026-11-26 05:11:16.001056373 -0800
++++ vendor/alacritty_terminal/src/term/color.rs	2026-11-26 05:50:18.584554871 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff). Apache-2.0.
+ use std::ops::{Index, IndexMut};
+ 
+ use crate::vte::ansi::{NamedColor, Rgb};
+@@ -27,6 +28,25 @@
+     }
+ }
+ 
++#[cfg(feature = "serde")]
++impl serde::Serialize for Colors {
++    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        self.0.as_slice().serialize(serializer)
++    }
++}
++
++#[cfg(feature = "serde")]
++impl<'de> serde::Deserialize<'de> for Colors {
++    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
++        let colors = Vec::<Option<Rgb>>::deserialize(deserializer)?;
++        let len = colors.len();
++        let colors = colors.try_into().map_err(|_| {
++            serde::de::Error::invalid_length(len, &"exactly 269 terminal colors")
++        })?;
++        Ok(Self(colors))
++    }
++}
++
+ impl Index<usize> for Colors {
+     type Output = Option<Rgb>;
+ 
+diff -ruN -x target vendor-orig-alacritty_terminal/src/term/mod.rs vendor/alacritty_terminal/src/term/mod.rs
+--- vendor-orig-alacritty_terminal/src/term/mod.rs	2026-11-26 05:11:16.001098710 -0800
++++ vendor/alacritty_terminal/src/term/mod.rs	2026-11-26 05:50:14.260535364 -0800
+@@ -1,3 +1,5 @@
++// Modified for Tarmac: adds serde serialization and restore support only (see patch.diff).
++// Apache-2.0.
+ //! Exports the `Term` type which is a high-level API for the Grid.
+ 
+ use std::ops::{Index, IndexMut, Range};
+@@ -52,6 +54,7 @@
+ 
+ bitflags! {
+     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++    #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+     pub struct TermMode: u32 {
+         const NONE                    = 0;
+         const SHOW_CURSOR             = 1;
+@@ -384,6 +387,108 @@
+     CopyPaste,
+ }
+ 
++/// Owned copy of all terminal state held by a [`Term`], produced by deserializing a [`Term`].
++///
++/// The event listener, damage tracking and [`Config`] are not part of the state; see
++/// [`Term::from_state`].
++#[cfg(feature = "serde")]
++#[derive(Serialize, Deserialize)]
++pub struct TermState {
++    is_focused: bool,
++    vi_mode_cursor: ViModeCursor,
++    selection: Option<Selection>,
++    grid: Grid<Cell>,
++    inactive_grid: Grid<Cell>,
++    active_charset: CharsetIndex,
++    tabs: TabStops,
++    mode: TermMode,
++    scroll_region: Range<Line>,
++    colors: Colors,
++    cursor_style: Option<CursorStyle>,
++    title: Option<String>,
++    title_stack: Vec<Option<String>>,
++    keyboard_mode_stack: Vec<KeyboardModes>,
++    inactive_keyboard_mode_stack: Vec<KeyboardModes>,
++}
++
++/// Borrowed view of a [`Term`] that serializes exactly like [`TermState`].
++#[cfg(feature = "serde")]
++#[derive(Serialize)]
++#[serde(rename = "TermState")]
++struct TermStateRef<'a> {
++    is_focused: bool,
++    vi_mode_cursor: &'a ViModeCursor,
++    selection: &'a Option<Selection>,
++    grid: &'a Grid<Cell>,
++    inactive_grid: &'a Grid<Cell>,
++    active_charset: CharsetIndex,
++    tabs: &'a TabStops,
++    mode: TermMode,
++    scroll_region: &'a Range<Line>,
++    colors: &'a Colors,
++    cursor_style: Option<CursorStyle>,
++    title: &'a Option<String>,
++    title_stack: &'a Vec<Option<String>>,
++    keyboard_mode_stack: &'a Vec<KeyboardModes>,
++    inactive_keyboard_mode_stack: &'a Vec<KeyboardModes>,
++}
++
++#[cfg(feature = "serde")]
++impl<T> Serialize for Term<T> {
++    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        TermStateRef {
++            is_focused: self.is_focused,
++            vi_mode_cursor: &self.vi_mode_cursor,
++            selection: &self.selection,
++            grid: &self.grid,
++            inactive_grid: &self.inactive_grid,
++            active_charset: self.active_charset,
++            tabs: &self.tabs,
++            mode: self.mode,
++            scroll_region: &self.scroll_region,
++            colors: &self.colors,
++            cursor_style: self.cursor_style,
++            title: &self.title,
++            title_stack: &self.title_stack,
++            keyboard_mode_stack: &self.keyboard_mode_stack,
++            inactive_keyboard_mode_stack: &self.inactive_keyboard_mode_stack,
++        }
++        .serialize(serializer)
++    }
++}
++
++#[cfg(feature = "serde")]
++impl<T> Term<T> {
++    /// Rebuild a terminal from the [`TermState`] of a serialized [`Term`].
++    ///
++    /// `config` is not part of the state, pass the configuration the serialized terminal used.
++    /// The restored terminal starts out fully damaged and sends no events.
++    pub fn from_state(state: TermState, config: Config, event_proxy: T) -> Term<T> {
++        let damage = TermDamageState::new(state.grid.columns(), state.grid.screen_lines());
++
++        Term {
++            is_focused: state.is_focused,
++            vi_mode_cursor: state.vi_mode_cursor,
++            selection: state.selection,
++            grid: state.grid,
++            inactive_grid: state.inactive_grid,
++            active_charset: state.active_charset,
++            tabs: state.tabs,
++            mode: state.mode,
++            scroll_region: state.scroll_region,
++            colors: state.colors,
++            cursor_style: state.cursor_style,
++            event_proxy,
++            title: state.title,
++            title_stack: state.title_stack,
++            keyboard_mode_stack: state.keyboard_mode_stack,
++            inactive_keyboard_mode_stack: state.inactive_keyboard_mode_stack,
++            damage,
++            config,
++        }
++    }
++}
++
+ impl<T> Term<T> {
+     #[inline]
+     pub fn scroll_display(&mut self, scroll: Scroll)
+@@ -2316,6 +2421,7 @@
+     Selection,
+ }
+ 
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ struct TabStops {
+     tabs: Vec<bool>,
+ }
+diff -ruN -x target vendor-orig-alacritty_terminal/src/vi_mode.rs vendor/alacritty_terminal/src/vi_mode.rs
+--- vendor-orig-alacritty_terminal/src/vi_mode.rs	2026-11-26 05:11:16.001820629 -0800
++++ vendor/alacritty_terminal/src/vi_mode.rs	2026-11-26 05:50:04.169492130 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff). Apache-2.0.
+ use std::cmp::min;
+ 
+ #[cfg(feature = "serde")]
+@@ -60,6 +61,7 @@
+ 
+ /// Cursor tracking vi mode position.
+ #[derive(Default, Copy, Clone, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct ViModeCursor {
+     pub point: Point,
+ }
+diff -ruN -x target vendor-orig-vte/Cargo.toml vendor/vte/Cargo.toml
+--- vendor-orig-vte/Cargo.toml	2026-11-26 05:22:36.261885898 -0800
++++ vendor/vte/Cargo.toml	2026-11-26 05:50:26.613592629 -0800
+@@ -48,7 +48,11 @@
+     "bitflags",
+ ]
+ default = ["std"]
+-serde = ["dep:serde"]
++# Modified for Tarmac: bitflags serde for KeyboardModes (see patch.diff).
++serde = [
++    "dep:serde",
++    "bitflags?/serde",
++]
+ std = ["memchr/std"]
+ 
+ [lib]
+diff -ruN -x target vendor-orig-vte/src/ansi.rs vendor/vte/src/ansi.rs
+--- vendor-orig-vte/src/ansi.rs	2026-11-26 05:22:36.790133640 -0800
++++ vendor/vte/src/ansi.rs	2026-11-26 05:50:25.030585025 -0800
+@@ -3,6 +3,8 @@
+ // This module was originally part of the `alacritty_terminal` crate, which is
+ // licensed under the Apache License, Version 2.0 and is part of the Alacritty
+ // project (https://github.com/alacritty/alacritty).
++//
++// Modified for Tarmac: adds serde serialization support only (see patch.diff).
+ 
+ //! ANSI Terminal Stream Parsing.
+ 
+@@ -241,6 +243,7 @@
+ 
+ /// Internal state for VTE processor.
+ #[derive(Debug, Default)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ struct ProcessorState<T: Timeout> {
+     /// Last processed character for repetition.
+     preceding_char: Option<char>,
+@@ -250,6 +253,7 @@
+ }
+ 
+ #[derive(Debug)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ struct SyncState<T: Timeout> {
+     /// Handler for synchronized updates.
+     timeout: T,
+@@ -268,6 +272,7 @@
+ /// Handler.
+ #[cfg(feature = "std")]
+ #[derive(Default)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct Processor<T: Timeout = StdSyncHandler> {
+     state: ProcessorState<T>,
+     parser: crate::Parser,
+@@ -440,10 +445,30 @@
+ 
+ #[cfg(feature = "std")]
+ #[derive(Default)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct StdSyncHandler {
++    #[cfg_attr(feature = "serde", serde(with = "serde_remaining_timeout"))]
+     timeout: Option<Instant>,
+ }
+ 
++/// Serializes a pending synchronized update deadline as the time remaining until it expires,
++/// since an `Instant` is only meaningful inside the process that created it.
++#[cfg(all(feature = "std", feature = "serde"))]
++mod serde_remaining_timeout {
++    use core::time::Duration;
++    use std::time::Instant;
++
++    use serde::{Deserialize, Deserializer, Serialize, Serializer};
++
++    pub fn serialize<S: Serializer>(timeout: &Option<Instant>, s: S) -> Result<S::Ok, S::Error> {
++        timeout.map(|deadline| deadline.saturating_duration_since(Instant::now())).serialize(s)
++    }
++
++    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Instant>, D::Error> {
++        Ok(Option::<Duration>::deserialize(d)?.map(|remaining| Instant::now() + remaining))
++    }
++}
++
+ #[cfg(feature = "std")]
+ impl StdSyncHandler {
+     /// Synchronized update expiration time.
+@@ -736,6 +761,7 @@
+     ///
+     /// [`kitty keyboard protocol']: https://sw.kovidgoyal.net/kitty/keyboard-protocol
+     #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
++    #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+     pub struct KeyboardModes : u8 {
+         /// No keyboard protocol mode is set.
+         const NO_MODE                 = 0b0000_0000;
+@@ -818,6 +844,7 @@
+ 
+ /// Terminal cursor configuration.
+ #[derive(Default, Debug, Eq, PartialEq, Copy, Clone, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub struct CursorStyle {
+     pub shape: CursorShape,
+     pub blinking: bool,
+@@ -825,6 +852,7 @@
+ 
+ /// Terminal cursor shape.
+ #[derive(Debug, Default, Eq, PartialEq, Copy, Clone, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub enum CursorShape {
+     /// Cursor is a block like `▒`.
+     #[default]
+@@ -1188,6 +1216,7 @@
+ 
+ /// Identifiers which can be assigned to a graphic character set.
+ #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub enum CharsetIndex {
+     /// Default set, is designated as ASCII at startup.
+     #[default]
+@@ -1199,6 +1228,7 @@
+ 
+ /// Standard or common character sets which can be designated as G0-G3.
+ #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ pub enum StandardCharset {
+     #[default]
+     Ascii,
+diff -ruN -x target vendor-orig-vte/src/lib.rs vendor/vte/src/lib.rs
+--- vendor-orig-vte/src/lib.rs	2026-11-26 05:22:36.790400853 -0800
++++ vendor/vte/src/lib.rs	2026-11-26 05:50:23.321576907 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff).
+ //! Parser for implementing virtual terminal emulators
+ //!
+ //! [`Parser`] is implemented according to [Paul Williams' ANSI parser state
+@@ -52,6 +53,7 @@
+ /// Generic over the value for the size of the raw Operating System Command
+ /// buffer. Only used when the `std` feature is not enabled.
+ #[derive(Default)]
++#[cfg_attr(all(feature = "serde", feature = "std"), derive(serde::Serialize, serde::Deserialize))]
+ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
+     state: State,
+     intermediates: [u8; MAX_INTERMEDIATES],
+@@ -730,6 +732,7 @@
+ }
+ 
+ #[derive(PartialEq, Eq, Debug, Default, Copy, Clone)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+ enum State {
+     CsiEntry,
+     CsiIgnore,
+diff -ruN -x target vendor-orig-vte/src/params.rs vendor/vte/src/params.rs
+--- vendor-orig-vte/src/params.rs	2026-11-26 05:22:36.886915323 -0800
++++ vendor/vte/src/params.rs	2026-11-26 05:50:20.626564285 -0800
+@@ -1,3 +1,4 @@
++// Modified for Tarmac: adds serde serialization support only (see patch.diff).
+ //! Fixed size parameters list with optional subparameters.
+ 
+ use core::fmt::{self, Debug, Formatter};
+@@ -5,6 +6,7 @@
+ pub(crate) const MAX_PARAMS: usize = 32;
+ 
+ #[derive(Default)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+ pub struct Params {
+     /// Number of subparameters for each parameter.
+     ///

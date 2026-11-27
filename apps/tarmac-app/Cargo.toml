@@ -1,0 +1,15 @@
+[package]
+name = "tarmac-app"
+description = "Tarmac desktop App (GUI); talks to the daemon only over the socket protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# Must never depend on tarmac-core (docs/app-rust-spec.md section 1). Dependencies, including the
+# GUI framework, are added in the App milestone, after the GPUI admission check.
+[dependencies]
+
+[lints]
+workspace = true

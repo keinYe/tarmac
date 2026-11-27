@@ -1,0 +1,5 @@
+[toolchain]
+# Follows the installed stable toolchain; the minimum supported version is `rust-version` in Cargo.toml.
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
