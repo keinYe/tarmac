@@ -7,8 +7,10 @@
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("tarmac-sys supports Linux, macOS and Windows");
 
+pub mod env;
 mod error;
 pub mod files;
+pub mod lease;
 pub mod process;
 pub mod shell;
 pub mod shell_rc;

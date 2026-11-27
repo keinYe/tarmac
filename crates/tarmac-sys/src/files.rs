@@ -61,6 +61,55 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
+/// Ensures `path` exists as an owned, non-symlink directory (0700 on POSIX).
+pub fn ensure_private_data_dir(path: &Path) -> Result<(), crate::Error> {
+    create_private_dir_all(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() || !owned_by_current_user(&metadata)
+    {
+        return Err(crate::Error::NotPrivateDataDir);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Opens `path` for append, creating it with 0600 permissions on POSIX.
+pub fn open_private_append(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Restricts `path` to owner-only read/write (0600) on POSIX; a no-op on Windows.
+pub fn set_private_mode(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+/// Whether `path` exists as a non-symlink directory owned by the current user with private mode.
+pub fn is_private_owned_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && owned_by_current_user(&metadata)
+            && private_mode(&metadata)
+    })
+}
+
 /// Whether `path` (absolute) resolves to itself, that is no component is a symlink, junction or
 /// `..`. Windows `canonicalize` returns verbatim paths (`\\?\C:\…`, `\\?\UNC\…`) with the
 /// on-disk case; those are compared without the prefix and case-insensitively.

@@ -1,6 +1,8 @@
-use super::{ProcessDetails, ProcessEntry};
+use super::{ProcessDetails, ProcessEntry, ProcessTable};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// Fields of `/proc/<pid>/stat` the process table uses.
@@ -119,6 +121,81 @@ pub(super) fn details(pid: u32) -> ProcessDetails {
 
 pub(super) fn started_at(pid: u32) -> Option<u64> {
     started_at_of(&read_stat(pid)?)
+}
+
+pub(super) fn foreground_still_active(root_pid: u32, pid: u32) -> bool {
+    let Some(root) = read_stat(root_pid) else {
+        return false;
+    };
+    if root.tpgid <= 0 || matches!(root.state, 'T' | 'Z') {
+        return false;
+    }
+    let Some(target) = read_stat(pid) else {
+        return false;
+    };
+    !matches!(target.state, 'T' | 'Z') && target.pgid == root.tpgid
+}
+
+pub(super) fn open_files_matching(pid: u32, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        if !target.is_absolute() {
+            continue;
+        }
+        let text = target.to_string_lossy();
+        if matches(&text) && seen.insert(target.clone()) {
+            found.push(target);
+        }
+    }
+    found
+}
+
+pub(super) fn kill_tree(pid: u32) {
+    if let Ok(table) = ProcessTable::snapshot() {
+        for descendant in table.descendants(pid).into_iter().rev() {
+            let _ = crate::unix::kill_signal(descendant.pid, libc::SIGKILL);
+        }
+    }
+    let _ = crate::unix::kill_signal(pid, libc::SIGKILL);
+}
+
+pub(super) fn hook_ancestor(matches: impl Fn(&ProcessEntry) -> bool) -> Option<u32> {
+    let mut pid = crate::unix::parent_pid();
+    let mut seen = HashSet::new();
+    for _ in 0..24 {
+        if pid <= 1 || !seen.insert(pid) {
+            break;
+        }
+        let stat = read_stat(pid)?;
+        let command = fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| stat.command.clone());
+        let entry = ProcessEntry {
+            pid,
+            ppid: stat.ppid,
+            pgid: stat.pgid,
+            tpgid: stat.tpgid,
+            state: stat.state,
+            command,
+            argv: None,
+            executable: read_link(pid, "exe"),
+            started_at: None,
+        };
+        if matches(&entry) {
+            return Some(pid);
+        }
+        pid = entry.ppid;
+    }
+    None
 }
 
 #[cfg(test)]

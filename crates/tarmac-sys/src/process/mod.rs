@@ -6,6 +6,9 @@
 //! platform's ownership rule.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -154,6 +157,19 @@ pub struct Foreground {
     pub tree: Vec<ProcessEntry>,
 }
 
+/// Whether hooks report their own PID so the daemon resolves the agent ancestor on the daemon side.
+pub const REPORTS_HOOK_PID: bool = cfg!(windows);
+
+/// Whether closing a PTY must terminate its entire process tree upfront. POSIX shells receive
+/// `SIGHUP` on `child.kill()` and propagate hangup to foreground jobs; Windows `TerminateProcess`
+/// only ends the root process, so descendants would be orphaned unless killed before the root.
+pub const CLOSE_KILLS_TREE: bool = cfg!(windows);
+
+/// Whether the PTY master handle must be released once the child exits so the output reader
+/// observes EOF. Windows ConPTY keeps the output pipe open until `ClosePseudoConsole` runs on
+/// master drop; POSIX PTYs deliver EOF/EIO as soon as the slave closes.
+pub const CLOSE_MASTER_ON_EXIT: bool = cfg!(windows);
+
 /// The program in front of the PTY whose shell is `root_pid`. `None` when the root is gone, is
 /// not a terminal's process, or no process has unambiguous ownership.
 ///
@@ -164,6 +180,18 @@ pub fn foreground(root_pid: u32, classifier: &impl AgentClassifier) -> Option<Fo
         return None;
     }
     let table = ProcessTable::snapshot().ok()?;
+    foreground_with_table(&table, root_pid, classifier)
+}
+
+/// Computes the foreground process of `root_pid` using an already-captured [`ProcessTable`].
+pub fn foreground_with_table(
+    table: &ProcessTable,
+    root_pid: u32,
+    classifier: &impl AgentClassifier,
+) -> Option<Foreground> {
+    if root_pid <= 1 {
+        return None;
+    }
     let mut tree: Vec<ProcessEntry> = table.descendants(root_pid).into_iter().cloned().collect();
     if !tree.iter().any(|entry| entry.pid == root_pid) {
         return None;
@@ -187,6 +215,75 @@ pub fn foreground(root_pid: u32, classifier: &impl AgentClassifier) -> Option<Fo
         process,
         tree,
     })
+}
+
+/// Fast check without a full process-table snapshot whether a previously observed `pid` is still
+/// alive and in `root_pid`'s foreground terminal group. Returns `false` whenever unsure so callers
+/// fall back to [`foreground`].
+pub fn foreground_still_active(root_pid: u32, pid: u32) -> bool {
+    if root_pid <= 1 || pid <= 1 {
+        return false;
+    }
+    imp::foreground_still_active(root_pid, pid)
+}
+
+/// Open regular/socket/file targets of `pid` whose absolute path satisfies `matches`.
+pub fn open_files_matching(pid: u32, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    if pid <= 1 {
+        return Vec::new();
+    }
+    imp::open_files_matching(pid, matches)
+}
+
+/// Forcefully ends `pid` and any surviving descendants in its process tree.
+pub fn kill_tree(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    imp::kill_tree(pid);
+}
+
+/// Hook CLI side: walks ancestors above the current process and returns the nearest PID matching
+/// `matches`. Returns `None` on Windows, where the daemon resolves the ancestor from `hook_pid`.
+pub fn hook_ancestor(matches: impl Fn(&ProcessEntry) -> bool) -> Option<u32> {
+    imp::hook_ancestor(matches)
+}
+
+/// Spawns `program` detached in a new session with cleared environment (`env`) and null stdio.
+pub fn spawn_detached(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        crate::unix::spawn_detached(program, args, cwd, env)
+    }
+    #[cfg(windows)]
+    {
+        imp::spawn_detached(program, args, cwd, env)
+    }
+}
+
+/// A command that runs `command` through the platform shell (for `statusline --forward`).
+pub fn shell_forward_command(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        let shell = std::env::var("ComSpec")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "cmd.exe".to_owned());
+        let mut cmd = background_command(shell);
+        cmd.args(["/d", "/s", "/c", command]);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", command]);
+        cmd
+    }
 }
 
 /// The nearest ancestor of a hook process for which `matches` holds (with `argv` and `executable`

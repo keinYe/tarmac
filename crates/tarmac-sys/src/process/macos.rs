@@ -3,10 +3,13 @@
 #![allow(unsafe_code)]
 
 use super::mac_rules::parse_procargs2;
-use super::{ProcessDetails, ProcessEntry};
+use super::{ProcessDetails, ProcessEntry, ProcessTable};
 use libc::{c_char, c_int, c_void};
+use std::collections::HashSet;
 use std::io;
 use std::mem::{size_of, zeroed};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::ptr;
 
 fn text(chars: &[c_char]) -> String {
@@ -171,4 +174,60 @@ pub(super) fn details(pid: u32) -> ProcessDetails {
 
 pub(super) fn started_at(pid: u32) -> Option<u64> {
     started_at_of(&bsd_info(c_int::try_from(pid).ok()?)?)
+}
+
+pub(super) fn foreground_still_active(_root_pid: u32, _pid: u32) -> bool {
+    false
+}
+
+pub(super) fn open_files_matching(pid: u32, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(output) = Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-Fn"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some(rest) = line.strip_prefix('n') else {
+            continue;
+        };
+        let path = Path::new(rest);
+        if path.is_absolute() && matches(rest) && seen.insert(rest.to_owned()) {
+            found.push(path.to_path_buf());
+        }
+    }
+    found
+}
+
+pub(super) fn kill_tree(pid: u32) {
+    if let Ok(table) = ProcessTable::snapshot() {
+        for descendant in table.descendants(pid).into_iter().rev() {
+            let _ = crate::unix::kill_signal(descendant.pid, libc::SIGKILL);
+        }
+    }
+    let _ = crate::unix::kill_signal(pid, libc::SIGKILL);
+}
+
+pub(super) fn hook_ancestor(matches: impl Fn(&ProcessEntry) -> bool) -> Option<u32> {
+    let table = ProcessTable::snapshot().ok()?;
+    let self_pid = std::process::id();
+    for entry in table.ancestors(self_pid) {
+        let found = details(entry.pid);
+        let enriched = ProcessEntry {
+            argv: found.argv,
+            executable: found.executable,
+            ..entry.clone()
+        };
+        if matches(&enriched) {
+            return Some(enriched.pid);
+        }
+    }
+    None
 }

@@ -21,6 +21,28 @@ pub enum Error {
     #[error("another live daemon owns this data directory")]
     AddressInUse,
 
+    // Data directory & lease.
+    #[error("data directory must be an owned directory")]
+    NotPrivateDataDir,
+    #[error("daemon leases must be an owned private directory")]
+    NotPrivateLeaseDir,
+    #[error("unrecognized tarmac runtime marker")]
+    UnrecognizedRuntimeMarker,
+    #[error("invalid tarmac runtime marker")]
+    InvalidRuntimeMarker,
+    #[error("socket exists without tarmac ownership marker")]
+    SocketWithoutMarker,
+    #[error("unrecognized daemon lease entry")]
+    UnrecognizedLeaseEntry,
+    #[error("invalid daemon lease owner")]
+    InvalidLeaseOwner,
+    #[error("daemon lease ownership changed")]
+    LeaseOwnershipChanged,
+    #[error("daemon lease ticket space exhausted")]
+    LeaseSpaceExhausted,
+    #[error("cannot verify daemon lease process identity")]
+    CannotVerifyProcessIdentity,
+
     // Shell startup files.
     #[error("invalid shell startup plan")]
     InvalidPlan,

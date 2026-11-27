@@ -12,6 +12,8 @@ use super::{ProcessDetails, ProcessEntry};
 use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, size_of_val, zeroed};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::ptr;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
@@ -25,7 +27,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, IsWow64Process, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+    QueryFullProcessImageNameW, TerminateProcess,
 };
 
 // The PEB offsets below are the 64-bit layout.
@@ -227,4 +230,74 @@ pub(super) fn details(pid: u32) -> ProcessDetails {
         None => (None, None),
     };
     normalize_details(argv, current_directory(pid), executable)
+}
+
+pub(super) fn foreground_still_active(_root_pid: u32, _pid: u32) -> bool {
+    false
+}
+
+pub(super) fn open_files_matching(_pid: u32, _matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn terminate_pid(pid: u32) {
+    if pid <= 4 {
+        return;
+    }
+    if let Some(handle) = open(pid, PROCESS_TERMINATE) {
+        // SAFETY: `handle` is an owned PROCESS_TERMINATE handle.
+        unsafe {
+            TerminateProcess(handle.0, 1);
+        }
+    }
+}
+
+pub(super) fn kill_tree(pid: u32) {
+    if pid <= 4 {
+        return;
+    }
+    if let Ok(table) = super::ProcessTable::snapshot() {
+        for descendant in table.descendants(pid).into_iter().rev() {
+            terminate_pid(descendant.pid);
+        }
+        terminate_pid(pid);
+        return;
+    }
+    let mut cmd = super::background_command("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+pub(super) fn hook_ancestor(_matches: impl Fn(&ProcessEntry) -> bool) -> Option<u32> {
+    None
+}
+
+pub(super) fn spawn_detached(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    command.spawn().map(|_| ())
 }

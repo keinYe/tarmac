@@ -11,10 +11,12 @@ rust-version.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "io-util"] }
+tokio = { workspace = true, features = ["net", "io-util", "signal", "time"] }
 
 [target.'cfg(unix)'.dependencies]
+getrandom.workspace = true
 libc.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The blocking pipe client drives tokio's overlapped named pipe on a private current-thread runtime.
