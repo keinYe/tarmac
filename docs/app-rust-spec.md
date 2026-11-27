@@ -142,3 +142,28 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 - `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
 - 目标：`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`x86_64-apple-darwin`；`aarch64-apple-darwin` 只在 CI 中构建和跑单测，不发包。
 - 平台行为以真机为准：Windows 与 macOS 的分支在 Linux 上只能证明能编译。
+
+## 8. Agent 适配接口（`tarmac-agents`）
+
+- 各家 agent 的知识都放在 `tarmac-agents` 中，一家一个模块（`claude`、`codex`、`kimi`、`agy`），统一实现 `Agent` trait。core 与界面只通过这个 trait 和注册表（`agents()`、`agent(provider)`、`identify(process)`）访问 agent。只有某一家独有的行为才由该模块单独导出 API，例如 Codex 的 rollout 关联、Kimi 的 `/usages` 额度。
+
+| 能力 | trait 方法 | 默认（不支持时） |
+|---|---|---|
+| 识别进程与 profile | `identify` | — |
+| 启动器解包（如 npm Codex） | `unwraps_to` | 不解包 |
+| hook CLI 向上查找 agent 祖先 | `is_hook_ancestor` | — |
+| hook 输入校验与规范化 | `hook_payload` | — |
+| hooks 安装方案（计划 → 应用 → 备份 → 检查） | `hooks()` 返回 `HookConfig` | 不提供安装 |
+| statusLine `--forward` 转发 | `forwards_status_line` | 不支持 |
+| hooks 能否报告「等待授权」 | `reports_permission` | 能 |
+| 用量记录（只读本会话的确切记录） | `usage_reader` | 无 |
+| statusLine 中的额度 | `status_line_limits` | 无 |
+| 额度共享账户 | `account_key` | 不共享 |
+| 屏幕审批识别 | `approval_on_screen` | 否 |
+| 重启后续上对话 | `resume_command` | 不支持（规则在恢复会话时定义） |
+
+- 通用状态机（`state::StateTracker`、`IdleClock`）与旧版语义一致：等待输入持续 2 分钟显示为空闲；只有 daemon 观察到的前台进程能绑定 tracker，hook 本身不能。
+- 安装方案只增删以 ` # tarmac-app` 结尾的条目，用户文件的其他内容和键顺序保持不变；应用前必须先展示方案，文件自计划以来被改过就拒绝应用；旧文件复制到数据目录的 `hook-config-backups/`；不跟随符号链接。
+- 环境由调用方注入（`AgentEnv`：home、cwd、会话的启动环境变量），adapter 不读取运行进程自身的环境，所以测试与各会话互不影响。
+- 网络只经调用方注入的 `HttpClient`。只有 Kimi 额度会用到它，凭据边界见 [hooks 与用量](app-hooks-usage.md) 。trait 不提供读取凭据的通用能力。
+- agent 记录（transcript、rollout、wire）都是未公开的内部格式：解析必须容错，失败时不推测数据，降级为「运行中」。

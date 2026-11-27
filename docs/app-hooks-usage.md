@@ -1,5 +1,7 @@
 # App hooks 与用量接入
 
+> Rust 重构版（0.3.0，进行中）：本文的规则由 `crates/tarmac-agents` 实现，每家 agent 一个模块（`claude`、`codex`、`kimi`、`agy`），共用的状态机、安装方案与记录读取分别在 `state`、`config`、`usage` 中，接口见 [Rust 重构规格](app-rust-spec.md) 第 8 节。行为与下文一致，只有两处不同：hook 命令改为 `<安装目录>/tarmac hook <agent>`，旧的命令形式由兼容垫片接住，见规格第 5 节；「旧路径」的判断改用安装方案的 `replaced_commands`，结果非空即为需要升级。下文提到的 `.ts` 文件指现行发布版的实现。
+
 本次扩展仅作用于独立 App，不改变现有 Go／tmux TUI。状态以 hooks 为准；例外只有两处：Kimi 的轮次结束补充来源（见下文 Kimi 条目），以及共享后台下 Codex 的 rollout 关联与等待授权屏幕识别（见「Codex 共享后台的 rollout 关联」）。实际用户 hooks 和 statusLine 的安装须逐项确认，不自动修改用户目录。
 
 ## 数据与隔离
