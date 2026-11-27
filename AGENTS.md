@@ -14,13 +14,14 @@ Tarmac 是面向 AI coding agent 的桌面终端：一个窗口里运行和切�
 ## 目标平台
 
 - Linux x64（Ubuntu 24.04 已验证）与 Windows 11 x64（PowerShell）。
-- 当前不支持 macOS（包括作为远程主机）：代码中的 macOS 分支保留但未验证，对外文档不得声称支持 macOS。
+- 当前不支持 macOS（包括作为远程主机）：代码中的 macOS 分支保留但未验证，对外文档不得声称支持 macOS。Rust 重构版的目标平台增加 macOS x86_64，但在 Intel Mac 真机验收通过之前，同样不得对外声称支持；arm64 只在 CI 中构建和跑单测。
 - Windows 专属行为必须在真实 Windows 上验证，Linux 单测、交叉编译和 WSL 的结果都不能代替；改动共享代码时，Linux 行为保持不变。方案与检查点见 `docs/windows-support-assessment.md`。
-- 平台差异集中放在 `packages/protocol/src/platform.ts`（IPC 地址、token、文件归属）和 `packages/protocol/src/shell.ts`（默认 Shell），业务代码不各自拼接 socket 路径或 Shell 参数。Windows 进程信息由 `cmd/tarmac-native/`（Go，只编译到 Windows）提供，并由它兼任 hooks 启动器。
+- 平台差异集中放在 `packages/protocol/src/platform.ts`（IPC 地址、token、文件归属）和 `packages/protocol/src/shell.ts`（默认 Shell），业务代码不各自拼接 socket 路径或 Shell 参数。Windows 进程信息由 `cmd/tarmac-native/`（Go，只编译到 Windows）提供，并由它兼任 hooks 启动器。Rust 代码的平台差异只放在 `crates/tarmac-sys`，其他 crate 不写 `target_os` 分支。
 
 ## 技术栈与标识
 
-- Electron、React、TypeScript、node-pty、xterm.js、ssh2；不使用 tmux。
+- 现行发布版：Electron、React、TypeScript、node-pty、xterm.js、ssh2；不使用 tmux。
+- Rust 重构（0.3.0，进行中）：Cargo workspace（`crates/`、`apps/tarmac`、`apps/tarmac-app`）与旧代码并存；旧版冻结，只修严重 bug。切换前 Release 仍发布 Electron 包。模块边界、协议 v4 与兼容规则以 `docs/app-rust-spec.md` 为准，改动这些契约时先改规格。数据目录、` # tarmac-app` 标记、`TARMAC_*` 变量与 `tarmac ctl` 契约保持不变。
 - 内部标识统一用 tarmac：数据目录 `~/.config/tarmac-app`、PTY 环境变量 `TARMAC_*`、hook 标记 ` # tarmac-app`。用户已安装的 hooks 依赖这些标识，改动前须先按旧标记卸载再重装。
 - 打包安装后，用户 hooks 与 statusLine 指向安装目录中的包内 CLI（由 `pnpm desktop:entry install --package` 安装），不指向仓库 `dist/cli.cjs`；改 CLI 后须重新打包并安装，才会对真实 agent 生效。
 - App 不读取 agent 凭据、不请求账号接口，唯一例外是 Kimi 额度：只用未过期的 access_token 请求官方 `/usages`，从不刷新 token、不写回凭证文件；边界见 `docs/app-hooks-usage.md` 的「凭据」条目，不得扩展到其他 provider 或用途。
@@ -31,12 +32,14 @@ Tarmac 是面向 AI coding agent 的桌面终端：一个窗口里运行和切�
 
 ## 核心目录及职责
 
-- `apps/desktop/`：Electron 主进程、受限 preload 与 React 界面。
+- `apps/desktop/`：Electron 主进程、受限 preload 与 React 界面（现行发布版）。
 - `packages/daemon/`：独立的会话 daemon：PTY 托管、字节回放日志、状态与用量、存储。
 - `packages/protocol/`：App、daemon 与 CLI 共用的协议、客户端和平台差异。
 - `packages/cli/`：hook 上报、配置安装、`tarmac bridge`、`tarmac ctl`。
 - `cmd/tarmac-native/`：Windows 进程辅助程序和 hooks 启动器（Go）。
 - `patches/`：pnpm 依赖补丁，升级对应依赖时须复核（原因见 `docs/app-m0-spec.md`）。
+- `crates/`、`apps/tarmac/`、`apps/tarmac-app/`：Rust 重构代码，各 crate 职责与依赖方向见 `docs/app-rust-spec.md` 第 1 节。
+- `vendor/`：打过补丁的上游 Rust crate（经 `[patch.crates-io]` 接入），升级上游时须复核，原因与复核方法见 `vendor/README.md`。
 - `scripts/`：构建、测试、打包（`app-m0.mjs`）、运行时冒烟、桌面启动项安装与图标生成。
 - 规格：终端恢复基线 `docs/app-m0-spec.md`，多会话规格与预算 `docs/app-m1-spec.md`、`docs/app-m1-resource-budget.md`，远程主机 `docs/app-remote-spec.md`，hooks 与用量 `docs/app-hooks-usage.md`。
 - 用户文档：`README.md` 按 GitHub 发布页维护，只放概览、安装和快速开始；完整使用说明在 `docs/tarmac-guide.md`，用户可见的行为变化时同步更新。
@@ -52,6 +55,7 @@ Tarmac 是面向 AI coding agent 的桌面终端：一个窗口里运行和切�
 - `pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm test`、`pnpm build`。测试运行数据统一放 `.tmp/app-m0-validation/`。
 - `pnpm package:local` 后执行 `pnpm smoke:runtime`：Electron 原生模块在本地打包后另验，Node 环境单测不代表 Electron ABI 已验证。`pnpm smoke:desktop` 检查真实桌面窗口。
 - `cmd/tarmac-native`：`go test ./cmd/tarmac-native`，Windows 构建用 `GOOS=windows go vet ./cmd/tarmac-native`。
+- Rust：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。测试运行数据放 `.tmp/rust-rewrite/`。Windows 与 macOS 分支在 Linux 上只能证明能编译，行为要在真机上验证。
 - 发布：推送与 `package.json` 版本一致的 `v<版本>` tag，触发 `.github/workflows/release.yml` 测试并打包 Linux x64 与 Windows x64，上传到草稿 Release；人工检查后在网页上发布。手动运行该工作流只构建、不建 Release。
 
 ## 项目红线
