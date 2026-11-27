@@ -1,0 +1,4 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"hi"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-3.8-flash-medium","input_tokens":13389,"cache_read_tokens":0,"output_tokens":589}
+{"step_index":2,"source":"MODEL","type":"GENERIC","content":"tool"}
+{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-3.8-flash-medium","input_tokens":2966,"cache_read_tokens":11338,"output_tokens":351}

@@ -1,0 +1,9 @@
+{
+  "usages": {
+    "limit_5h": { "used_ratio": 0.07, "reset_time": "2026-11-19T15:00:00Z" },
+    "limit_7d": { "used_ratio": "0.33", "reset_time": "2026-11-24T00:00:00Z" },
+    "limit_month_total": { "used_ratio": 1.4, "reset_time": "2026-12-01T00:00:00Z" },
+    "limit_month_code": { "used_ratio": 0.2, "reset_time": "2026-12-01T00:00:00Z" }
+  },
+  "boosterWallet": { "balance": { "type": "BOOSTER", "amount": 100, "amountLeft": 50 } }
+}

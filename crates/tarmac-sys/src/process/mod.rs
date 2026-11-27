@@ -240,6 +240,16 @@ pub fn process_started_at(pid: u32) -> Option<u64> {
     imp::started_at(pid)
 }
 
+/// A command for a helper the daemon runs in the background: on Windows it gets no console
+/// window (`CREATE_NO_WINDOW`), elsewhere it is a plain [`std::process::Command`].
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command
+}
+
 fn same_id(pid: u32, group: i32) -> bool {
     i64::from(pid) == i64::from(group)
 }

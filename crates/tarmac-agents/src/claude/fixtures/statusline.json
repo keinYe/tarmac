@@ -1,0 +1,11 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/me/.claude/projects/-home-me-project/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/home/me/project",
+  "model": { "id": "example-model", "display_name": "Example" },
+  "workspace": { "current_dir": "/home/me/project", "project_dir": "/home/me/project" },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 12.5, "resets_at": 2000000000 },
+    "seven_day": { "used_percentage": 40, "resets_at": 2000500000 }
+  }
+}

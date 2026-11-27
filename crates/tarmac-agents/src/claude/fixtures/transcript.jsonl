@@ -1,0 +1,6 @@
+{"type":"user","sessionId":"00000000-0000-4000-8000-000000000001","cwd":"/home/me/project","message":{"role":"user","content":"Hello"}}
+{"type":"assistant","sessionId":"00000000-0000-4000-8000-000000000001","isSidechain":false,"message":{"id":"msg_01","role":"assistant","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":1000,"cache_read_input_tokens":2000,"output_tokens":1}}}
+{"type":"assistant","sessionId":"00000000-0000-4000-8000-000000000001","isSidechain":false,"message":{"id":"msg_01","role":"assistant","content":[{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":1000,"cache_read_input_tokens":2000,"output_tokens":25}}}
+{"type":"assistant","sessionId":"00000000-0000-4000-8000-000000000009","isSidechain":true,"message":{"id":"msg_sub","role":"assistant","usage":{"input_tokens":999,"output_tokens":999}}}
+{"type":"system","sessionId":"00000000-0000-4000-8000-000000000001","subtype":"compact_boundary"}
+{"type":"assistant","sessionId":"00000000-0000-4000-8000-000000000001","message":{"id":"msg_02","role":"assistant","usage":{"input_tokens":10,"cache_read_input_tokens":3000,"cache_creation_input_tokens":null,"output_tokens":50}}}

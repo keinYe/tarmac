@@ -1,0 +1,13 @@
+default_model = "kimi-code/k3"
+
+[models."kimi-code/k3"]
+provider = "managed:kimi-code"
+
+[[hooks]]
+event = "UserPromptSubmit"
+command = "my-own-hook"
+timeout = 2
+
+# search settings
+[services.moonshot_search]
+enabled = true

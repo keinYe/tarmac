@@ -1,0 +1,11 @@
+{
+  "session_id": "agy-conv-1",
+  "email": " Jane@Example.com ",
+  "model": { "id": "Gemini 4 Neon (High)" },
+  "quota": {
+    "3p-5h": { "remaining_fraction": 1, "reset_time": "2026-11-24T18:37:03Z", "reset_in_seconds": 17998 },
+    "3p-weekly": { "remaining_fraction": 0.75, "reset_time": "2026-12-01T13:37:03Z", "reset_in_seconds": 604798 },
+    "gemini-5h": { "remaining_fraction": 0.8416325, "reset_time": "2026-11-24T16:59:44Z", "reset_in_seconds": 12159 },
+    "gemini-weekly": { "remaining_fraction": 0.95540816, "reset_time": "2026-12-01T11:59:44Z", "reset_in_seconds": 598959 }
+  }
+}

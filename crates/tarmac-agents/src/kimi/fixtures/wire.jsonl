@@ -1,0 +1,2 @@
+{"type":"llm.request"}
+{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":100,"output":20,"inputCacheRead":300,"inputCacheCreation":40}}

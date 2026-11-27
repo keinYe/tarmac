@@ -42,6 +42,58 @@ fn write_new(path: &Path, content: &[u8]) -> io::Result<()> {
     write_synced(options.open(path)?, content)
 }
 
+/// Creates `path`, failing when it exists; owner-only (0600) on POSIX. For temporary files that
+/// are written, fsynced and renamed over a target.
+pub fn create_new_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Creates `path` and missing parents; directories it creates are owner-only (0700) on POSIX.
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// Whether `path` (absolute) resolves to itself, that is no component is a symlink, junction or
+/// `..`. Windows `canonicalize` returns verbatim paths (`\\?\C:\…`, `\\?\UNC\…`) with the
+/// on-disk case; those are compared without the prefix and case-insensitively.
+pub fn resolves_to_itself(path: &Path) -> io::Result<bool> {
+    let resolved = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let text = resolved.to_string_lossy();
+        let plain = match text.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
+        };
+        Ok(plain.eq_ignore_ascii_case(&path.to_string_lossy()))
+    }
+    #[cfg(not(windows))]
+    Ok(resolved == path)
+}
+
+/// Device and inode of a file, telling a replaced file from one that was appended to. `None` on
+/// Windows, where stable Rust exposes no file index.
+pub fn identity(metadata: &Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
 fn write_synced(mut file: File, content: &[u8]) -> io::Result<()> {
     file.write_all(content)?;
     file.sync_all()
