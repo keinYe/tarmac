@@ -135,7 +135,7 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 - 远程主机只需要单个 `tarmac` 可执行文件。Release 单独提供它和安装脚本，各平台 App 安装包也附带 linux-x64 版本。首发时远程主机只支持 Linux x64。
 - 连接时如果两端版本不一致，App 经已建立的 SSH 连接、在用户确认后推送同版本的 `tarmac`：推送到按版本分开的目录（如 `~/.local/share/tarmac/<版本>/tarmac`），上传后校验 sha256，不覆盖正在运行的旧文件。每次推送都要确认，不提供「以后都同意」。对方旧 daemon 仍在运行时，按 4.3 提示。
-- 支持 `~/.ssh/config` 中的主机别名。SSH 的其他约束与旧版相同，见 [远程主机规格](app-remote-spec.md) 。
+- 首次连接与测试 SSH 服务端采用 `russh = "0.65.4"`（Apache-2.0，`default-features = false, features = ["ring", "flate2", "rsa"]`，复用工作区已有的 `ring` 密码库）；日常连接、架构识别与推送传输经系统 `ssh` 命令完成，并经 `ssh -G` 为 `russh` 解析 `~/.ssh/config` 中的主机别名。SSH 的其他约束与旧版相同，见 [远程主机规格](app-remote-spec.md) 。
 
 ## 7. 验证入口
 
@@ -205,3 +205,80 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 - 单二进制提供子命令：`daemon`、`hook`、`statusline`、`ctl`、`bridge`、`config`（`snippet` / `plan` / `install` / `uninstall`）、`shell-rc`（`plan` / `install` / `uninstall`），并接受可选的前导 `cli` 参数（兼容旧 Windows `tarmac-native.exe cli …` 入口）。
 - `tarmac bridge` 只在 POSIX 上运行；启动时若目标数据目录无监听器，清理环境变量中的 `TARMAC_*` 与 `SSH_*` 后脱离终端拉起 `tarmac daemon --data-dir …`；输出一行 `BridgeHeader`（`tarmacBridge: 1`，`protocol: 4`）后透明转发 stdio 与 daemon socket 字节流。
 - `tarmac ctl` 忽略继承的 `TARMAC_*`，永不拉起 daemon，遇到 v3 旧 daemon（`ClientError::is_legacy_daemon`）返回 `code: "failed"` 并说明原因，遇到 v4 不支持的 `remote-*` 返回 `code: "unsupported"`。
+
+## 10. 桌面界面本机功能（`apps/tarmac-app`）
+
+### 10.1 依赖边界与界面底座
+
+- `apps/tarmac-app` 只允许依赖 `tarmac-proto`（开启 `tokio` 特性）、`tarmac-sys`、`tarmac-term`、`tarmac-agents` 与界面层 crate（`gpui-pre =0.3.14`、`gpui-pre-platform =0.3.14`，特性为 `wayland`、`x11`、`font-kit`，并转发可选的 `runtime-shaders` 特性到 `gpui_platform/runtime_shaders`）；**禁止链接 `tarmac-core`**，一切会话控制与状态查询均经 `tarmac_sys::transport` 与 `tarmac_proto::AsyncClient` 通过本地 socket／named pipe 与 daemon 通信。
+- 本机界面骨架先以纯 GPUI 原语实现（与 `gpui-component v0.11.0` 锁定同一版 `gpui-pre =0.3.14`，后续组件库按需零冲突接入）。`apps/tarmac-app/src/` 内不得出现 `cfg(target_os|unix|windows)` 分支或 `unsafe`；X11 XIM 中文输入补丁通过工作区 `vendor/xim-ctext` 与 `vendor/zed-xim` 接入。
+
+### 10.2 窗口、字体与主题
+
+- Linux 窗口标识（Wayland `app_id`／X11 `WM_CLASS`）保持 `tarmac`；自绘 36 px 顶栏、272 px 左栏、自适应中栏与可切换的 300 px 右栏；全局配色沿用 `apps/desktop/src/style.css`（底色 `#121417`、浮层 `#1e2227`、分割线 `#262b31`/`#1f2328`、主强调色 `#4fd1c5` 及各品牌／活动状态色）。
+- 启动时从 `apps/desktop/assets/fonts/`（可通过 `TARMAC_FONT_DIR` 覆盖）按原始字节加载 `ubuntu-sans-mono.ttf`、`ubuntu-sans-mono-italic.ttf`、`ubuntu.ttf`、`misans-regular.ttf`，不裁剪不转码，保留标题栏品牌处的 MiSans 使用声明悬停提示（见 `docs/design/fonts.md`）。
+- 本机快捷键：`Ctrl+Shift+N` 在当前会话目录（无会话时取 App 当前工作目录）新建 Shell；`Ctrl+Shift+H` 切换右栏显示。
+
+### 10.3 状态模型、连接状态机与关闭生命周期
+
+- **UI 状态文件**：`<数据目录父目录>/ui-state.json` 保存当前选中会话 ID，原子写入（`0700` 目录、`0600` 临时文件后 `rename`），容忍并保留未知字段；JSON 损坏时不静默覆盖并报错，保持与 4.2 一致。
+- **后台驻留与恢复上限**：每个存活会话在界面侧持有一个常驻的 `tarmac_term::Terminal(Mode::NonAuthoritative)`（只被动接收快照与输出流，不应答终端查询）；同一会话在未进入 `ready` 前连续遭遇流故障或断连超过 3 次（`PANE_RETRIES = 3`）后停止自动重连，仅在用户主动点击时重置并重连。
+- **daemon 连接状态机**：
+  - 首次连接按 `TARMAC_DATA_DIR`（未设置则取 `default_data_dir`）解析端点，握手顺序为：`auth`（Windows `token_required` 时）→ `list` → `desktop-register { appId }`（每次启动生成的 UUID v4）。
+  - 首次未发现存活监听器时只拉起一次同级 `tarmac` 可执行文件（`TARMAC_BIN` 或 `current_exe()` 同目录下的 `tarmac`）以 `daemon --data-dir <dir>` 后台启动，随后按 500 ms 间隔重试连接。
+  - 若对方返回协议 v3 帧（`ClientError::is_legacy_daemon()`），立即切换到 `LegacyDaemon` 状态并停止自动重连与拉起新 daemon，界面弹出二选一提示（「结束旧会话并升级」／「退出继续用旧版」），绝不自动终止旧会话。
+  - 关闭窗口时执行 `exit_desktop` 语义：发送 `desktop-exit`；`detached` 立即退出；`confirmation-required` 弹出确认后发 `desktop-exit { confirmed: true }`、关闭重连并等待 daemon 断开；daemon 不可达时提示「取消」／「仅退出 App」。
+
+### 10.4 模块职责划分（G5 检查点 2～5）
+
+- 共享契约由 `src/theme.rs`、`src/state.rs`、`src/daemon.rs`、`src/app.rs` 与 `src/main.rs` 定义；其余模块各自独立演进：
+  - `src/terminal/`：GPUI 终端渲染与输入视图、键盘编码、IME 预编辑、选区复制粘贴与后台 `TerminalStream`；
+  - `src/sidebar/`：项目目录分组与折叠、未读/状态点、历史项目（`projects.json` 读取与两次点击清空）、新建会话入口；
+  - `src/panels/` 与 `src/titlebar/`：右栏输入记录与诊断、标题栏 token/配额展示及系统采样展示（`system`）；
+  - `src/cards/`：hooks 安装／旧条目升级／撤销卡片、Shell 启动文件卡片、退出确认与旧 daemon 升级提示、添加/编辑/移除远程主机及单文件推送确认对话框；
+  - `src/remote/`：远程主机配置（`hosts.json`）、`russh` 首次连接与测试 SSH 服务端、`ssh -G` 别名解析、系统 `ssh` 隧道连接 `tarmac bridge`、单文件自动推送及远程剪贴板/拖放图片分片上传；
+  - `src/notify/`：桌面通知去抖、前台抑制、静音与点击路由纯逻辑控制器（零平台代码）。
+
+## 11. 系统通知（G7）
+
+- **触发规则**：本机或远程已连接主机中，存活会话的 `AgentView.activity` 从非目标状态切换为 `Waiting`（等待输入）或 `Permission`（等待授权）时触发桌面通知；App 启动首次拉取列表、或远程主机断线重连首次同步列表时只建立状态基线，不补发历史通知。
+- **抑制与去抖**：
+  - 窗口处于激活状态且当前正选中该会话时，不发送通知。
+  - 手动静音开启（`ui-state.json` 中 `notificationsMuted: true`，可通过标题栏「通知 / 静音」开关切换）时，不发送通知。
+  - 同一会话进入同一目标状态在 30 秒内去抖只发一次；若状态从 `Waiting` 升级为 `Permission`，允许突破同会话冷却立即补发高优先级通知。
+- **点击行为**：用户点击通知时激活并将窗口置前，切换到目标会话；若该会话已退出或已被关闭，则置前窗口并在顶部显示「该会话已退出」轻提示。
+- **托盘与角标**：0.3.0 首发不增加系统托盘图标与未读角标。
+- **平台实现与降级**：所有系统通知 OS 适配全部收口在 `crates/tarmac-sys/src/notify/`，`apps/tarmac-app/src/notify/` 不得出现平台 `cfg` 或 `unsafe`：
+  - Linux：调用系统 `notify-send -a Tarmac -A default=打开会话`（利用桌面环境的系统免打扰设置并等待动作回传）；
+  - Windows：通过 WinRT Toast 通知（环境变量传参给宿主脚本，不拼命令行）并在后台等待激活事件；
+  - macOS：在后台调用系统通知脚本发送通知；
+  - 任一平台调用失败或不可用时静默降级，仅写 stderr/日志，不阻塞界面或 daemon 通信。
+
+## 12. 安装包与旧命令兼容垫片（G7）
+
+- **共同打包内容**：三平台分发包均包含桌面端 `tarmac-app`、单文件核心 `tarmac`、原始 4 份字体文件及其完整许可（`ubuntu-font-licence.txt`、`misans-license.pdf`，见 `docs/design/fonts.md`）、`LICENSE`、应用图标，以及供远程自动推送使用的 Linux x86_64 单文件 `tarmac-linux-x64`（供 `resolve_linux_tarmac_bin` 查找）。
+- **字库与资源查找优先级**：`tarmac-app` 启动按 `TARMAC_FONT_DIR` → 可执行文件同级 `fonts/` → `../Resources/fonts/`（macOS `.app`）→ 构建期仓库相对目录的顺序加载原始字体。
+- **各平台安装包与旧命令兼容垫片（垫片保留 0.3.0、0.4.0，计划于 0.5.0 移除）**：
+  - **Linux（`.deb` 与 `.tar.gz`）**：安装到 `/opt/tarmac/`，`/usr/bin/tarmac` 软链到 `/opt/tarmac/tarmac`，安装 `/usr/share/applications/tarmac.desktop`（`StartupWMClass=tarmac`）与 `/usr/share/icons/hicolor/scalable/apps/tarmac.svg`。`/opt/tarmac/Tarmac` 为轻量 POSIX shell 包装垫片：当检测到 `ELECTRON_RUN_AS_NODE=1` 且首个参数以 `cli.cjs` 结尾时直接 `shift` 并 `exec /opt/tarmac/tarmac "$@"`（不启动 GUI、维持 hook 冷启动性能），否则启动 `/opt/tarmac/tarmac-app`。
+  - **Windows（Inno Setup `.exe` + 便携 `.zip`）**：Inno Setup 安装器默认采用非管理员 per-user 模式安装到 `%LOCALAPPDATA%\Programs\Tarmac` 并创建开始菜单快捷方式；在 `resources\app\dist\native\tarmac-native.exe` 放置 `tarmac.exe` 副本作为旧 Windows hook 命令垫片（`tarmac` 主程序直接接受并剥离前导 `cli` 参数）。
+  - **macOS（x86_64 未签名 `.dmg`）**：构建标准 `Tarmac.app` 目录并封装 `.dmg`；所有文档明确仅声明支持 Intel macOS x86_64 且未签名，说明首次开启需通过 Gatekeeper 放行（右键「打开」或清理隔离属性）。
+- **安装、升级与卸载边界**：
+  - 安装、升级与卸载绝不修改 `~/.claude`、`~/.codex`、`~/.kimi-code`、`~/.gemini` 或用户的 Shell 启动文件，也不终止本机存活的旧 daemon（用户自行重启后若遇到 v3 仍按 4.3 弹窗提示）；
+  - 卸载说明提示用户可先经接入卡片或 `tarmac config uninstall` 清理 hooks，并可按需手动清理 Electron 遗留缓存。
+- **CI 发布切换**：G7 阶段仅落地打包脚本与 Linux 包冒烟验证脚本（`scripts/package-rust.mjs`、`scripts/smoke-rust-package.mjs`），切换完成（G8）前保持 `.github/workflows/release.yml` 继续发布 Electron 0.2.x 包。
+
+## 13. 重启后恢复会话（G7）
+
+- **元数据与协议扩展**：
+  - `registry.json` 继续写入 `"v": 3`，条目新增可选 `restore` 对象（记录最近工作目录 `cwd`、绑定过的 `provider`、`agentSessionId`、`profile`、是否同一会话期间发生过多个 agent 会话切换的 `ambiguous` 标志及是否允许恢复的 `restorable` 标志），兼容保留未知字段。
+  - 协议 v4 `SessionInfo` 追加可选 `restore: Option<SessionRestore>`，由 daemon 在 `list()` / `view()` 时动态补充实时字段 `cwdExists` 与跨会话重复会话 ID 的 `ambiguous` 检查；从 v1/v2/v3 旧注册表读取且没有 `restore` 的历史记录（包括从 `selectedHistory` 迁移出的记录）在存在有效历史标识且曾存活时按 `restorable` 处理，仍保持 `alive: false`、`agent: null`、`hooks.verified: false`。
+  - 显式调用 `close` 关闭存活会话时不保留重启恢复记录；对已退出历史会话调用 `close` 会清空其恢复记录并立即持久化、广播。
+- **实测 Agent 续接命令（`Agent::resume_command(agent_session_id, profile)`）**：
+  - 所有传给命令参数的 `agent_session_id` 与可选 `profile` 必须通过安全校验（非空、长度 ≤ 256 字节、不含空白或控制字符、不以 `-` 开头）。
+  - `Claude`（实测 2.1.332）：`claude --resume <agent_session_id>`。
+  - `Codex`（实测 0.172.0）：无 profile 时为 `codex resume <agent_session_id>`；带合法 `profile` 时为 `codex -p <profile> resume <agent_session_id>`。
+  - `Kimi`（2.7.2）与 `Agy`（1.5.18）：首发返回 `None`，仅提供在原目录新建 Shell。
+- **防续错降级与操作规则**：
+  - **永不自动执行**：重启后全部历史会话均标为未运行，必须由用户主动点击执行。
+  - **严格降级条件**：仅当 `restore.restorable == true`、`cwd_exists == true`、非 `ambiguous`、provider 为 `Claude` 或 `Codex` 且 `agent_session_id`（及可选 `profile`）合法无歧义时提供「续接对话」入口；若缺少/不合法 ID、存在多候选/跨会话 ID 冲突或 provider 不支持续接，则降级为「在原目录新建 Shell」并显示原因；若原目录已不存在，仅提供「移除记录」。
+  - 执行「续接对话」或「在原目录新建 Shell」时直接以 `CreateOptions` 启动对应命令或默认 Shell，并移除旧的已退出恢复记录。

@@ -4,24 +4,31 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 
 ## 传输
 
-- App 执行系统自带的 `ssh`（Windows 为 OpenSSH 客户端），参数固定为 `-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 [-p 端口] [用户@]地址 <远端命令>`，另加下节的 Tarmac 密钥与指纹文件参数。日常连接只用密钥或 ssh-agent；密码只在首次连接时用一次，App 不保存密码。
-- 远端命令默认是 `env ELECTRON_RUN_AS_NODE=1 "$HOME/.local/opt/tarmac/Tarmac" "$HOME/.local/opt/tarmac/resources/app/dist/cli.cjs" bridge`，即 `pnpm desktop:entry install --package` 的安装位置。主机配置可以改写这条命令（其他安装位置，或测试）。
-- `tarmac bridge`（`packages/cli/src/bridge.ts`）连接本机默认数据目录的 daemon socket；连不上时启动 daemon（与 App 相同的方式：同目录的 `daemon.cjs`，`detached`），最多等 5 秒。它启动的 daemon 不继承 `TARMAC_*` 和全部 `SSH_*` 变量：`SSH_CLIENT`、`SSH_CONNECTION` 含连接方的 IP，`SSH_AUTH_SOCK` 会把转发的 agent 交给 agent 进程，而 agent 继承 daemon 的环境。连接方 App 也不向远端传本机环境变量；agent 仍能从系统层面看到这条 SSH 连接（如 `ss -tn`、sshd 写入的认证日志），这不在 Tarmac 的控制范围内。随后在 stdout 写一行握手 JSON，再在 stdin/stdout 与 socket 之间原样转发字节，任一端关闭即退出。
-- 握手：`{"tarmacBridge":1,"version":"<App 版本>","protocol":<协议版本>,"daemon":"running"|"started","shell":{"command":...,"args":[...]},"home":"<主目录>","hostname":"<主机名>"}`。App 版本或协议版本与本机不一致时，App 拒绝连接并显示两端版本；不做向下兼容。
+- App 执行系统自带的 `ssh`（Windows 为 OpenSSH 客户端），参数固定为 `-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 [-p 端口] [用户@]地址 <远端命令>`，另加下节的 Tarmac 密钥与指纹文件参数。日常连接只用密钥或 ssh-agent，并直接利用系统 `ssh` 解析 `~/.ssh/config` 别名；密码只在首次连接时用一次，App 不保存密码。
+- Rust 版（0.3.0）远端只需要单个 `tarmac` 可执行文件，默认远端命令为 `"$HOME/.local/share/tarmac/<版本>/tarmac" bridge`（即按版本分目录的单文件推送目标，首发只支持 Linux x64 远端）。主机配置可以改写这条命令（其他安装位置或自定义入口）。兼容读取旧版 `hosts.json`：保留用户自定义 `command` 并在版本或协议不匹配时提示更新；未自定义或仍指向旧 Electron 默认路径时可按版本自动更新。
+- `tarmac bridge`（Rust `apps/tarmac/src/bridge.rs`）连接本机默认数据目录的 daemon socket；连不上时脱离终端启动同目录的 `tarmac daemon`。它启动的 daemon 不继承 `TARMAC_*` 和全部 `SSH_*` 变量：`SSH_CLIENT`、`SSH_CONNECTION` 含连接方的 IP，`SSH_AUTH_SOCK` 会把转发的 agent 交给 agent 进程，而 agent 继承 daemon 的环境。连接方 App 也不向远端传本机环境变量；agent 仍能从系统层面看到这条 SSH 连接（如 `ss -tn`、sshd 写入的认证日志），这不在 Tarmac 的控制范围内。随后在 stdout 写一行握手 JSON，再在 stdin/stdout 与 socket 之间原样转发字节，任一端关闭即退出。
+- 握手：`{"tarmacBridge":1,"version":"<App 版本>","protocol":<协议版本>,"daemon":"running"|"started","shell":{"command":...,"args":[...]},"home":"<主目录>","hostname":"<主机名>"}`。当前协议版本为 `4`。App 版本或协议版本与本机不一致时，App 拒绝连接并显示两端版本，随后提供「自动推送同版本 `tarmac`」引导（见下），不做向下兼容。
 - daemon 没有新增网络监听；SSH 之外不开放端口。POSIX daemon 仍不要求 token，访问控制靠 socket 目录权限和 SSH 登录。
 
 ## 首次连接（密码登录一次，之后用密钥）
 
 - Tarmac 的 SSH 文件都放在本机 `~/.ssh/`，统一以 `tarmac_` 开头，不与系统默认的 `id_*`、`known_hosts` 重名：私钥 `tarmac_ed25519`、公钥 `tarmac_ed25519.pub`、主机指纹 `tarmac_known_hosts`。只新建这几个文件，不修改 `~/.ssh` 下已有的任何文件；`tarmac_ed25519` 已存在时直接复用，不覆盖。私钥权限只允许当前用户（POSIX `0600`；Windows 继承用户目录 ACL）。
 - 日常连接在固定参数之外加 `-i ~/.ssh/tarmac_ed25519 -o UserKnownHostsFile=~/.ssh/tarmac_known_hosts -o StrictHostKeyChecking=yes`；ssh 仍会尝试用户自己的密钥和 ssh-agent，已经配好免密登录的主机不需要首次连接。
-- 首次连接只在添加主机对话框中由用户触发，用 `ssh2` 库完成（系统 ssh 只从终端读密码）：
+- 首次连接只在添加主机对话框中由用户触发，Rust 版用 `russh` 库完成（系统 ssh 只从终端读密码）；若填写的是 `~/.ssh/config` 中的别名，先通过系统 `ssh -G` 解析真实的 `HostName` / `User` / `Port` 再交由 `russh` 建连，解析失败时返回明确错误：
   1. 连接对方，取得主机公钥，弹出 SHA256 指纹，用户点「接受并保存」后写入 `tarmac_known_hosts`；拒绝则中止。
-  2. 用填写的密码登录一次。密码只保存在主进程内存中，用完即丢，不落盘、不写日志、不发给渲染端以外的地方，失败提示不包含密码。
+  2. 用填写的密码登录一次。密码只保存在内存中，用完即丢，不落盘、不写日志、不包含在任何错误信息或界面显示中。
   3. 本机没有 `tarmac_ed25519` 时生成 ed25519 密钥对；把公钥追加到对方 `~/.ssh/authorized_keys`（目录和文件不存在时创建，权限 `0700`／`0600`），该行注释只写 `tarmac-app`，不含本机名称（agent 能读这个文件）；对方已有同一行时不重复追加，旧版本写入的 `tarmac-app@<本机名>` 行在部署时替换为新格式。
   4. 断开后按日常方式（系统 ssh、`BatchMode=yes`）重跑检查清单，全部通过才能添加。
 - 主机指纹与 `tarmac_known_hosts` 中的记录不一致时拒绝连接，提示「主机指纹已变化」并显示新旧指纹；只有用户在对话框中重新接受后才替换该主机的记录。
 - 移除主机时可勾选「同时删除对方 authorized_keys 中的 Tarmac 公钥」，需要主机在线，只删除与本机公钥一致、注释为 `tarmac-app`（含旧格式 `tarmac-app@<本机名>`）的行。
 - 不提供记住密码。
+
+## 单文件自动推送（0.3.0）
+
+- 仅当目标 Linux x64 远端缺失同版本 `tarmac` 或 `bridge` 握手报告版本／协议不一致时，App 在界面展示目标主机、安装路径（`~/.local/share/tarmac/<版本>/tarmac`）、本机与远端版本，并在用户明确点击确认后经已有 SSH 连接上传（不提供永久自动同意）。
+- 推送前经远端 `uname -sm` 检查架构：非 `Linux x86_64` 时明确提示不支持并中止；不覆盖正在运行中的旧版本二进制。
+- 推送通过 `/bin/sh -s` 写入同目录隐藏临时文件（`chmod 755`），写完后由远端计算 `sha256sum`（回退 `shasum -a 256`）与本地安装包内 `tarmac` 二进制的 SHA-256 比对；一致后再原子改名为目标 `tarmac` 并使用新路径重连。用户取消、传输中断、权限不足或只读文件系统、SHA-256 校验失败时一律删除临时文件并报错，不留残余文件。
+- 若对方已有旧版协议 v3 daemon 正在运行，按本机相同原则弹出二选一提示（「结束旧会话并升级」或「保持旧版退出」），绝不静默强杀旧 daemon。
 
 ## 主进程
 
