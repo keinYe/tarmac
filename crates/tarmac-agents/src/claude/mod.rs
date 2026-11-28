@@ -91,6 +91,20 @@ impl Agent for Claude {
     fn account_key(&self, ctx: &UsageContext<'_>, status_line: Option<&Payload>) -> Option<String> {
         self.account_key_with(ctx, status_line, &ClaudeCli)
     }
+
+    fn resume_command(
+        &self,
+        agent_session_id: &str,
+        _profile: Option<&str>,
+    ) -> Option<Vec<String>> {
+        crate::is_safe_resume_token(agent_session_id).then(|| {
+            vec![
+                "claude".to_owned(),
+                "--resume".to_owned(),
+                agent_session_id.to_owned(),
+            ]
+        })
+    }
 }
 
 /// v3 `providerFromProcess` for Claude: the native binary by name, or Node running the npm

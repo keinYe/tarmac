@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tarmac
+Comment=AI coding agent sessions in native terminals
+Exec=/opt/tarmac/tarmac-app
+Icon=tarmac
+StartupWMClass=tarmac
+Terminal=false
+Categories=Development;

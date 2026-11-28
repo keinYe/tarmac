@@ -1,0 +1,25 @@
+[Setup]
+AppId={{8D6E7B9C-3B3A-4E8D-9C64-482B917E0300}
+AppName=Tarmac
+AppVersion=@VERSION@
+AppPublisher=keinYe
+DefaultDirName={localappdata}\Programs\Tarmac
+DefaultGroupName=Tarmac
+PrivilegesRequired=lowest
+DisableProgramGroupPage=yes
+UninstallDisplayIcon={app}\tarmac-app.exe
+Compression=lzma2
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=@OUTPUT_DIR@
+OutputBaseFilename=Tarmac-@VERSION@-win32-x64-setup
+
+[Files]
+Source: "@STAGE_DIR@\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{userprograms}\Tarmac"; Filename: "{app}\tarmac-app.exe"; WorkingDir: "{app}"
+
+[Run]
+Filename: "{app}\tarmac-app.exe"; Description: "启动 Tarmac"; Flags: nowait postinstall skipifsilent

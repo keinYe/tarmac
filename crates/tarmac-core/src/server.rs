@@ -373,6 +373,7 @@ impl Daemon {
                 .collect()
         };
         for session in &sessions {
+            session.mark_shutdown_restore();
             session.close();
         }
         for session in &sessions {
@@ -767,7 +768,11 @@ impl Daemon {
                 instance_id,
             } => {
                 let session = self.session_of(&session_id, &instance_id)?;
-                session.close();
+                if session.is_alive() {
+                    session.close_by_request();
+                } else {
+                    session.dismiss_restore();
+                }
                 Ok(Value::Null)
             }
             Request::Read {

@@ -175,7 +175,30 @@ pub enum ShellTakeover {
     Tmux,
 }
 
-/// v4: v3's `replay` is gone; `title` is new.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Persisted metadata enabling safe post-restart session restore (`docs/app-rust-spec.md` §13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRestore {
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ambiguous: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restorable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_exists: Option<bool>,
+}
+
+/// v4: v3's `replay` is gone; `title` and optional `restore` are added.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
@@ -209,6 +232,8 @@ pub struct SessionInfo {
     pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<SessionRestore>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

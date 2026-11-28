@@ -21,8 +21,8 @@ use tarmac_agents::{AgentEnv, Classifier, UsageContext, agent, identify};
 use tarmac_proto::{
     Activity, CreateOptions, FOREGROUND_REJECTED, Foreground, HOOK_BYTES, HistoryView,
     HookEnvelope, HookHealth, Provider, RateLimits, RemoteCreated, RemoteKey, RemoteScreen,
-    RemoteSession, SESSION_BUSY, STALE_SESSION, ServerEvent, SessionInfo, ShellTakeover,
-    TokenUsage, valid_size,
+    RemoteSession, SESSION_BUSY, STALE_SESSION, ServerEvent, SessionInfo, SessionRestore,
+    ShellTakeover, TokenUsage, valid_size,
 };
 use tarmac_sys::env::home_dir;
 use tarmac_sys::process::{
@@ -140,6 +140,32 @@ impl DaemonServices {
         }
         !conflicts
     }
+
+    pub fn has_restore_conflict(
+        &self,
+        session_id: &str,
+        provider: Provider,
+        agent_session_id: &str,
+    ) -> bool {
+        let sessions: Vec<Arc<SessionContext>> = {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect()
+        };
+        sessions.into_iter().any(|other| {
+            if other.session_id == session_id {
+                return false;
+            }
+            if other.is_alive() {
+                other.conversation() == Some((provider, agent_session_id.to_owned()))
+            } else {
+                other.restore_conversation() == Some((provider, agent_session_id.to_owned()))
+            }
+        })
+    }
 }
 
 use tarmac_proto::ServerFrame;
@@ -201,6 +227,31 @@ struct SessionMeta {
     rollout_view: bool,
     disposed: bool,
     pty_alive: bool,
+    restore_data: Option<SessionRestore>,
+    seen_conversations: HashSet<(Provider, String)>,
+    preserve_restore_on_exit: bool,
+    explicitly_closed: bool,
+}
+
+fn record_restore_binding(
+    meta: &mut SessionMeta,
+    provider: Provider,
+    agent_session_id: &str,
+    profile: Option<String>,
+) {
+    if !agent_session_id.is_empty() {
+        meta.seen_conversations
+            .insert((provider, agent_session_id.to_owned()));
+    }
+    meta.restore_data = Some(SessionRestore {
+        cwd: meta.info.cwd.clone(),
+        provider: Some(provider),
+        agent_session_id: (!agent_session_id.is_empty()).then(|| agent_session_id.to_owned()),
+        profile,
+        ambiguous: meta.seen_conversations.len() > 1,
+        restorable: false,
+        cwd_exists: None,
+    });
 }
 
 pub struct SessionContext {
@@ -222,6 +273,7 @@ pub struct SessionContext {
 impl SessionContext {
     pub fn restore(services: &Arc<DaemonServices>, entry: RestoredEntry) -> Arc<Self> {
         let mut info = entry.session;
+        let restore_data = info.restore.take();
         let session_id = info.session_id.clone();
         let instance_id = info.instance_id.clone();
         info.history = match &entry.selected_history {
@@ -272,6 +324,10 @@ impl SessionContext {
                 rollout_view: false,
                 disposed: false,
                 pty_alive: false,
+                restore_data,
+                seen_conversations: HashSet::new(),
+                preserve_restore_on_exit: false,
+                explicitly_closed: false,
             }),
             drain_tx: StdMutex::new(None),
             probe_lock: AsyncMutex::new(()),
@@ -408,7 +464,17 @@ impl SessionContext {
             },
             origin: options.origin,
             title: None,
+            restore: None,
         };
+        let initial_restore = Some(SessionRestore {
+            cwd: options.cwd.clone(),
+            provider: options.provider,
+            agent_session_id: None,
+            profile: None,
+            ambiguous: false,
+            restorable: false,
+            cwd_exists: None,
+        });
 
         let (drain_tx, drain_rx) = mpsc::channel::<oneshot::Sender<()>>(32);
         let ctx = Arc::new(Self {
@@ -448,6 +514,10 @@ impl SessionContext {
                 rollout_view: false,
                 disposed: false,
                 pty_alive: true,
+                restore_data: initial_restore,
+                seen_conversations: HashSet::new(),
+                preserve_restore_on_exit: false,
+                explicitly_closed: false,
             }),
             drain_tx: StdMutex::new(Some(drain_tx)),
             probe_lock: AsyncMutex::new(()),
@@ -489,6 +559,40 @@ impl SessionContext {
             .or_else(|| meta.usage_conversation.clone())
     }
 
+    pub fn restore_conversation(&self) -> Option<(Provider, String)> {
+        let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let restore = meta.restore_data.as_ref().filter(|r| r.restorable)?;
+        Some((restore.provider?, restore.agent_session_id.clone()?))
+    }
+
+    pub fn mark_shutdown_restore(&self) {
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        if !meta.disposed && meta.info.alive && !meta.explicitly_closed {
+            meta.preserve_restore_on_exit = true;
+        }
+    }
+
+    pub fn close_by_request(&self) {
+        {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.explicitly_closed = true;
+            meta.preserve_restore_on_exit = false;
+            meta.restore_data = None;
+        }
+        self.close();
+    }
+
+    pub fn dismiss_restore(&self) {
+        {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.restore_data = None;
+        }
+        if let Some(services) = self.services() {
+            services.trigger_persist();
+            services.broadcast(self.view());
+        }
+    }
+
     pub fn view(&self) -> SessionInfo {
         let Some(services) = self.services() else {
             return self
@@ -499,20 +603,41 @@ impl SessionContext {
                 .clone();
         };
         let now = services.now();
-        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-        let mut view = meta.info.clone();
-        view.agent = meta.idle.present(view.agent, now);
-        meta.idle_shown = view
-            .agent
-            .as_ref()
-            .is_some_and(|a| a.activity == Activity::Idle);
+        let (mut view, restore_candidate) = {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let mut view = meta.info.clone();
+            view.agent = meta.idle.present(view.agent, now);
+            meta.idle_shown = view
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.activity == Activity::Idle);
+            let restore = (!view.alive)
+                .then(|| meta.restore_data.clone())
+                .flatten()
+                .filter(|r| r.restorable);
+            (view, restore)
+        };
+        view.restore = restore_candidate.map(|mut restore| {
+            restore.cwd_exists = Some(!restore.cwd.is_empty() && Path::new(&restore.cwd).is_dir());
+            if !restore.ambiguous
+                && let (Some(provider), Some(sid)) =
+                    (restore.provider, restore.agent_session_id.as_deref())
+                && !sid.is_empty()
+                && services.has_restore_conflict(&self.session_id, provider, sid)
+            {
+                restore.ambiguous = true;
+            }
+            restore
+        });
         view
     }
 
     pub fn registry_entry(&self) -> RestoredEntry {
         let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let mut session = meta.info.clone();
+        session.restore = meta.restore_data.clone();
         RestoredEntry {
-            session: meta.info.clone(),
+            session,
             selected_history: meta.selected_history.clone(),
             extra: meta.registry_extra.clone(),
         }
@@ -735,6 +860,14 @@ impl SessionContext {
             meta.launch_provider = None;
             meta.failure_seen.clear();
             meta.pty_alive = false;
+            if meta.preserve_restore_on_exit && !meta.explicitly_closed {
+                if let Some(r) = meta.restore_data.as_mut() {
+                    r.restorable = true;
+                }
+            } else {
+                meta.restore_data = None;
+            }
+            meta.preserve_restore_on_exit = false;
         }
         *self.usage_reader.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.pty.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1435,12 +1568,23 @@ impl SessionContext {
             meta.info.hooks.verified = true;
             meta.info.hooks.configured = true;
             meta.info.hooks.last_success_at = Some(format_iso(now));
-            if let Some(agent_view) = &meta.info.agent {
+            if let Some(agent_view) = meta.info.agent.clone() {
                 meta.selected_history = Some(SelectedHistory {
                     provider: agent_view.provider,
                     id: agent_view.agent_session_id.clone(),
                     tarmac_session_id: Some(self.session_id.clone()),
                 });
+                let profile = meta
+                    .info
+                    .foreground
+                    .as_ref()
+                    .and_then(|f| f.profile.clone());
+                record_restore_binding(
+                    &mut meta,
+                    agent_view.provider,
+                    &agent_view.agent_session_id,
+                    profile,
+                );
             }
             let has_fast_usage_source = meta.hook_transcript.is_some()
                 || matches!(event.provider, Provider::Kimi | Provider::Agy)
@@ -1683,6 +1827,9 @@ impl SessionContext {
             .then_some(ShellTakeover::Tmux);
             if !found.cwd.is_empty() {
                 meta.info.cwd = found.cwd.clone();
+                if let Some(r) = meta.restore_data.as_mut() {
+                    r.cwd = found.cwd.clone();
+                }
             }
             if fg_changed {
                 meta.next_usage_poll = 0;
@@ -1710,6 +1857,13 @@ impl SessionContext {
                     meta.info.hooks.config_error = None;
                 }
                 meta.selected_history = None;
+                if let Some(r) = meta.restore_data.as_mut() {
+                    if r.provider != found.provider || found.provider.is_none() {
+                        r.provider = found.provider;
+                        r.agent_session_id = None;
+                    }
+                    r.profile = found.profile.clone();
+                }
             }
             (
                 before_fg,
@@ -2360,6 +2514,12 @@ impl SessionContext {
                 id: file.id.clone(),
                 tarmac_session_id: Some(self.session_id.clone()),
             });
+            let profile = meta
+                .info
+                .foreground
+                .as_ref()
+                .and_then(|f| f.profile.clone());
+            record_restore_binding(&mut meta, Provider::Codex, &file.id, profile);
         }
         let mut changed = false;
         for prompt in &file.prompts {

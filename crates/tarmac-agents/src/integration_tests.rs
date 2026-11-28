@@ -290,10 +290,32 @@ fn capabilities_match_the_v3_feature_set() {
             provider != Provider::Agy,
             "{provider:?}"
         );
-        assert!(
-            agent.resume_command("session").is_none(),
-            "resume rules arrive with session restore"
-        );
+        match provider {
+            Provider::Claude => assert_eq!(
+                agent.resume_command("session", None),
+                Some(vec![
+                    "claude".to_owned(),
+                    "--resume".to_owned(),
+                    "session".to_owned()
+                ])
+            ),
+            Provider::Codex => assert_eq!(
+                agent.resume_command("session", Some("work")),
+                Some(vec![
+                    "codex".to_owned(),
+                    "-p".to_owned(),
+                    "work".to_owned(),
+                    "resume".to_owned(),
+                    "session".to_owned()
+                ])
+            ),
+            Provider::Kimi | Provider::Agy => {
+                assert!(agent.resume_command("session", None).is_none());
+            }
+        }
+        assert!(agent.resume_command("", None).is_none());
+        assert!(agent.resume_command("--inject", None).is_none());
+        assert!(agent.resume_command("bad id", None).is_none());
     }
     let screen = [
         "Would you like to run the following command?",

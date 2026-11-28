@@ -34,6 +34,7 @@ base64 = "0.22.1"
 thiserror = "2.0.21"
 sha2 = "0.10.9"
 getrandom = "0.3.4"
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2", "rsa"] }
 tokio = { version = "1.54.1", default-features = false }
 portable-pty = "0.9.0"
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
@@ -58,6 +59,8 @@ unimplemented = "deny"
 [patch.crates-io]
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
 vte = { path = "vendor/vte" }
+zed-xim = { path = "vendor/zed-xim" }
+xim-ctext = { path = "vendor/xim-ctext" }
 
 [profile.release]
 debug = false

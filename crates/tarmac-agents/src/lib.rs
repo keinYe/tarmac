@@ -120,11 +120,26 @@ pub trait Agent: Sync {
         false
     }
 
-    /// Command that resumes `agent_session_id` after a restart; the rules arrive with session
-    /// restore, until then no agent supports it.
-    fn resume_command(&self, _agent_session_id: &str) -> Option<Vec<String>> {
+    /// Command that resumes `agent_session_id` (and optional configuration `profile`) after a
+    /// restart, or `None` when resuming safely is unsupported or arguments fail validation.
+    fn resume_command(
+        &self,
+        _agent_session_id: &str,
+        _profile: Option<&str>,
+    ) -> Option<Vec<String>> {
         None
     }
+}
+
+/// Validates an agent session ID or profile name passed to a CLI resume command so unsafe flag
+/// injections or whitespace/control characters are never forwarded.
+pub fn is_safe_resume_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 256
+        && !token.starts_with('-')
+        && token
+            .chars()
+            .all(|ch| !ch.is_control() && !ch.is_whitespace())
 }
 
 /// Every adapter, in the order the App lists them.

@@ -204,7 +204,14 @@ fn claude_capabilities_match_v3() {
     assert!(agent.reports_permission());
     assert!(agent.hooks().is_some());
     assert!(!agent.approval_on_screen(&["Do you want to proceed?", "1. Yes"]));
-    assert_eq!(agent.resume_command(FIRST), None);
+    assert_eq!(
+        agent.resume_command(FIRST, None),
+        Some(vec![
+            "claude".to_owned(),
+            "--resume".to_owned(),
+            FIRST.to_owned()
+        ])
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

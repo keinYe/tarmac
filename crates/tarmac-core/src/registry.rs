@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tarmac_proto::{HistoryView, HookHealth, Provider, SessionInfo};
+use tarmac_proto::{HistoryView, HookHealth, Provider, SessionInfo, SessionRestore};
 use tarmac_sys::files;
 use tokio::sync::Mutex;
 
@@ -174,12 +174,41 @@ fn parse_entry(item: Value) -> Result<RestoredEntry, String> {
     }
     let session: SessionInfo = serde_json::from_value(session_val)
         .map_err(|_| "registry.json 会话条目无效，已保留原文件".to_owned())?;
+    let was_alive = session.alive;
+    let orig_agent = session.agent.clone();
+    let orig_fg = session.foreground.clone();
     let selected_history = match obj.remove("selectedHistory") {
         None | Some(Value::Null) => None,
         Some(val) => serde_json::from_value::<SelectedHistory>(val).ok(),
     };
+    let mut sanitized = sanitize_restored_session(session);
+    sanitized.restore = match sanitized.restore.take() {
+        Some(mut restore) => {
+            restore.cwd_exists = None;
+            restore.restorable = was_alive || restore.restorable;
+            if restore.cwd.is_empty() {
+                restore.cwd = sanitized.cwd.clone();
+            }
+            restore.restorable.then_some(restore)
+        }
+        None if was_alive => Some(SessionRestore {
+            cwd: sanitized.cwd.clone(),
+            provider: orig_agent
+                .as_ref()
+                .map(|a| a.provider)
+                .or_else(|| orig_fg.as_ref().and_then(|f| f.provider)),
+            agent_session_id: orig_agent
+                .map(|a| a.agent_session_id)
+                .or_else(|| selected_history.as_ref().map(|h| h.id.clone())),
+            profile: orig_fg.and_then(|f| f.profile),
+            ambiguous: false,
+            restorable: true,
+            cwd_exists: None,
+        }),
+        None => None,
+    };
     Ok(RestoredEntry {
-        session: sanitize_restored_session(session),
+        session: sanitized,
         selected_history,
         extra: obj,
     })

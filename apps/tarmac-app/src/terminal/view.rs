@@ -1,0 +1,686 @@
+//! Resident per-session GPUI terminal view, selection, IME and daemon stream wiring.
+
+use std::ops::Range;
+use std::time::Instant;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use gpui::{
+    App, Bounds, ClipboardEntry, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable,
+    Font, FontFallbacks, FontStyle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, ShapedLine, Styled, Task, UTF16Selection, Window, div, font,
+    point, prelude::FluentBuilder, px, size,
+};
+use tarmac_term::alacritty_terminal::grid::Scroll;
+use tarmac_term::alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use tarmac_term::alacritty_terminal::selection::{Selection, SelectionType};
+use tarmac_term::alacritty_terminal::term::TermMode;
+
+use super::element::TerminalElement;
+use super::geometry::{self, CellSize, GridSize, Half};
+use super::keys::{self, KeyAction, KeyInput, KeyModes, Mods};
+use super::palette;
+use super::paste::paste_bytes;
+use super::stream::TerminalStream;
+use crate::daemon::{DaemonBridge, DaemonCommand};
+use crate::remote::config::{LOCAL_HOST, split_id};
+use crate::remote::hosts::{RemoteCommand, RemoteHostManager};
+use crate::remote::upload::{format_uploaded_paths, validate_image};
+use crate::theme::{self, FONT_CJK, FONT_MONO};
+
+pub const FONT_SIZE: f32 = 16.0;
+pub const LETTER_SPACING: f32 = 0.5;
+pub const LINE_HEIGHT: f32 = 22.0;
+pub const PADDING: f32 = 4.0;
+
+pub fn terminal_font(bold: bool, italic: bool) -> Font {
+    Font {
+        weight: if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        },
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+        fallbacks: Some(FontFallbacks::from_fonts(vec![FONT_CJK.to_owned()])),
+        ..font(FONT_MONO)
+    }
+}
+
+pub fn measure_cell(window: &mut Window) -> CellSize {
+    let scale = window.scale_factor();
+    let text = window.text_system();
+    let font_id = text.resolve_font(&terminal_font(false, false));
+    let advance = text
+        .advance(font_id, px(FONT_SIZE), 'm')
+        .map(|s| s.width.as_f32())
+        .unwrap_or(FONT_SIZE * 0.5);
+    let snap = |v: f32| (v * scale).round().max(1.0) / scale;
+    CellSize {
+        width: snap(advance + LETTER_SPACING),
+        height: snap(LINE_HEIGHT),
+    }
+}
+
+pub struct TerminalPaneView {
+    pub session_id: String,
+    pub instance_id: String,
+    pub(crate) stream: TerminalStream,
+    bridge: DaemonBridge,
+    remote_mgr: Option<RemoteHostManager>,
+    pub(crate) focus: FocusHandle,
+    pub(crate) cell: CellSize,
+    pub(crate) grid: GridSize,
+    pub(crate) marked: Option<String>,
+    marked_selection: Option<Range<usize>>,
+    pub(crate) marked_layout: Option<ShapedLine>,
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) cursor_cell: (usize, usize),
+    selecting: bool,
+    scroll_remainder: f32,
+    pending_uploads: usize,
+    uploaded_paths: Vec<String>,
+    queued_inputs: Vec<Vec<u8>>,
+    upload_error: Option<String>,
+    sync_task: Option<Task<()>>,
+}
+
+impl TerminalPaneView {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        session_id: String,
+        instance_id: String,
+        cols: u16,
+        rows: u16,
+        bridge: DaemonBridge,
+        remote_mgr: Option<RemoteHostManager>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cell = measure_cell(window);
+        let grid = GridSize {
+            cols: cols.max(geometry::MIN_COLS),
+            rows: rows.max(geometry::MIN_ROWS),
+        };
+        let stream = TerminalStream::new(grid.cols, grid.rows).expect("create terminal stream");
+        Self {
+            session_id,
+            instance_id,
+            stream,
+            bridge,
+            remote_mgr,
+            focus: cx.focus_handle(),
+            cell,
+            grid,
+            marked: None,
+            marked_selection: None,
+            marked_layout: None,
+            origin: point(px(0.0), px(0.0)),
+            cursor_cell: (0, 0),
+            selecting: false,
+            scroll_remainder: 0.0,
+            pending_uploads: 0,
+            uploaded_paths: Vec::new(),
+            queued_inputs: Vec::new(),
+            upload_error: None,
+            sync_task: None,
+        }
+    }
+
+    fn send_ack(&self, seq: u64) {
+        let (host_id, raw_sid) = split_id(&self.session_id);
+        if host_id == LOCAL_HOST {
+            self.bridge.send(DaemonCommand::Ack {
+                session_id: self.session_id.clone(),
+                instance_id: self.instance_id.clone(),
+                seq,
+            });
+        } else if let Some(mgr) = &self.remote_mgr {
+            mgr.send(RemoteCommand::Ack {
+                host_id: host_id.to_owned(),
+                session_id: raw_sid.to_owned(),
+                instance_id: self.instance_id.clone(),
+                seq,
+            });
+        }
+    }
+
+    fn send_resize(&self, cols: u16, rows: u16) {
+        let (host_id, raw_sid) = split_id(&self.session_id);
+        if host_id == LOCAL_HOST {
+            self.bridge.send(DaemonCommand::Resize {
+                session_id: self.session_id.clone(),
+                instance_id: self.instance_id.clone(),
+                cols,
+                rows,
+            });
+        } else if let Some(mgr) = &self.remote_mgr {
+            mgr.send(RemoteCommand::Resize {
+                host_id: host_id.to_owned(),
+                session_id: raw_sid.to_owned(),
+                instance_id: self.instance_id.clone(),
+                cols,
+                rows,
+            });
+        }
+    }
+
+    fn dispatch_raw_input(&self, bytes: &[u8]) {
+        let data = STANDARD.encode(bytes);
+        let (host_id, raw_sid) = split_id(&self.session_id);
+        if host_id == LOCAL_HOST {
+            self.bridge.send(DaemonCommand::Input {
+                session_id: self.session_id.clone(),
+                instance_id: self.instance_id.clone(),
+                data,
+                binary: true,
+            });
+        } else if let Some(mgr) = &self.remote_mgr {
+            mgr.send(RemoteCommand::Input {
+                host_id: host_id.to_owned(),
+                session_id: raw_sid.to_owned(),
+                instance_id: self.instance_id.clone(),
+                data,
+                binary: true,
+            });
+        }
+    }
+
+    pub fn prepare_for_attach(&mut self, instance_id: String, cx: &mut Context<Self>) {
+        self.instance_id = instance_id;
+        self.stream.prepare();
+        cx.notify();
+    }
+
+    pub fn mark_disconnected(&mut self, cx: &mut Context<Self>) {
+        self.stream.mark_disconnected();
+        cx.notify();
+    }
+
+    pub fn apply_snapshot(
+        &mut self,
+        seq: u64,
+        format: u32,
+        data: &[u8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ack_seq = self.stream.apply_snapshot_bytes(seq, format, data)?;
+        self.grid = GridSize {
+            cols: self.stream.terminal().cols(),
+            rows: self.stream.terminal().rows(),
+        };
+        self.send_ack(ack_seq);
+        self.schedule_sync_timeout(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn apply_output(
+        &mut self,
+        first: u64,
+        chunks: &[Vec<u8>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ack_seq = self.stream.apply_output_bytes(first, chunks)?;
+        self.send_ack(ack_seq);
+        self.schedule_sync_timeout(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn apply_resize(
+        &mut self,
+        seq: u64,
+        cols: u16,
+        rows: u16,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ack_seq = self.stream.apply_resize(seq, cols, rows)?;
+        self.grid = GridSize { cols, rows };
+        self.send_ack(ack_seq);
+        cx.notify();
+        Ok(())
+    }
+
+    fn schedule_sync_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(deadline) = self.stream.terminal().sync_deadline() else {
+            self.sync_task = None;
+            return;
+        };
+        if self.sync_task.is_some() {
+            return;
+        }
+        let wait = deadline.saturating_duration_since(Instant::now());
+        self.sync_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.sync_task = None;
+                if this
+                    .stream
+                    .terminal()
+                    .sync_deadline()
+                    .is_some_and(|d| d <= Instant::now())
+                {
+                    let _ = this.stream.terminal_mut().flush_sync();
+                    cx.notify();
+                }
+                this.schedule_sync_timeout(window, cx);
+            });
+        }));
+    }
+
+    pub(crate) fn set_grid(&mut self, grid: GridSize) {
+        if grid == self.grid {
+            return;
+        }
+        self.grid = grid;
+        let _ = self.stream.terminal_mut().resize(grid.cols, grid.rows);
+        if self.stream.is_ready() {
+            self.send_resize(grid.cols, grid.rows);
+        }
+    }
+
+    fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if bytes.is_empty() || !self.stream.is_ready() {
+            return;
+        }
+        self.upload_error = None;
+        let term = self.stream.terminal_mut().term_mut();
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+        if self.pending_uploads > 0 {
+            self.queued_inputs.push(bytes.to_vec());
+        } else {
+            self.dispatch_raw_input(bytes);
+        }
+        cx.notify();
+    }
+
+    pub fn finish_remote_upload(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        self.pending_uploads = self.pending_uploads.saturating_sub(1);
+        match result {
+            Ok(path) => self.uploaded_paths.push(path),
+            Err(err) => self.upload_error = Some(err),
+        }
+        if self.pending_uploads == 0 {
+            if !self.uploaded_paths.is_empty() && self.stream.is_ready() {
+                let text = format_uploaded_paths(&self.uploaded_paths);
+                let bracketed = self
+                    .stream
+                    .terminal()
+                    .term_mode()
+                    .contains(TermMode::BRACKETED_PASTE);
+                self.dispatch_raw_input(&paste_bytes(&text, bracketed));
+            }
+            self.uploaded_paths.clear();
+            for pending in std::mem::take(&mut self.queued_inputs) {
+                if self.stream.is_ready() {
+                    self.dispatch_raw_input(&pending);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn enqueue_remote_image(&mut self, bytes: Vec<u8>) -> bool {
+        let (host_id, raw_sid) = split_id(&self.session_id);
+        let Some(mgr) = &self.remote_mgr else {
+            return false;
+        };
+        if host_id == LOCAL_HOST || !self.stream.is_ready() {
+            return false;
+        }
+        if let Err(err) = validate_image(&bytes) {
+            self.upload_error = Some(err);
+            return false;
+        }
+        self.upload_error = None;
+        self.pending_uploads += 1;
+        mgr.send(RemoteCommand::UploadImage {
+            host_id: host_id.to_owned(),
+            session_id: raw_sid.to_owned(),
+            instance_id: self.instance_id.clone(),
+            bytes,
+        });
+        true
+    }
+
+    fn on_drop_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_mgr.is_none() || paths.0.is_empty() {
+            return;
+        }
+        for path in &paths.0 {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    let _ = self.enqueue_remote_image(bytes);
+                }
+                Err(err) => {
+                    self.upload_error = Some(format!("读取拖入图片失败：{err}"));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        if self.remote_mgr.is_some()
+            && ks.modifiers.control
+            && !ks.modifiers.shift
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && ks.key.eq_ignore_ascii_case("v")
+            && let Some(item) = cx.read_from_clipboard()
+            && let Some(img_bytes) = item.entries.iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(img) => Some(img.bytes.clone()),
+                _ => None,
+            })
+            && self.enqueue_remote_image(img_bytes)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let input = KeyInput {
+            key: &ks.key,
+            key_char: ks.key_char.as_deref(),
+            mods: Mods {
+                ctrl: ks.modifiers.control,
+                alt: ks.modifiers.alt,
+                shift: ks.modifiers.shift,
+                platform: ks.modifiers.platform,
+            },
+        };
+        let modes = KeyModes {
+            app_cursor: self
+                .stream
+                .terminal()
+                .term_mode()
+                .contains(TermMode::APP_CURSOR),
+        };
+        match keys::encode(input, modes) {
+            KeyAction::Send(bytes) => {
+                self.send_input(&bytes, cx);
+                cx.stop_propagation();
+            }
+            KeyAction::Copy => {
+                if let Some(text) = self.stream.terminal().term().selection_to_string() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                cx.stop_propagation();
+            }
+            KeyAction::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let bracketed = self
+                        .stream
+                        .terminal()
+                        .term_mode()
+                        .contains(TermMode::BRACKETED_PASTE);
+                    self.send_input(&paste_bytes(&text, bracketed), cx);
+                }
+                cx.stop_propagation();
+            }
+            KeyAction::Text | KeyAction::Ignore => {}
+        }
+    }
+
+    fn grid_point(&self, position: Point<Pixels>) -> (GridPoint, Side) {
+        let local = position - self.origin;
+        let cell =
+            geometry::pixel_to_cell(local.x.as_f32(), local.y.as_f32(), self.cell, self.grid);
+        let offset = self.stream.terminal().term().grid().display_offset();
+        let point = GridPoint::new(
+            Line(geometry::viewport_to_line(cell.row, offset)),
+            Column(cell.col),
+        );
+        let side = match cell.half {
+            Half::Left => Side::Left,
+            Half::Right => Side::Right,
+        };
+        (point, side)
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let (point, side) = self.grid_point(event.position);
+        let ty = match event.click_count {
+            2 => SelectionType::Semantic,
+            n if n >= 3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        self.stream.terminal_mut().term_mut().selection = Some(Selection::new(ty, point, side));
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selecting || !event.dragging() {
+            return;
+        }
+        let (point, side) = self.grid_point(event.position);
+        if let Some(selection) = self.stream.terminal_mut().term_mut().selection.as_mut() {
+            selection.update(point, side);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.selecting = false;
+        let term = self.stream.terminal_mut().term_mut();
+        if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
+            term.selection = None;
+        }
+        cx.notify();
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let lines = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.cell.height,
+        } + self.scroll_remainder;
+        let whole = lines.trunc();
+        self.scroll_remainder = lines - whole;
+        let count = whole as i32;
+        if count == 0 {
+            return;
+        }
+        let mode = self.stream.terminal().term_mode();
+        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !mode.intersects(TermMode::MOUSE_MODE)
+        {
+            let key: &[u8] = match (count > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            self.send_input(&key.repeat(count.unsigned_abs() as usize), cx);
+        } else {
+            self.stream
+                .terminal_mut()
+                .term_mut()
+                .scroll_display(Scroll::Delta(count));
+            cx.notify();
+        }
+    }
+
+    fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
+        let (col, row) = self.cursor_cell;
+        let x = self.origin.x + px(col as f32 * self.cell.width);
+        let y = self.origin.y + px(row as f32 * self.cell.height);
+        let height = px(self.cell.height);
+        match (&self.marked, &self.marked_layout) {
+            (Some(text), Some(layout)) => {
+                let start = layout.x_for_index(geometry::utf16_to_byte(text, range.start));
+                let end =
+                    layout.x_for_index(geometry::utf16_to_byte(text, range.end.max(range.start)));
+                Bounds::new(point(x + start, y), size(end - start, height))
+            }
+            _ => Bounds::new(point(x, y), size(px(self.cell.width), height)),
+        }
+    }
+}
+
+impl Focusable for TerminalPaneView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TerminalPaneView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .bg(palette::to_hsla(palette::BACKGROUND))
+            .track_focus(&self.focus)
+            .key_context("Terminal")
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_drop(cx.listener(Self::on_drop_paths))
+            .child(TerminalElement::new(cx.entity()))
+            .when_some(self.upload_error.clone(), |el, err| {
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(14.0))
+                        .bottom(px(14.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(theme::color(theme::RAISE))
+                        .border_1()
+                        .border_color(theme::color(theme::APPROVAL))
+                        .text_size(px(12.0))
+                        .text_color(theme::color(theme::APPROVAL))
+                        .child(err),
+                )
+            })
+    }
+}
+
+impl gpui::EntityInputHandler for TerminalPaneView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.marked.as_deref().unwrap_or("");
+        let len = geometry::utf16_len(text);
+        let start = range.start.min(len);
+        let end = range.end.clamp(start, len);
+        adjusted_range.replace(start..end);
+        Some(
+            text[geometry::utf16_to_byte(text, start)..geometry::utf16_to_byte(text, end)]
+                .to_owned(),
+        )
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self.marked.as_deref().map_or(0, geometry::utf16_len);
+        let range = self.marked_selection.clone().unwrap_or(len..len);
+        Some(UTF16Selection {
+            range,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked
+            .as_deref()
+            .map(|text| 0..geometry::utf16_len(text))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.marked_selection = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        self.marked_selection = None;
+        self.send_input(text.as_bytes(), cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_text.is_empty() {
+            self.marked = None;
+            self.marked_selection = None;
+        } else {
+            let len = geometry::utf16_len(new_text);
+            self.marked = Some(new_text.to_owned());
+            self.marked_selection = new_selected_range.map(|r| r.start.min(len)..r.end.min(len));
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(self.range_bounds(range_utf16))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}

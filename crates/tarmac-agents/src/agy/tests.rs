@@ -262,7 +262,7 @@ fn capabilities_forward_status_line_and_never_report_permission() {
     assert!(!Agy.reports_permission());
     assert!(Agy.hooks().is_some());
     assert!(!Agy.approval_on_screen(&["Allow this command? (y/n)"]));
-    assert_eq!(Agy.resume_command("agy-conv-1"), None);
+    assert_eq!(Agy.resume_command("agy-conv-1", None), None);
     assert!(!Agy.unwraps_to(&named("agy", &[]), &named("node", &[])));
 }
 

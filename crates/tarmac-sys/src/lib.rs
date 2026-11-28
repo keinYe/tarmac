@@ -11,6 +11,7 @@ pub mod env;
 mod error;
 pub mod files;
 pub mod lease;
+pub mod notify;
 pub mod process;
 pub mod shell;
 pub mod shell_rc;

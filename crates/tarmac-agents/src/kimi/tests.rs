@@ -133,7 +133,7 @@ fn kimi_has_no_profile_and_the_registry_finds_it() {
     assert!(Kimi.reports_permission());
     assert!(!Kimi.forwards_status_line());
     assert!(!Kimi.approval_on_screen(&["Allow?"]));
-    assert_eq!(Kimi.resume_command("s"), None);
+    assert_eq!(Kimi.resume_command("s", None), None);
     assert!(Kimi.hooks().is_some());
 }
 

@@ -381,7 +381,26 @@ fn adapter_capabilities() {
     assert!(agent.reports_permission());
     assert!(!agent.forwards_status_line());
     assert!(agent.hooks().is_some());
-    assert_eq!(agent.resume_command("s"), None);
+    assert_eq!(
+        agent.resume_command("s", None),
+        Some(vec![
+            "codex".to_owned(),
+            "resume".to_owned(),
+            "s".to_owned()
+        ])
+    );
+    assert_eq!(
+        agent.resume_command("s", Some("work")),
+        Some(vec![
+            "codex".to_owned(),
+            "-p".to_owned(),
+            "work".to_owned(),
+            "resume".to_owned(),
+            "s".to_owned(),
+        ])
+    );
+    assert_eq!(agent.resume_command("-bad", None), None);
+    assert_eq!(agent.resume_command("s", Some("--bad")), None);
     assert_eq!(agent.status_line_limits(&Payload::new(), 0), None);
 }
 

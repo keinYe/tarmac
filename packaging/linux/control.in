@@ -1,0 +1,10 @@
+Package: tarmac-app
+Version: @VERSION@
+Section: devel
+Priority: optional
+Architecture: amd64
+Maintainer: keinYe <keinye.dev@gmail.com>
+Homepage: https://github.com/keinye/tarmac
+Description: Native desktop terminal built for AI coding agent sessions
+ Tarmac runs and manages multiple AI coding agent and shell sessions in one
+ desktop window with native terminals, usage telemetry, and remote hosts.

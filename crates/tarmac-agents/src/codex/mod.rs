@@ -431,6 +431,23 @@ impl Agent for Codex {
     fn approval_on_screen(&self, lines: &[&str]) -> bool {
         approval_on_screen(lines)
     }
+
+    fn resume_command(&self, agent_session_id: &str, profile: Option<&str>) -> Option<Vec<String>> {
+        if !crate::is_safe_resume_token(agent_session_id) {
+            return None;
+        }
+        let mut argv = vec!["codex".to_owned()];
+        if let Some(profile) = profile {
+            if !crate::is_safe_resume_token(profile) {
+                return None;
+            }
+            argv.push("-p".to_owned());
+            argv.push(profile.to_owned());
+        }
+        argv.push("resume".to_owned());
+        argv.push(agent_session_id.to_owned());
+        Some(argv)
+    }
 }
 
 #[cfg(test)]

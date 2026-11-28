@@ -121,6 +121,15 @@ fn session_info() -> SessionInfo {
         },
         origin: Some("my-bot".to_owned()),
         title: Some("build".to_owned()),
+        restore: Some(SessionRestore {
+            cwd: "/home/me/proj".to_owned(),
+            provider: Some(Provider::Claude),
+            agent_session_id: Some("a".to_owned()),
+            profile: None,
+            ambiguous: false,
+            restorable: true,
+            cwd_exists: Some(true),
+        }),
     }
 }
 
@@ -380,20 +389,27 @@ fn every_event_round_trips_with_v4_shapes() {
             session: Box::new(session_info()),
         },
         json!({"type": "info", "session": {
-            "sessionId": "S", "instanceId": "I", "pid": 1234, "command": "/bin/zsh", "args": ["-l"],
-            "cwd": "/home/me/proj", "cols": 120, "rows": 40, "alive": true,
-            "foreground": {"pid": 1240, "name": "claude", "cwd": "/home/me/proj", "provider": "claude"},
-            "shellTakeover": "tmux",
-            "usage": {"provider": "claude", "agentSessionId": "a", "agentRunId": "r", "inputTokens": 1,
-                "outputTokens": 2, "cacheReadTokens": 3, "cacheWriteTokens": 4, "totalTokens": 10, "scope": "observed",
-                "rateLimits": {"observedAt": "2026-01-01T00:00:00Z", "source": "shared",
-                    "windows": [{"windowMinutes": 300, "usedPercent": 12.5, "resetsAt": 2_000_000_000}]}},
-            "agent": {"provider": "claude", "agentSessionId": "a", "agentRunId": "r", "activity": "permission",
-                "reason": "Bash", "pendingTools": ["Bash"]},
-            "hooks": {"configured": true, "verified": false},
-            "history": {"records": [{"eventId": "e", "provider": "claude", "agentSessionId": "a", "seq": 1,
-                "at": "2026-01-01T00:00:00Z", "prompt": "hi"}], "readSeq": 1, "unread": 0},
-            "origin": "my-bot", "title": "build"}}),
+        "sessionId": "S", "instanceId": "I", "pid": 1234, "command": "/bin/zsh", "args": ["-l"],
+        "cwd": "/home/me/proj", "cols": 120, "rows": 40, "alive": true,
+        "foreground": {"pid": 1240, "name": "claude", "cwd": "/home/me/proj", "provider": "claude"},
+        "shellTakeover": "tmux",
+        "usage": {"provider": "claude", "agentSessionId": "a", "agentRunId": "r", "inputTokens": 1,
+            "outputTokens": 2, "cacheReadTokens": 3, "cacheWriteTokens": 4, "totalTokens": 10, "scope": "observed",
+            "rateLimits": {"observedAt": "2026-01-01T00:00:00Z", "source": "shared",
+                "windows": [{"windowMinutes": 300, "usedPercent": 12.5, "resetsAt": 2_000_000_000}]}},
+        "agent": {"provider": "claude", "agentSessionId": "a", "agentRunId": "r", "activity": "permission",
+            "reason": "Bash", "pendingTools": ["Bash"]},
+        "hooks": {"configured": true, "verified": false},
+        "history": {"records": [{"eventId": "e", "provider": "claude", "agentSessionId": "a", "seq": 1,
+            "at": "2026-01-01T00:00:00Z", "prompt": "hi"}], "readSeq": 1, "unread": 0},
+        "origin": "my-bot", "title": "build",
+        "restore": {
+            "cwd": "/home/me/proj",
+            "provider": "claude",
+            "agentSessionId": "a",
+            "restorable": true,
+            "cwdExists": true
+        }}}),
     );
 }
 
