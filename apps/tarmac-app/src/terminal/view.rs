@@ -1,7 +1,7 @@
 //! Resident per-session GPUI terminal view, selection, IME and daemon stream wiring.
 
 use std::ops::Range;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -26,13 +26,14 @@ use super::stream::TerminalStream;
 use crate::daemon::{DaemonBridge, DaemonCommand};
 use crate::remote::config::{LOCAL_HOST, split_id};
 use crate::remote::hosts::{RemoteCommand, RemoteHostManager};
-use crate::remote::upload::{format_uploaded_paths, validate_image};
+use crate::remote::upload::{format_uploaded_paths, normalize_clipboard_image};
 use crate::theme::{self, FONT_CJK, FONT_MONO};
 
 pub const FONT_SIZE: f32 = 16.0;
 pub const LETTER_SPACING: f32 = 0.5;
 pub const LINE_HEIGHT: f32 = 22.0;
 pub const PADDING: f32 = 4.0;
+const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 pub fn terminal_font(bold: bool, italic: bool) -> Font {
     Font {
@@ -87,6 +88,8 @@ pub struct TerminalPaneView {
     queued_inputs: Vec<Vec<u8>>,
     upload_error: Option<String>,
     sync_task: Option<Task<()>>,
+    pub(crate) cursor_blink_on: bool,
+    cursor_blink_task: Option<Task<()>>,
 }
 
 impl TerminalPaneView {
@@ -128,6 +131,8 @@ impl TerminalPaneView {
             queued_inputs: Vec::new(),
             upload_error: None,
             sync_task: None,
+            cursor_blink_on: true,
+            cursor_blink_task: None,
         }
     }
 
@@ -275,6 +280,49 @@ impl TerminalPaneView {
         }));
     }
 
+    pub(crate) fn sync_cursor_blink(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !active {
+            self.cursor_blink_task = None;
+            self.cursor_blink_on = true;
+            return;
+        }
+        if self.cursor_blink_task.is_some() {
+            return;
+        }
+        self.cursor_blink_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
+                let keep_going = this.update_in(cx, |this, window, cx| {
+                    let active = window.is_window_active() && this.focus.is_focused(window);
+                    if !active {
+                        this.cursor_blink_on = true;
+                        this.cursor_blink_task = None;
+                        cx.notify();
+                        return false;
+                    }
+                    this.cursor_blink_on = !this.cursor_blink_on;
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn reset_cursor_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cursor_blink_on = true;
+        self.cursor_blink_task = None;
+        let active = window.is_window_active() && self.focus.is_focused(window);
+        self.sync_cursor_blink(active, window, cx);
+    }
+
     pub(crate) fn set_grid(&mut self, grid: GridSize) {
         if grid == self.grid {
             return;
@@ -328,16 +376,44 @@ impl TerminalPaneView {
         cx.notify();
     }
 
+    fn try_paste_remote_image(&mut self, item: &ClipboardItem) -> bool {
+        let (host_id, _) = split_id(&self.session_id);
+        if self.remote_mgr.is_none() || host_id == LOCAL_HOST || !self.stream.is_ready() {
+            return false;
+        }
+        for entry in &item.entries {
+            if let ClipboardEntry::Image(img) = entry {
+                match normalize_clipboard_image(&img.bytes) {
+                    Ok(bytes) => return self.enqueue_remote_image(bytes),
+                    Err(err) => {
+                        self.upload_error = Some(err);
+                        return true;
+                    }
+                }
+            }
+        }
+        let mut uploaded = false;
+        for entry in &item.entries {
+            if let ClipboardEntry::ExternalPaths(paths) = entry {
+                for path in &paths.0 {
+                    if let Ok(raw) = std::fs::read(path)
+                        && let Ok(bytes) = normalize_clipboard_image(&raw)
+                        && self.enqueue_remote_image(bytes)
+                    {
+                        uploaded = true;
+                    }
+                }
+            }
+        }
+        uploaded
+    }
+
     fn enqueue_remote_image(&mut self, bytes: Vec<u8>) -> bool {
         let (host_id, raw_sid) = split_id(&self.session_id);
         let Some(mgr) = &self.remote_mgr else {
             return false;
         };
         if host_id == LOCAL_HOST || !self.stream.is_ready() {
-            return false;
-        }
-        if let Err(err) = validate_image(&bytes) {
-            self.upload_error = Some(err);
             return false;
         }
         self.upload_error = None;
@@ -362,9 +438,14 @@ impl TerminalPaneView {
         }
         for path in &paths.0 {
             match std::fs::read(path) {
-                Ok(bytes) => {
-                    let _ = self.enqueue_remote_image(bytes);
-                }
+                Ok(raw) => match normalize_clipboard_image(&raw) {
+                    Ok(bytes) => {
+                        let _ = self.enqueue_remote_image(bytes);
+                    }
+                    Err(err) => {
+                        self.upload_error = Some(err);
+                    }
+                },
                 Err(err) => {
                     self.upload_error = Some(format!("读取拖入图片失败：{err}"));
                 }
@@ -373,7 +454,8 @@ impl TerminalPaneView {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_cursor_blink(window, cx);
         let ks = &event.keystroke;
         if self.remote_mgr.is_some()
             && ks.modifiers.control
@@ -382,11 +464,7 @@ impl TerminalPaneView {
             && !ks.modifiers.platform
             && ks.key.eq_ignore_ascii_case("v")
             && let Some(item) = cx.read_from_clipboard()
-            && let Some(img_bytes) = item.entries.iter().find_map(|entry| match entry {
-                ClipboardEntry::Image(img) => Some(img.bytes.clone()),
-                _ => None,
-            })
-            && self.enqueue_remote_image(img_bytes)
+            && self.try_paste_remote_image(&item)
         {
             cx.stop_propagation();
             cx.notify();
@@ -421,13 +499,19 @@ impl TerminalPaneView {
                 cx.stop_propagation();
             }
             KeyAction::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let bracketed = self
-                        .stream
-                        .terminal()
-                        .term_mode()
-                        .contains(TermMode::BRACKETED_PASTE);
-                    self.send_input(&paste_bytes(&text, bracketed), cx);
+                if let Some(item) = cx.read_from_clipboard() {
+                    if !self.try_paste_remote_image(&item)
+                        && let Some(text) = item.text()
+                    {
+                        let bracketed = self
+                            .stream
+                            .terminal()
+                            .term_mode()
+                            .contains(TermMode::BRACKETED_PASTE);
+                        self.send_input(&paste_bytes(&text, bracketed), cx);
+                    } else {
+                        cx.notify();
+                    }
                 }
                 cx.stop_propagation();
             }
@@ -458,6 +542,7 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        self.reset_cursor_blink(window, cx);
         let (point, side) = self.grid_point(event.position);
         let ty = match event.click_count {
             2 => SelectionType::Semantic,
@@ -637,9 +722,10 @@ impl gpui::EntityInputHandler for TerminalPaneView {
         &mut self,
         _range: Option<Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reset_cursor_blink(window, cx);
         self.marked = None;
         self.marked_selection = None;
         self.send_input(text.as_bytes(), cx);

@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Tarmac desktop GUI entry point (`docs/app-rust-spec.md` section 10).
 
 mod app;

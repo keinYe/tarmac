@@ -13,7 +13,7 @@ use tarmac_proto::{
 };
 use tokio::sync::mpsc;
 
-use super::bridge::{ConnectOptions, FailureKind, connect_remote, until_ready};
+use super::bridge::{BridgeShell, ConnectOptions, FailureKind, connect_remote, until_ready};
 use super::config::{HostConfig, HostDraft, SshFiles, remote_event, remote_id, remote_session};
 use super::first_connect::{
     HostKeyInfo, ProbeResult, deploy_key, probe_host, resolved_known_name, revoke_key, trust_host,
@@ -960,9 +960,15 @@ async fn run_host_worker(
             sessions: prefixed,
         });
 
-        let session_end =
-            drive_connected_host(&config.id, &conn.client, &mut conn.events, &mut rx, &upd_tx)
-                .await;
+        let session_end = drive_connected_host(
+            &config.id,
+            &conn.client,
+            &conn.header.shell,
+            &mut conn.events,
+            &mut rx,
+            &upd_tx,
+        )
+        .await;
         // Remote connections ALWAYS close SSH cleanly without sending `desktop-exit`.
         conn.close().await;
 
@@ -1010,9 +1016,29 @@ enum ConnectedEnd {
     Dropped(String),
 }
 
+/// Builds `CreateOptions` for a remote shell session from `BridgeHeader.shell`, falling back to `/bin/sh -l`.
+fn remote_create_options(shell: &BridgeShell, cwd: String) -> CreateOptions {
+    let (command, args) = if shell.command.trim().is_empty() {
+        ("/bin/sh".to_owned(), vec!["-l".to_owned()])
+    } else {
+        (shell.command.clone(), shell.args.clone())
+    };
+    CreateOptions {
+        command,
+        args,
+        cwd,
+        cols: 100,
+        rows: 30,
+        env: None,
+        provider: None,
+        origin: None,
+    }
+}
+
 async fn drive_connected_host(
     host_id: &str,
     client: &AsyncClient,
+    shell: &BridgeShell,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
     rx: &mut mpsc::UnboundedReceiver<HostWorkerMsg>,
     upd_tx: &mpsc::UnboundedSender<RemoteUpdate>,
@@ -1042,7 +1068,7 @@ async fn drive_connected_host(
                     HostWorkerMsg::Disconnect(reason) => return ConnectedEnd::ManualDisconnect(reason),
                     HostWorkerMsg::Reconnect => return ConnectedEnd::ReconnectNow(None),
                     HostWorkerMsg::UpdateConfig(cfg) => return ConnectedEnd::ReconnectNow(Some(cfg)),
-                    HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, client, rpc, upd_tx).await,
+                    HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, client, shell, rpc, upd_tx).await,
                 }
             }
         }
@@ -1081,22 +1107,13 @@ async fn remote_create_rpc(
 async fn handle_host_rpc(
     host_id: &str,
     client: &AsyncClient,
+    shell: &BridgeShell,
     rpc: HostRpc,
     upd_tx: &mpsc::UnboundedSender<RemoteUpdate>,
 ) {
     match rpc {
         HostRpc::CreateSession { cwd } => {
-            let options = CreateOptions {
-                command: String::new(),
-                args: Vec::new(),
-                cwd,
-                cols: 100,
-                rows: 30,
-                env: None,
-                provider: None,
-                origin: None,
-            };
-            remote_create_rpc(host_id, client, upd_tx, options).await;
+            remote_create_rpc(host_id, client, upd_tx, remote_create_options(shell, cwd)).await;
         }
         HostRpc::CreateWith { options } => {
             remote_create_rpc(host_id, client, upd_tx, options).await;
@@ -1583,5 +1600,26 @@ mod tests {
 
         mgr.send(RemoteCommand::Shutdown);
         server.close();
+    }
+
+    #[test]
+    fn remote_create_options_uses_bridge_shell_and_falls_back_when_empty() {
+        let shell = BridgeShell {
+            command: "/bin/zsh".to_owned(),
+            args: vec!["-l".to_owned()],
+        };
+        let opts = remote_create_options(&shell, "/home/me".to_owned());
+        assert_eq!(opts.command, "/bin/zsh");
+        assert_eq!(opts.args, vec!["-l"]);
+        assert_eq!(opts.cwd, "/home/me");
+        assert!(tarmac_proto::valid_size(opts.cols, opts.rows));
+
+        let empty = BridgeShell {
+            command: "   ".to_owned(),
+            args: Vec::new(),
+        };
+        let fallback = remote_create_options(&empty, "/home/me".to_owned());
+        assert_eq!(fallback.command, "/bin/sh");
+        assert_eq!(fallback.args, vec!["-l"]);
     }
 }

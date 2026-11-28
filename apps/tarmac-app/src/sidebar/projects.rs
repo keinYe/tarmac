@@ -55,7 +55,7 @@ impl ProjectStore {
         Ok(recent
             .iter()
             .filter_map(Value::as_str)
-            .filter(|dir| Path::new(dir).is_absolute())
+            .filter(|dir| is_stored_absolute(dir))
             .map(str::to_owned)
             .collect())
     }
@@ -104,7 +104,7 @@ impl ProjectStore {
                     .recent
                     .iter()
                     .filter_map(Value::as_str)
-                    .filter(|dir| Path::new(dir).is_absolute())
+                    .filter(|dir| is_stored_absolute(dir))
                     .map(str::to_owned)
                     .collect();
                 (list, parsed.extra)
@@ -147,6 +147,10 @@ impl ProjectStore {
         write_res.map_err(|e| format!("项目历史写入失败：{e}"))?;
         Ok(next)
     }
+}
+
+fn is_stored_absolute(dir: &str) -> bool {
+    dir.starts_with('/') || Path::new(dir).is_absolute()
 }
 
 #[cfg(test)]
@@ -193,5 +197,34 @@ mod tests {
         assert_eq!(store.list().unwrap(), Vec::<String>::new());
         store.touch(&a).unwrap();
         assert_eq!(store.list().unwrap(), vec![a]);
+    }
+
+    #[test]
+    fn project_history_preserves_posix_paths_and_ignores_relative_entries() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("projects-remote.json");
+        fs::write(
+            &file,
+            "{\"v\":1,\"recent\":[\"/home/me/app\",\"relative/dir\",\"/home/me/other\"]}\n",
+        )
+        .unwrap();
+        let store = ProjectStore::from_file(file);
+        assert_eq!(
+            store.list().unwrap(),
+            vec!["/home/me/app".to_owned(), "/home/me/other".to_owned()]
+        );
+
+        let updated = store.touch("/home/me/new").unwrap();
+        assert_eq!(
+            updated,
+            vec![
+                "/home/me/new".to_owned(),
+                "/home/me/app".to_owned(),
+                "/home/me/other".to_owned(),
+            ]
+        );
+
+        let cleared = store.clear(&["/home/me/app".to_owned()]).unwrap();
+        assert_eq!(cleared, vec!["/home/me/app".to_owned()]);
     }
 }

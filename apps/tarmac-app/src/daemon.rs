@@ -572,17 +572,7 @@ async fn run_connected_session(
                 };
                 match cmd {
                     DaemonCommand::CreateSession { cwd } => {
-                        let options = tarmac_proto::CreateOptions {
-                            command: String::new(),
-                            args: Vec::new(),
-                            cwd,
-                            cols: 100,
-                            rows: 30,
-                            env: None,
-                            provider: None,
-                            origin: None,
-                        };
-                        create_session_rpc(client, upd_tx, options).await;
+                        create_session_rpc(client, upd_tx, default_create_options(cwd)).await;
                     }
                     DaemonCommand::CreateWith { options } => {
                         create_session_rpc(client, upd_tx, options).await;
@@ -757,6 +747,21 @@ async fn shutdown_legacy_daemon(data_dir: &Path) -> Result<(), String> {
     let _ = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut drain)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     Ok(())
+}
+
+/// Builds `CreateOptions` for a local shell session using `tarmac_sys::shell::default_shell()`.
+fn default_create_options(cwd: String) -> tarmac_proto::CreateOptions {
+    let shell = tarmac_sys::shell::default_shell();
+    tarmac_proto::CreateOptions {
+        command: shell.command,
+        args: shell.args,
+        cwd,
+        cols: 100,
+        rows: 30,
+        env: None,
+        provider: None,
+        origin: None,
+    }
 }
 
 /// While waiting for user action on legacy v3 prompt, hold reconnection until `RetryConnect`,
@@ -1094,5 +1099,16 @@ mod tests {
         }
         server.await.unwrap();
         assert!(got_connected && prompted && quit);
+    }
+
+    #[test]
+    fn default_create_options_uses_nonempty_default_shell_and_valid_size() {
+        let shell = tarmac_sys::shell::default_shell();
+        let options = default_create_options("/tmp".to_owned());
+        assert!(!options.command.is_empty());
+        assert_eq!(options.command, shell.command);
+        assert_eq!(options.args, shell.args);
+        assert_eq!(options.cwd, "/tmp");
+        assert!(tarmac_proto::valid_size(options.cols, options.rows));
     }
 }

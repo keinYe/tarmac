@@ -137,6 +137,10 @@ impl Element for TerminalElement {
         });
 
         let focused = self.view.read(cx).focus.is_focused(window);
+        let active_focus = focused && window.is_window_active();
+        self.view.update(cx, |view, cx| {
+            view.sync_cursor_blink(active_focus, window, cx);
+        });
         let view = self.view.read(cx);
         let cw = view.cell.width;
         let lh = view.cell.height;
@@ -150,7 +154,9 @@ impl Element for TerminalElement {
         let cursor = content.cursor;
         let selection = content.selection;
         let has_preedit = view.marked.is_some();
-        let block_cursor = focused && !has_preedit && cursor.shape == CursorShape::Block;
+        let cursor_visible = !active_focus || view.cursor_blink_on;
+        let block_cursor =
+            focused && !has_preedit && cursor_visible && cursor.shape == CursorShape::Block;
         let GridSize { rows, .. } = view.grid;
 
         let mut frame = Frame {
@@ -296,6 +302,7 @@ impl Element for TerminalElement {
         let cursor_width = px(if cursor_wide { 2.0 * cw } else { cw });
         if let Some(row) = cursor_row
             && !has_preedit
+            && cursor_visible
         {
             let at = cell_origin(cursor_col, row);
             let color = to_hsla(CURSOR);

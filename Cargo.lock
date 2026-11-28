@@ -6354,9 +6354,11 @@ name = "tarmac-app"
 version = "0.3.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "embed-resource",
  "getrandom 0.3.4",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "russh",
  "serde",
  "serde_json",

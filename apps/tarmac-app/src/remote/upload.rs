@@ -52,6 +52,25 @@ pub fn validate_image(bytes: &[u8]) -> Result<UploadKind, String> {
     Ok(kind)
 }
 
+/// Normalizes clipboard or dropped image bytes to PNG/JPEG/GIF/WebP (converting Windows `CF_DIB` BMP to PNG).
+pub fn normalize_clipboard_image(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if image_kind(bytes).is_some() {
+        validate_image(bytes)?;
+        return Ok(bytes.to_vec());
+    }
+    if starts_with_at(bytes, 0, b"BM") {
+        let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp)
+            .map_err(|e| format!("解析 BMP 剪贴板图片失败：{e}"))?;
+        let mut png = Vec::new();
+        decoded
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|e| format!("转换 PNG 失败：{e}"))?;
+        validate_image(&png)?;
+        return Ok(png);
+    }
+    Err("只支持 PNG、JPEG、GIF、WebP 图片".to_owned())
+}
+
 /// Uploads `bytes` in sequential `UPLOAD_PART_BYTES` parts and returns the saved remote path.
 pub async fn upload_image_with<F, Fut>(
     bytes: &[u8],
@@ -226,5 +245,22 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("版本过旧"));
+    }
+
+    #[test]
+    fn normalize_clipboard_image_converts_bmp_to_png_and_rejects_invalid() {
+        let mut bmp = Vec::new();
+        let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        assert!(bmp.starts_with(b"BM"));
+
+        let converted = normalize_clipboard_image(&bmp).unwrap();
+        assert_eq!(image_kind(&converted), Some(UploadKind::Png));
+        assert!(validate_image(&converted).is_ok());
+
+        let err = normalize_clipboard_image(b"not an image").unwrap_err();
+        assert!(err.contains("PNG"));
     }
 }

@@ -71,9 +71,7 @@ pub fn render(
     let sections = host_sections_model(state);
     let show_host_headers = !state.hosts.is_empty();
     let total_count: usize = sections.iter().map(|s| s.count).sum();
-    let armed = state
-        .clear_recent_armed_until
-        .is_some_and(|until| until > Instant::now());
+    let now = Instant::now();
 
     let mut body = div().flex().flex_col().gap(px(4.0));
 
@@ -110,6 +108,10 @@ pub fn render(
     );
 
     for (sec_idx, section) in sections.into_iter().enumerate() {
+        let armed = state
+            .clear_recent_armed
+            .as_ref()
+            .is_some_and(|(h, until)| h == &section.host_id && *until > now);
         body = render_host_section(body, sec_idx, section, show_host_headers, armed, cx);
     }
 
@@ -144,7 +146,7 @@ pub fn render(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .px(px(14.0))
+                .px(px(10.0))
                 .py(px(12.0))
                 .border_t_1()
                 .border_color(theme::color(theme::EDGE))
@@ -164,8 +166,10 @@ pub fn render(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap_x(px(8.0))
+                        .gap_y(px(6.0))
                         .child(shortcut_button(
                             "new-shell-btn",
                             "Ctrl+Shift+N",
@@ -776,25 +780,25 @@ fn shortcut_button(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(4.0))
         .cursor_pointer()
         .on_click(on_click)
         .child(
             div()
-                .px(px(5.0))
+                .px(px(4.0))
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(theme::color(theme::RAISE))
                 .border_1()
                 .border_color(theme::color(theme::LINE))
                 .font_family(theme::FONT_MONO)
-                .text_size(px(11.0))
+                .text_size(px(10.0))
                 .text_color(theme::color(theme::TEXT))
                 .child(keys_label),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(11.0))
                 .text_color(theme::color(theme::DIM))
                 .child(title),
         )

@@ -25,6 +25,7 @@ use crate::remote::config::{
     HostConfig, HostDraft, LOCAL_HOST, is_legacy_electron_command, new_host_id, split_id,
 };
 use crate::remote::hosts::{HostState, HostView, RemoteCommand, RemoteHostManager, RemoteUpdate};
+use crate::sidebar::model::live_dir;
 use crate::sidebar::projects::ProjectStore;
 use crate::state::{AppState, ConnectionState, ExitPrompt};
 use crate::terminal::TerminalPaneView;
@@ -32,7 +33,7 @@ use crate::time::now_ms;
 use crate::{cards, panels, sidebar, terminal, theme, titlebar};
 
 const SYSTEM_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const CLEAR_RECENT_WINDOW: Duration = Duration::from_secs(3);
+const CLEAR_RECENT_WINDOW: Duration = Duration::from_secs(4);
 
 actions!(tarmac_app, [NewShell, ToggleHistory]);
 
@@ -70,6 +71,8 @@ impl TarmacAppView {
         let app_root = data_dir.parent().unwrap_or(&data_dir).to_path_buf();
         let project_store = ProjectStore::for_data_dir(&data_dir);
         let default_cwd = std::env::current_dir()
+            .ok()
+            .or_else(tarmac_sys::env::home_dir)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut state = AppState::new(&data_dir, default_cwd);
@@ -283,6 +286,7 @@ impl TarmacAppView {
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
         self.state.select_session(Some(session_id.clone()));
         self.pending_focus = Some(session_id);
+        self.sync_onboarding_cards();
         self.mark_selected_read();
         let host_id = self.state.selected_host_id().to_owned();
         if host_id != LOCAL_HOST && !self.state.is_host_disconnected(&host_id) {
@@ -473,24 +477,32 @@ impl TarmacAppView {
         let now = Instant::now();
         let armed = self
             .state
-            .clear_recent_armed_until
-            .is_some_and(|until| until > now);
+            .clear_recent_armed
+            .as_ref()
+            .is_some_and(|(h, until)| h == &host_id && *until > now);
         if !armed {
-            self.state.clear_recent_armed_until = Some(now + CLEAR_RECENT_WINDOW);
+            let until = now + CLEAR_RECENT_WINDOW;
+            self.state.clear_recent_armed = Some((host_id, until));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CLEAR_RECENT_WINDOW).await;
+                let _ = this.update(cx, |view, cx| {
+                    if view
+                        .state
+                        .clear_recent_armed
+                        .as_ref()
+                        .is_some_and(|(_, exp)| *exp == until)
+                    {
+                        view.state.clear_recent_armed = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             cx.notify();
             return;
         }
-        self.state.clear_recent_armed_until = None;
-        let keep: Vec<String> = self
-            .state
-            .sessions
-            .iter()
-            .filter(|s| split_id(&s.session_id).0 == host_id.as_str())
-            .filter_map(|s| {
-                let d = s.cwd.trim();
-                (!d.is_empty()).then(|| d.to_owned())
-            })
-            .collect();
+        self.state.clear_recent_armed = None;
+        let keep = live_recent_dirs(&self.state.sessions, &host_id);
         match self.host_project_store(&host_id).clear(&keep) {
             Ok(list) => {
                 if host_id == LOCAL_HOST {
@@ -1378,18 +1390,23 @@ impl TarmacAppView {
     }
 
     fn sync_recent_projects(&mut self, host_id: &str) {
-        let mut dirs: Vec<String> = Vec::new();
-        for s in &self.state.sessions {
-            if split_id(&s.session_id).0 != host_id {
-                continue;
-            }
-            let trimmed = s.cwd.trim();
-            if !trimmed.is_empty() && !dirs.iter().any(|d| d == trimmed) {
-                dirs.push(trimmed.to_owned());
-            }
+        let dirs = live_recent_dirs(&self.state.sessions, host_id);
+        if dirs.is_empty() {
+            return;
         }
         let store = self.host_project_store(host_id);
         for dir in dirs {
+            let already_tracked = if host_id == LOCAL_HOST {
+                self.state.recent_projects.iter().any(|d| d == &dir)
+            } else {
+                self.state
+                    .remote_recent_projects
+                    .get(host_id)
+                    .is_some_and(|list| list.iter().any(|d| d == &dir))
+            };
+            if already_tracked {
+                continue;
+            }
             if let Ok(list) = store.touch(&dir) {
                 if host_id == LOCAL_HOST {
                     self.state.recent_projects = list;
@@ -1543,19 +1560,11 @@ impl TarmacAppView {
         if self.state.hooks_card.preview.is_some() || self.state.hooks_card.applied.is_some() {
             return;
         }
-        let target_provider = local_sessions.iter().find_map(|s| {
-            if !s.alive {
-                return None;
-            }
-            let provider = s
-                .agent
-                .as_ref()
-                .and_then(|a| HookProvider::from_provider(a.provider))?;
-            if self.state.dismissed_cards.contains(&provider.dismiss_key()) {
-                return None;
-            }
-            Some(provider)
-        });
+        let target_provider = self
+            .state
+            .selected_session()
+            .and_then(hook_provider_for_session)
+            .filter(|hp| !self.state.dismissed_cards.contains(&hp.dismiss_key()));
 
         match target_provider {
             Some(hp) if self.state.hooks_card.provider != Some(hp) => {
@@ -1723,5 +1732,140 @@ impl Render for TarmacAppView {
                 )
             })
             .when_some(modal, |el, dialog| el.child(dialog))
+    }
+}
+
+fn live_recent_dirs(sessions: &[SessionInfo], host_id: &str) -> Vec<String> {
+    let mut dirs = Vec::new();
+    for session in sessions {
+        if !session.alive || split_id(&session.session_id).0 != host_id {
+            continue;
+        }
+        let trimmed = live_dir(session).trim();
+        if !trimmed.is_empty() && !dirs.iter().any(|d| d == trimmed) {
+            dirs.push(trimmed.to_owned());
+        }
+    }
+    dirs
+}
+
+fn hook_provider_for_session(session: &SessionInfo) -> Option<HookProvider> {
+    if split_id(&session.session_id).0 != LOCAL_HOST || !session.alive {
+        return None;
+    }
+    let provider = session
+        .foreground
+        .as_ref()
+        .and_then(|fg| fg.provider)
+        .or_else(|| session.agent.as_ref().map(|a| a.provider))?;
+    HookProvider::from_provider(provider)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarmac_proto::{Foreground, HistoryView, HookHealth, Provider};
+
+    fn sample_session(session_id: &str, alive: bool, provider: Option<Provider>) -> SessionInfo {
+        SessionInfo {
+            session_id: session_id.to_owned(),
+            instance_id: "inst".to_owned(),
+            pid: 100,
+            command: "/bin/zsh".to_owned(),
+            args: vec!["-l".to_owned()],
+            cwd: "/tmp".to_owned(),
+            cols: 80,
+            rows: 24,
+            alive,
+            exit_code: None,
+            error: None,
+            foreground: Some(Foreground {
+                pid: 101,
+                name: "claude".to_owned(),
+                cwd: "/tmp".to_owned(),
+                provider,
+                profile: None,
+            }),
+            shell_takeover: None,
+            usage: None,
+            usage_error: None,
+            agent: None,
+            hooks: HookHealth {
+                configured: false,
+                verified: false,
+                source: None,
+                config_error: None,
+                last_success_at: None,
+                error: None,
+            },
+            history: HistoryView {
+                records: Vec::new(),
+                read_seq: 0,
+                unread: 0,
+                captured_since: None,
+                error: None,
+                display_note: None,
+            },
+            origin: None,
+            title: None,
+            restore: None,
+        }
+    }
+
+    #[test]
+    fn hook_provider_reads_foreground_before_hooks_exist_and_skips_remote_or_exited() {
+        let local_claude = sample_session("s1", true, Some(Provider::Claude));
+        assert_eq!(
+            hook_provider_for_session(&local_claude),
+            Some(HookProvider::Claude)
+        );
+
+        let local_codex = sample_session("s2", true, Some(Provider::Codex));
+        assert_eq!(hook_provider_for_session(&local_codex), None);
+
+        let remote_claude = sample_session("h1:s1", true, Some(Provider::Claude));
+        assert_eq!(hook_provider_for_session(&remote_claude), None);
+
+        let exited_claude = sample_session("s3", false, Some(Provider::Claude));
+        assert_eq!(hook_provider_for_session(&exited_claude), None);
+    }
+
+    #[test]
+    fn live_recent_dirs_excludes_exited_and_other_hosts_and_uses_live_dir() {
+        let mut exited_local = sample_session("s-dead", false, None);
+        exited_local.cwd = "/home/me/dead".to_owned();
+        exited_local.foreground = None;
+
+        let mut alive_fg = sample_session("s-fg", true, None);
+        alive_fg.cwd = "/home/me/initial".to_owned();
+        alive_fg.foreground.as_mut().unwrap().cwd = "/home/me/fg".to_owned();
+
+        let mut alive_dup_cwd = sample_session("s-dup", true, None);
+        alive_dup_cwd.cwd = "/home/me/fg".to_owned();
+        alive_dup_cwd.foreground = None;
+
+        let mut alive_fallback = sample_session("s-shell", true, None);
+        alive_fallback.cwd = "/home/me/shell".to_owned();
+        alive_fallback.foreground = None;
+
+        let mut remote_alive = sample_session("h1:r1", true, None);
+        remote_alive.cwd = "/home/me/remote".to_owned();
+        remote_alive.foreground = None;
+
+        let sessions = vec![
+            exited_local,
+            alive_fg,
+            alive_dup_cwd,
+            alive_fallback,
+            remote_alive,
+        ];
+        assert_eq!(
+            live_recent_dirs(&sessions, LOCAL_HOST),
+            vec!["/home/me/fg".to_owned(), "/home/me/shell".to_owned()]
+        );
+        assert_eq!(
+            live_recent_dirs(&sessions, "h1"),
+            vec!["/home/me/remote".to_owned()]
+        );
     }
 }

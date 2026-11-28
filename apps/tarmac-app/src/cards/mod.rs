@@ -312,10 +312,22 @@ fn render_shell_rc_card(card: &ShellRcCardState, cx: &mut Context<TarmacAppView>
             .bg(theme::color(theme::BG))
             .border_1()
             .border_color(theme::color(theme::LINE));
+        if let Some(reason) = &plan.unsupported {
+            plan_box = plan_box.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme::color(theme::WORKING))
+                    .child(format!(
+                        "{reason}，请手动在自动启动 tmux 的条件中加入 [[ -z \"$TARMAC_SESSION_ID\" ]] 。"
+                    )),
+            );
+        }
+        let mut any_entry = plan.unsupported.is_some();
         for file in &plan.files {
             if file.changes.is_empty() && file.unrecognized.is_empty() {
                 continue;
             }
+            any_entry = true;
             plan_box = plan_box.child(
                 div()
                     .font_family(theme::FONT_MONO)
@@ -339,12 +351,31 @@ fn render_shell_rc_card(card: &ShellRcCardState, cx: &mut Context<TarmacAppView>
                     div()
                         .text_size(px(10.5))
                         .text_color(theme::color(theme::WORKING))
-                        .child(format!(
-                            "另有 {} 处非常规 tmux 启动语句不会自动改动",
-                            file.unrecognized.len()
-                        )),
+                        .child("以下语句无法自动改写，请手动加入 [[ -z \"$TARMAC_SESSION_ID\" ]] 条件："),
                 );
+                for item in file.unrecognized.iter().take(6) {
+                    plan_box = plan_box.child(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(theme::color(theme::DIM))
+                            .child(format!(
+                                "{}:{}  {}",
+                                file.file.display(),
+                                item.line,
+                                item.text
+                            )),
+                    );
+                }
             }
+        }
+        if !any_entry {
+            plan_box = plan_box.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme::color(theme::DIM))
+                    .child("没有在启动文件中找到自动启动 tmux 的写法，它可能在被 source 的其他文件里。"),
+            );
         }
         body = body.child(plan_box);
     }
@@ -383,13 +414,15 @@ fn render_shell_rc_card(card: &ShellRcCardState, cx: &mut Context<TarmacAppView>
             }),
         ));
     } else if card.preview_open {
-        actions = actions.child(primary_button(
-            "shell-rc-apply",
-            "授权写入",
-            cx.listener(|this, _, _, cx| {
-                this.apply_shell_rc_card(cx);
-            }),
-        ));
+        if card.has_auto_changes() {
+            actions = actions.child(primary_button(
+                "shell-rc-apply",
+                "授权写入",
+                cx.listener(|this, _, _, cx| {
+                    this.apply_shell_rc_card(cx);
+                }),
+            ));
+        }
     } else {
         actions = actions.child(primary_button(
             "shell-rc-preview",

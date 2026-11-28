@@ -95,13 +95,13 @@ impl ShellRcCardState {
         if self.dismissed {
             return false;
         }
-        if self.applied.is_some() || self.error.is_some() {
-            return true;
-        }
-        self.tmux_detected
-            && self.plan.as_ref().is_some_and(|p| {
-                p.unsupported.is_none() && p.files.iter().any(|f| !f.changes.is_empty())
-            })
+        self.tmux_detected || self.applied.is_some() || self.error.is_some()
+    }
+
+    pub fn has_auto_changes(&self) -> bool {
+        self.plan.as_ref().is_some_and(|p| {
+            p.unsupported.is_none() && p.files.iter().any(|f| !f.changes.is_empty())
+        })
     }
 
     pub fn refresh_plan(&mut self) {
@@ -284,5 +284,76 @@ mod tests {
         fs::write(&zshrc, &altered).unwrap();
         assert!(card.undo().is_err());
         assert_eq!(fs::read_to_string(&zshrc).unwrap(), altered);
+    }
+
+    #[test]
+    fn tmux_takeover_shows_card_even_when_only_unrecognized_lines_exist() {
+        use tarmac_proto::{HistoryView, HookHealth};
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".zshrc"), "# bare exec\nexec tmux\n").unwrap();
+
+        let session = SessionInfo {
+            session_id: "s1".to_owned(),
+            instance_id: "i1".to_owned(),
+            pid: 10,
+            command: "/bin/zsh".to_owned(),
+            args: vec!["-l".to_owned()],
+            cwd: "/tmp".to_owned(),
+            cols: 80,
+            rows: 24,
+            alive: true,
+            exit_code: None,
+            error: None,
+            foreground: None,
+            shell_takeover: Some(ShellTakeover::Tmux),
+            usage: None,
+            usage_error: None,
+            agent: None,
+            hooks: HookHealth {
+                configured: false,
+                verified: false,
+                source: None,
+                config_error: None,
+                last_success_at: None,
+                error: None,
+            },
+            history: HistoryView {
+                records: Vec::new(),
+                read_seq: 0,
+                unread: 0,
+                captured_since: None,
+                error: None,
+                display_note: None,
+            },
+            origin: None,
+            title: None,
+            restore: None,
+        };
+
+        let mut card = ShellRcCardState::new(
+            "/bin/zsh".to_owned(),
+            Some(home.clone()),
+            None,
+            tmp.path().join("backups"),
+        );
+        card.observe_sessions(std::slice::from_ref(&session));
+        assert!(card.should_show());
+        assert!(!card.has_auto_changes());
+        let plan = card.plan.as_ref().unwrap();
+        assert!(!plan.files[0].unrecognized.is_empty());
+
+        fs::write(home.join(".zshrc"), "[ -z \"$TMUX\" ] && exec tmux\n").unwrap();
+        let mut auto_card = ShellRcCardState::new(
+            "/bin/zsh".to_owned(),
+            Some(home),
+            None,
+            tmp.path().join("backups2"),
+        );
+        auto_card.observe_sessions(&[session]);
+        assert!(auto_card.should_show());
+        assert!(auto_card.has_auto_changes());
     }
 }
