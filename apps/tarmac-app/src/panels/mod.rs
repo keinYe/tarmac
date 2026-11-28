@@ -38,11 +38,12 @@ pub fn render(
     }
 
     let mut records_list = div()
+        .id("history-scroll-area")
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .overflow_hidden()
+        .overflow_y_scroll()
         .px(px(14.0));
 
     if model.records.is_empty() {

@@ -152,35 +152,68 @@ impl HostDialogState {
         }
     }
 
-    pub fn handle_key_down(&mut self, event: &KeyDownEvent) -> bool {
+    pub fn paste_text(&mut self, raw: &str) {
+        let filtered: String = raw.chars().filter(|c| !c.is_control()).collect();
+        if !filtered.is_empty() {
+            self.active_text_mut().push_str(&filtered);
+        }
+    }
+
+    pub fn handle_key_down(&mut self, event: &KeyDownEvent) -> DialogKeyOutcome {
         let ks = &event.keystroke;
+        if ks.key == "escape" {
+            self.password.clear();
+            return DialogKeyOutcome::Close;
+        }
+        if (ks.modifiers.control || ks.modifiers.platform)
+            && !ks.modifiers.alt
+            && ks.key.eq_ignore_ascii_case("v")
+        {
+            return DialogKeyOutcome::Paste;
+        }
+        if ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && ks.key.eq_ignore_ascii_case("u")
+        {
+            self.active_text_mut().clear();
+            return DialogKeyOutcome::Handled;
+        }
         if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
-            return false;
+            return DialogKeyOutcome::Ignored;
         }
         match ks.key.as_str() {
             "tab" => {
                 self.cycle_field(ks.modifiers.shift);
-                true
+                DialogKeyOutcome::Handled
             }
             "backspace" => {
                 self.active_text_mut().pop();
-                true
+                DialogKeyOutcome::Handled
             }
             "space" => {
                 self.active_text_mut().push(' ');
-                true
+                DialogKeyOutcome::Handled
             }
             _ => {
                 if let Some(ch) = &ks.key_char
                     && !ch.chars().any(char::is_control)
                 {
                     self.active_text_mut().push_str(ch);
-                    return true;
+                    return DialogKeyOutcome::Handled;
                 }
-                false
+                DialogKeyOutcome::Ignored
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKeyOutcome {
+    Ignored,
+    Handled,
+    Paste,
+    Close,
 }
 
 #[derive(Debug, Clone)]
@@ -637,4 +670,77 @@ fn input_row(
                 .child(display),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DialogField, DialogKeyOutcome, HostDialogState};
+    use gpui::{KeyDownEvent, Keystroke, Modifiers};
+
+    fn key_event(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.to_owned(),
+                key_char: key_char.map(str::to_owned),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    #[test]
+    fn host_dialog_escape_clears_password_and_requests_close() {
+        let mut dlg = HostDialogState::new_add();
+        dlg.password = "temp-secret".to_owned();
+        let outcome = dlg.handle_key_down(&key_event("escape", None, Modifiers::default()));
+        assert_eq!(outcome, DialogKeyOutcome::Close);
+        assert!(dlg.password.is_empty());
+    }
+
+    #[test]
+    fn host_dialog_ctrl_u_clears_only_active_field() {
+        let mut dlg = HostDialogState::new_add();
+        dlg.address = "10.0.0.2".to_owned();
+        dlg.user = "dev".to_owned();
+        dlg.active_field = DialogField::Address;
+
+        let mods = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            dlg.handle_key_down(&key_event("u", None, mods)),
+            DialogKeyOutcome::Handled
+        );
+        assert!(dlg.address.is_empty());
+        assert_eq!(dlg.user, "dev");
+    }
+
+    #[test]
+    fn host_dialog_paste_shortcut_and_sanitization() {
+        let mut dlg = HostDialogState::new_add();
+        dlg.active_field = DialogField::Address;
+
+        let ctrl_v = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            dlg.handle_key_down(&key_event("v", None, ctrl_v)),
+            DialogKeyOutcome::Paste
+        );
+
+        let cmd_v = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            dlg.handle_key_down(&key_event("V", None, cmd_v)),
+            DialogKeyOutcome::Paste
+        );
+
+        dlg.paste_text("192.168.1.10\r\n\t");
+        assert_eq!(dlg.address, "192.168.1.10");
+    }
 }

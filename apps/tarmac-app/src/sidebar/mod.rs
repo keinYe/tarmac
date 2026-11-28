@@ -129,11 +129,12 @@ pub fn render(
         .border_color(theme::color(theme::EDGE))
         .child(
             div()
+                .id("sidebar-scroll-area")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .px(px(8.0))
                 .py(px(6.0))
                 .child(body),

@@ -15,7 +15,9 @@ use tarmac_proto::{ServerEvent, SessionInfo};
 use tokio::sync::mpsc;
 
 use crate::cards::hooks::HookProvider;
-use crate::cards::remote::{DialogField, HostDialogState, PushPromptState, RemoveHostPromptState};
+use crate::cards::remote::{
+    DialogField, DialogKeyOutcome, HostDialogState, PushPromptState, RemoveHostPromptState,
+};
 use crate::daemon::{DaemonBridge, DaemonCommand, DaemonUpdate, new_uuid_v4, resolve_data_dir};
 use crate::notify::{ClickOutcome, NotificationController, resolve_click};
 use crate::remote::bridge::ConnectOptions;
@@ -702,6 +704,9 @@ impl TarmacAppView {
     }
 
     pub fn close_host_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(dlg) = &mut self.state.host_dialog {
+            dlg.password.clear();
+        }
         self.state.host_dialog = None;
         cx.notify();
     }
@@ -1611,11 +1616,25 @@ impl TarmacAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(dlg) = &mut self.state.host_dialog
-            && dlg.handle_key_down(event)
-        {
-            cx.stop_propagation();
-            cx.notify();
+        if let Some(dlg) = &mut self.state.host_dialog {
+            match dlg.handle_key_down(event) {
+                DialogKeyOutcome::Ignored => {}
+                DialogKeyOutcome::Handled => {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                DialogKeyOutcome::Paste => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        dlg.paste_text(&text);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                DialogKeyOutcome::Close => {
+                    self.close_host_dialog(cx);
+                    cx.stop_propagation();
+                }
+            }
         }
     }
 }
