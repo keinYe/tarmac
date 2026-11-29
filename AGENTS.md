@@ -20,7 +20,7 @@ Tarmac 是面向 AI coding agent 的桌面终端。一个窗口里运行和切�
 - hooks 与 statusLine 调用安装目录中的 `tarmac`。改 CLI 后须重新打包并安装，才会对真实 agent 生效。旧 hooks 的命令垫片及旧数据读取规则见 [Rust 规格](docs/app-rust-spec.md)。
 - App 不读取 agent 凭据、不请求账号接口，唯一例外是 Kimi 额度：只用未过期的 access_token 请求官方 `/usages`，从不刷新 token、不写回凭证文件；边界见 [hooks 与用量](docs/app-hooks-usage.md)。
 - 修改用户的 Shell 启动文件必须由用户在 App 卡片中点击授权，或者通过 CLI 的 plan → install 流程完成。不得静默修改，只撤销带 ` # tarmac-app` 标记的改动。
-- Logo 源文件 `apps/tarmac-app/assets/tarmac.svg`。改动后用 `scripts/render-icon.py` 重新生成 PNG 和 `tarmac.ico`。
+- Logo 源文件 `apps/tarmac-app/assets/tarmac.svg`。改动后用 `scripts/render-icon.py` 重新生成 PNG、`tarmac.ico` 和 `tarmac.icns`。
 - `apps/tarmac-app/assets/fonts/` 的字体必须保持原始文件，不裁剪、不转换格式。许可文件随包分发，标题栏保留 MiSans 使用声明。见 [字体许可](docs/design/fonts.md)。
 - `tarmac ctl` 是外部接口。改参数、JSON 字段、错误码或取行语义前先改 [契约](docs/tarmac-ctl.md)，再改实现并告知已知调用方。`remote-*` 请求不得 attach，也不得改变 owner 或 ready。
 

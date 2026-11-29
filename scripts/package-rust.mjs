@@ -272,6 +272,10 @@ async function packageMacos(opts, version) {
 
   await copyFontsAndLicenses(path.join(appRoot, 'Resources/fonts'), path.join(appRoot, 'Resources'));
   await copyFile(
+    path.join(root, 'apps/tarmac-app/assets/tarmac.icns'),
+    path.join(appRoot, 'Resources/tarmac.icns'),
+  );
+  await copyFile(
     path.join(root, 'apps/tarmac-app/assets/tarmac.svg'),
     path.join(appRoot, 'Resources/tarmac.svg'),
   );
