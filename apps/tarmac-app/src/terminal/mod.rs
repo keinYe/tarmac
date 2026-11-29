@@ -6,6 +6,7 @@ mod geometry;
 mod keys;
 mod palette;
 mod paste;
+mod scroll;
 mod stream;
 mod view;
 

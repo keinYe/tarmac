@@ -18,10 +18,11 @@ use tarmac_term::alacritty_terminal::selection::{Selection, SelectionType};
 use tarmac_term::alacritty_terminal::term::TermMode;
 
 use super::element::TerminalElement;
-use super::geometry::{self, CellSize, GridSize, Half};
+use super::geometry::{self, CellSize, GridSize, Half, ViewportCell};
 use super::keys::{self, KeyAction, KeyInput, KeyModes, Mods};
 use super::palette;
 use super::paste::paste_bytes;
+use super::scroll;
 use super::stream::TerminalStream;
 use crate::daemon::{DaemonBridge, DaemonCommand};
 use crate::remote::config::{LOCAL_HOST, split_id};
@@ -519,10 +520,13 @@ impl TerminalPaneView {
         }
     }
 
-    fn grid_point(&self, position: Point<Pixels>) -> (GridPoint, Side) {
+    fn viewport_cell(&self, position: Point<Pixels>) -> ViewportCell {
         let local = position - self.origin;
-        let cell =
-            geometry::pixel_to_cell(local.x.as_f32(), local.y.as_f32(), self.cell, self.grid);
+        geometry::pixel_to_cell(local.x.as_f32(), local.y.as_f32(), self.cell, self.grid)
+    }
+
+    fn grid_point(&self, position: Point<Pixels>) -> (GridPoint, Side) {
+        let cell = self.viewport_cell(position);
         let offset = self.stream.terminal().term().grid().display_offset();
         let point = GridPoint::new(
             Line(geometry::viewport_to_line(cell.row, offset)),
@@ -580,27 +584,40 @@ impl TerminalPaneView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let lines = match event.delta {
-            ScrollDelta::Lines(delta) => delta.y,
-            ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.cell.height,
-        } + self.scroll_remainder;
+        let (x, y) = match event.delta {
+            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Pixels(delta) => (
+                delta.x.as_f32() / self.cell.height,
+                delta.y.as_f32() / self.cell.height,
+            ),
+        };
+        // GPUI may remap the vertical wheel to the horizontal axis when Shift is held.
+        let delta = if event.shift && y == 0.0 { x } else { y };
+        if delta == 0.0 || !delta.is_finite() {
+            return;
+        }
+        cx.stop_propagation();
+        let lines = delta + self.scroll_remainder;
         let whole = lines.trunc();
         self.scroll_remainder = lines - whole;
-        let count = whole as i32;
+        let history = tarmac_term::SCROLLBACK as i32;
+        let count = (whole as i32).clamp(-history, history);
         if count == 0 {
             return;
         }
-        let mode = self.stream.terminal().term_mode();
-        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
-            && !mode.intersects(TermMode::MOUSE_MODE)
+        let terminal = self.stream.terminal();
+        let page = i32::from(self.grid.rows);
+        if !event.shift
+            && self.stream.is_ready()
+            && terminal.term().grid().display_offset() == 0
+            && let Some(bytes) = scroll::pty_wheel(
+                terminal.term_mode(),
+                self.viewport_cell(event.position),
+                event.modifiers,
+                count.clamp(-page, page),
+            )
         {
-            let key: &[u8] = match (count > 0, mode.contains(TermMode::APP_CURSOR)) {
-                (true, true) => b"\x1bOA",
-                (true, false) => b"\x1b[A",
-                (false, true) => b"\x1bOB",
-                (false, false) => b"\x1b[B",
-            };
-            self.send_input(&key.repeat(count.unsigned_abs() as usize), cx);
+            self.send_input(&bytes, cx);
         } else {
             self.stream
                 .terminal_mut()
