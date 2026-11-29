@@ -117,7 +117,8 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
         writeln!(stdin, "{scr_req}").unwrap();
         stdin.flush().unwrap();
         let resp = read_reply(&mut reader, &id);
-        let scr: RemoteScreen = serde_json::from_value(resp["value"].clone()).unwrap();
+        let scr: RemoteScreen = serde_json::from_value(resp["value"].clone())
+            .unwrap_or_else(|error| panic!("remote-screen reply {resp}: {error}"));
         if scr.text.contains("SSH=clean") {
             saw_clean = true;
             break;
@@ -125,6 +126,78 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert!(saw_clean);
+
+    // Project file requests (spec section 14) pass through the bridge unchanged: the session's
+    // directory is a project; a write, a read back and a listing see the same file.
+    let file_req = |id: &str, body: Value| {
+        let mut request = body;
+        let object = request.as_object_mut().unwrap();
+        object.insert("v".to_owned(), json!(PROTOCOL_VERSION));
+        object.insert("id".to_owned(), json!(id));
+        request
+    };
+    let requests = [
+        ("f1", json!({"type": "fs-project", "root": work_str})),
+        (
+            "f2",
+            json!({"type": "fs-write", "root": work_str, "path": "notes.md", "data": "5L2g5aW9", "baseVersion": null}),
+        ),
+        (
+            "f3",
+            json!({"type": "fs-read", "root": work_str, "path": "notes.md", "offset": 0, "length": 1024}),
+        ),
+        (
+            "f4",
+            json!({"type": "fs-list", "root": work_str, "path": ""}),
+        ),
+        (
+            "f5",
+            json!({"type": "fs-read", "root": work_str, "path": "../escape", "offset": 0, "length": 1}),
+        ),
+        // Remote specifics (spec 15.4/15.5): the file list, Git outside a work tree, and the
+        // permanent delete used where the host has no trash.
+        ("f6", json!({"type": "fs-index", "root": work_str})),
+        ("f7", json!({"type": "git-status", "root": work_str})),
+        (
+            "f8",
+            json!({"type": "fs-delete", "root": work_str, "path": "notes.md", "mode": "permanent"}),
+        ),
+        (
+            "f9",
+            json!({"type": "fs-delete", "root": work_str, "path": "..", "mode": "permanent"}),
+        ),
+    ];
+    let mut replies = Vec::new();
+    for (id, body) in requests {
+        writeln!(stdin, "{}", file_req(id, body)).unwrap();
+        stdin.flush().unwrap();
+        replies.push(read_reply(&mut reader, id));
+    }
+    assert_eq!(replies[0]["ok"], true, "{}", replies[0]);
+    assert_eq!(replies[0]["value"]["readOnly"], false);
+    assert_eq!(replies[1]["ok"], true, "{}", replies[1]);
+    assert_eq!(replies[2]["value"]["data"], "5L2g5aW9", "{}", replies[2]);
+    // f3 read the written bytes back through the daemon ("你好"); f8 deletes the file later.
+    let names: Vec<&str> = replies[3]["value"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"notes.md"), "{}", replies[3]);
+    assert_eq!(replies[4]["ok"], false);
+    assert_eq!(replies[4]["error"], "bad-path");
+    assert!(replies[4]["message"].as_str().is_some());
+    let indexed = replies[5]["value"]["paths"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(indexed.contains(&json!("notes.md")), "{}", replies[5]);
+    assert_eq!(replies[6]["value"]["available"], false, "{}", replies[6]);
+    assert_eq!(replies[7]["ok"], true, "{}", replies[7]);
+    assert!(!work_dir.join("notes.md").exists(), "deleted permanently");
+    assert_eq!(replies[8]["ok"], false, "{}", replies[8]);
+    assert!(work_dir.exists(), "the project root is never deleted");
 
     // Shutdown detached daemon cleanly so no stray process remains after test.
     writeln!(

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds platform installers / archives for the 0.3.0 Rust binaries without modifying user hooks
+// Builds platform installers / archives for the Rust binaries without modifying user hooks
 // or shell startup files (`docs/app-rust-spec.md` section 12).
 // Usage: node scripts/package-rust.mjs --platform <linux|windows|macos> [--target-dir <dir>] [--linux-tarmac <path>] [--dry-stage]
 

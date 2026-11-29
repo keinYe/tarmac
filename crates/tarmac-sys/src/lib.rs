@@ -1,5 +1,6 @@
 //! Tarmac platform layer (docs/app-rust-spec.md section 1). The only crate that branches on the
-//! target platform: processes, system sampling, default shell, shell-rc, local transports.
+//! target platform: processes, system sampling, default shell, shell-rc, local transports and
+//! project file access.
 //!
 //! Every public item has the same signature on Linux, macOS and Windows; platform differences
 //! stay inside this crate. The Windows and macOS branches are verified on real machines only.
@@ -13,6 +14,7 @@ pub mod files;
 pub mod lease;
 pub mod notify;
 pub mod process;
+pub mod project;
 pub mod shell;
 pub mod shell_rc;
 pub mod system;

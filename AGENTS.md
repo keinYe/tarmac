@@ -37,6 +37,7 @@ Tarmac 是面向 AI coding agent 的桌面终端。一个窗口里运行和切�
 
 - 正常关闭最后一个 App 窗口时，存在会话须经界面确认后结束本 daemon 及其 PTY。最小化、其他共享窗口仍存活、崩溃或意外断线时保留后台。只操作当前 App 数据目录的会话；升级不自动终止已存活的旧 daemon。
 - 日常远程连接只经系统 `ssh` 执行对方的 `tarmac bridge`，daemon 不新增网络监听。首次连接用 `russh` 使用一次密码，不保存、不写日志；Tarmac 的 SSH 文件只新建或更新 `~/.ssh/tarmac_*`，不改动用户已有的 SSH 文件。两端 App 与协议版本必须一致。远程 ID 的 `<主机 id>:` 前缀对渲染代码不透明；hooks 与 Shell 启动文件卡片只对本机会话出现。见 [远程主机规格](docs/app-remote-spec.md)。
+- 项目文件浏览（0.4.0）的读写只经 daemon 的协议 v5 请求，只限注册表中会话的工作目录，越界检查在 daemon 内完成，本机与远程同一套规则。见 [Rust 规格](docs/app-rust-spec.md) 第 14、15 节。
 - agent 的 transcript、rollout 等记录是各家未公开的内部格式。解析必须容错，失败时降级为「运行中」，不推测数据，不刷屏报错。
 
 ## 验证入口

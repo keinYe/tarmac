@@ -4,6 +4,7 @@
 mod app;
 mod cards;
 mod daemon;
+mod files;
 mod notify;
 mod panels;
 mod remote;
@@ -69,8 +70,10 @@ fn main() {
     let application = gpui_platform::application().with_assets(sidebar::icons::IconAssets);
     application.run(|cx: &mut App| {
         load_fonts(cx);
+        files::editor::init_components(cx);
         bind_global_keys(cx);
         let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
+        let mut app_view = None;
         let window = cx
             .open_window(
                 WindowOptions {
@@ -85,15 +88,21 @@ fn main() {
                     window_min_size: Some(size(px(640.0), px(420.0))),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| TarmacAppView::new(window, cx)),
+                |window, cx| {
+                    let view = cx.new(|cx| TarmacAppView::new(window, cx));
+                    app_view = Some(view.clone());
+                    // gpui-component overlays (editor menus, search) need its Root on top.
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                },
             )
             .expect("failed to open Tarmac window");
-        let _ = window.update(cx, |view, window, cx| {
-            let entity = cx.entity();
+        let entity = app_view.expect("window created");
+        let _ = window.update(cx, |_, window, cx| {
+            let close_entity = entity.clone();
             window.on_window_should_close(cx, move |window, cx| {
-                entity.update(cx, |this, cx| this.should_close_window(window, cx))
+                close_entity.update(cx, |this, cx| this.should_close_window(window, cx))
             });
-            window.focus(&view.focus_handle(cx), cx);
+            window.focus(&entity.read(cx).focus_handle(cx), cx);
             cx.activate(true);
         });
         cx.on_window_closed(|cx, _| cx.quit()).detach();

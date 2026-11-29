@@ -84,6 +84,7 @@ pub struct Daemon {
     creates_drained: Notify,
     stop_lock: AsyncMutex<()>,
     stopped: Notify,
+    files: crate::files::FileService,
 }
 
 #[derive(Default)]
@@ -161,6 +162,7 @@ impl Daemon {
             creates_drained: Notify::new(),
             stop_lock: AsyncMutex::new(()),
             stopped: Notify::new(),
+            files: crate::files::FileService::new(),
         }))
     }
 
@@ -397,6 +399,7 @@ impl Daemon {
         };
         for peer in peers {
             peer.close();
+            self.files.peer_closed(peer.id);
         }
 
         let lease = {
@@ -562,6 +565,14 @@ impl Daemon {
                 let in_flight_clone = Arc::clone(&in_flight);
                 tokio::spawn(async move {
                     let id = req_frame.id;
+                    if req_frame.request.is_file_request() {
+                        let frame = daemon
+                            .handle_file_request(&peer_clone, id, req_frame.request)
+                            .await;
+                        peer_clone.send(&ServerFrame::Result(frame));
+                        in_flight_clone.fetch_sub(1, Ordering::AcqRel);
+                        return;
+                    }
                     let is_hook = matches!(req_frame.request, Request::Hook { .. });
                     let hook_provider = match &req_frame.request {
                         Request::Hook { event } => Some(format!("{:?}", event.provider)),
@@ -596,6 +607,7 @@ impl Daemon {
         // Wait briefly for queued auth rejection / error reply to flush before closing writer.
         tokio::task::yield_now().await;
         peer.close();
+        self.files.peer_closed(peer_id);
         let _ = writer_task.await;
 
         self.services
@@ -632,6 +644,31 @@ impl Daemon {
             .ok_or_else(|| tarmac_proto::STALE_SESSION.to_owned())?;
         session.match_instance(instance_id)?;
         Ok(session)
+    }
+
+    /// Project file requests (spec section 14) answer with an error code and a message.
+    async fn handle_file_request(
+        self: &Arc<Self>,
+        peer: &Arc<PeerHandle>,
+        id: String,
+        request: Request,
+    ) -> ResultFrame {
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closing || state.shutdown_requested {
+                return ResultFrame::failure(id, DAEMON_SHUTTING_DOWN);
+            }
+            if !state.ready {
+                return ResultFrame::failure(id, DAEMON_INITIALIZING);
+            }
+        }
+        let sessions = self.list();
+        match self.files.handle(peer, request, sessions).await {
+            Ok(value) => ResultFrame::success(id, value),
+            Err(failure) => {
+                ResultFrame::failure_with_message(id, failure.code.as_str(), failure.message)
+            }
+        }
     }
 
     async fn handle_request(
@@ -845,6 +882,21 @@ impl Daemon {
                     .await?;
                 serde_json::to_value(saved).map_err(|e| e.to_string())
             }
+            // Routed to `handle_file_request` before this point.
+            Request::FsProject { .. }
+            | Request::FsList { .. }
+            | Request::FsStat { .. }
+            | Request::FsRead { .. }
+            | Request::FsWrite { .. }
+            | Request::FsCreate { .. }
+            | Request::FsRename { .. }
+            | Request::FsDelete { .. }
+            | Request::FsWatch { .. }
+            | Request::GitStatus { .. }
+            | Request::GitDiff { .. }
+            | Request::FsSearch { .. }
+            | Request::FsSearchCancel { .. }
+            | Request::FsIndex { .. } => Err("file request reached the session handler".to_owned()),
             Request::RemoteList => {
                 let sessions: Vec<Arc<SessionContext>> = {
                     self.services

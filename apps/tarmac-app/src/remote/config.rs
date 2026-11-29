@@ -162,6 +162,10 @@ pub fn remote_event(host: &str, event: ServerEvent) -> ServerEvent {
             instance_id,
             reason,
         },
+        // File events carry a project root, not a session id; the host is the connection.
+        event @ (ServerEvent::FsChanged { .. }
+        | ServerEvent::FsSearchHits { .. }
+        | ServerEvent::FsSearchDone { .. }) => event,
     }
 }
 

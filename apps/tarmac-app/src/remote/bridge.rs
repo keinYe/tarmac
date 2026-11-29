@@ -328,7 +328,7 @@ pub async fn connect_remote(
         }
     };
 
-    if header.protocol == tarmac_proto::LEGACY_PROTOCOL_VERSION {
+    if tarmac_proto::is_legacy_protocol(header.protocol) {
         let _ = child.kill().await;
         return Err(RemoteFailure::with_version(
             FailureKind::LegacyDaemon,

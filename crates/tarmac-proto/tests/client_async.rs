@@ -428,7 +428,7 @@ async fn other_versions_close_with_a_version_mismatch() {
     server
         .send(
             format!(
-                "{{\"v\":5,\"type\":\"result\",\"id\":\"{}\",\"ok\":true}}\n",
+                "{{\"v\":6,\"type\":\"result\",\"id\":\"{}\",\"ok\":true}}\n",
                 frame.id
             )
             .as_bytes(),

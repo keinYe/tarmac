@@ -58,7 +58,7 @@ Tarmac 的会话是 node-pty 加 headless xterm。daemon 的 `input` 请求要�
 
 ### 3.4 协议版本
 
-- 当前使用协议 v4。客户端和 daemon 严格比对版本号。遇到 v3 daemon 时，CLI 返回 `failed` 并提示重启旧 daemon 以升级。
+- 当前使用协议 v5（0.4.0 起；0.3.0 为 v4）。客户端和 daemon 严格比对版本号。遇到更早协议（v3、v4）的 daemon 时，CLI 返回 `failed` 并提示重启旧 daemon 以升级。各子命令的参数、字段、错误码与取行语义不变。
 - `remote-*` 请求是新增的请求类型；旧 daemon 返回 `unknown request type` 时，CLI 映射为 `unsupported`。
 
 ## 4. 子命令

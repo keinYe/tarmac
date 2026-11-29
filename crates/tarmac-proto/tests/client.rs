@@ -111,8 +111,8 @@ fn daemon_errors_and_missing_values() {
         STALE_SESSION,
     )))
     .unwrap();
-    let bare = b"{\"v\":4,\"type\":\"result\",\"id\":\"2\",\"ok\":false}\n".to_vec();
-    let empty = b"{\"v\":4,\"type\":\"result\",\"id\":\"3\",\"ok\":true}\n".to_vec();
+    let bare = b"{\"v\":5,\"type\":\"result\",\"id\":\"2\",\"ok\":false}\n".to_vec();
+    let empty = b"{\"v\":5,\"type\":\"result\",\"id\":\"3\",\"ok\":true}\n".to_vec();
     let mut client = Client::new(Scripted::new(vec![Ok(failure), Ok(bare), Ok(empty)]));
     assert_eq!(
         client.request(Request::List),
@@ -130,27 +130,49 @@ fn daemon_errors_and_missing_values() {
 }
 
 #[test]
-fn a_v3_daemon_is_reported_as_legacy_and_closes_the_client() {
+fn v3_and_v4_daemons_are_reported_as_legacy_and_close_the_client() {
+    for version in [3u64, 4] {
+        let answer = format!(
+            r#"{{"v":{version},"type":"result","id":"1","ok":false,"error":"protocol version mismatch"}}"#
+        )
+        .into_bytes();
+        let mut client = Client::new(Scripted::new(vec![Ok([answer, b"\n".to_vec()].concat())]));
+        let error = client.request(Request::List).unwrap_err();
+        assert!(error.is_legacy_daemon(), "{error:?}");
+        assert_eq!(error.legacy_version(), Some(version));
+        assert!(!client.is_open());
+        assert_eq!(
+            client.request(Request::List),
+            Err(ClientError::Disconnected)
+        );
+    }
+}
+
+#[test]
+fn rejected_results_carry_code_and_message() {
     let answer =
-        br#"{"v":3,"type":"result","id":"1","ok":false,"error":"protocol version mismatch"}"#
+        br#"{"v":5,"type":"result","id":"1","ok":false,"error":"outside-root","message":"path leaves the project"}"#
             .to_vec();
     let mut client = Client::new(Scripted::new(vec![Ok([answer, b"\n".to_vec()].concat())]));
     let error = client.request(Request::List).unwrap_err();
-    assert!(error.is_legacy_daemon(), "{error:?}");
-    assert!(!client.is_open());
     assert_eq!(
-        client.request(Request::List),
-        Err(ClientError::Disconnected)
+        error,
+        ClientError::Rejected {
+            code: "outside-root".to_owned(),
+            message: "path leaves the project".to_owned()
+        }
     );
+    assert_eq!(error.code(), Some("outside-root"));
+    assert!(client.is_open(), "a rejected request keeps the connection");
 }
 
 #[test]
 fn other_versions_and_bad_frames_close_the_client() {
     for line in [
-        br#"{"v":5,"type":"result","id":"1","ok":true}"#.to_vec(),
+        br#"{"v":6,"type":"result","id":"1","ok":true}"#.to_vec(),
         b"\xff\xfe".to_vec(),
         b"{not json".to_vec(),
-        br#"{"v":4,"type":"snapshot-part"}"#.to_vec(),
+        br#"{"v":5,"type":"snapshot-part"}"#.to_vec(),
     ] {
         let mut client = Client::new(Scripted::new(vec![Ok([line, b"\n".to_vec()].concat())]));
         let error = client.request(Request::List).unwrap_err();

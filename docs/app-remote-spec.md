@@ -7,7 +7,7 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 - App 执行系统自带的 `ssh`（Windows 为 OpenSSH 客户端），参数固定为 `-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 [-p 端口] [用户@]地址 <远端命令>`，另加下节的 Tarmac 密钥与指纹文件参数。日常连接只用密钥或 ssh-agent，并直接利用系统 `ssh` 解析 `~/.ssh/config` 别名；密码只在首次连接时用一次，App 不保存密码。
 - Rust 版（0.3.0）远端只需要单个 `tarmac` 可执行文件，默认远端命令为 `"$HOME/.local/share/tarmac/<版本>/tarmac" bridge`（即按版本分目录的单文件推送目标，首发只支持 Linux x64 远端）。主机配置可以改写这条命令（其他安装位置或自定义入口）。兼容读取旧版 `hosts.json`：保留用户自定义 `command` 并在版本或协议不匹配时提示更新；未自定义或仍指向旧 Electron 默认路径时可按版本自动更新。
 - `tarmac bridge`（Rust `apps/tarmac/src/bridge.rs`）连接本机默认数据目录的 daemon socket；连不上时脱离终端启动同目录的 `tarmac daemon`。它启动的 daemon 不继承 `TARMAC_*` 和全部 `SSH_*` 变量：`SSH_CLIENT`、`SSH_CONNECTION` 含连接方的 IP，`SSH_AUTH_SOCK` 会把转发的 agent 交给 agent 进程，而 agent 继承 daemon 的环境。连接方 App 也不向远端传本机环境变量；agent 仍能从系统层面看到这条 SSH 连接（如 `ss -tn`、sshd 写入的认证日志），这不在 Tarmac 的控制范围内。随后在 stdout 写一行握手 JSON，再在 stdin/stdout 与 socket 之间原样转发字节，任一端关闭即退出。
-- 握手：`{"tarmacBridge":1,"version":"<App 版本>","protocol":<协议版本>,"daemon":"running"|"started","shell":{"command":...,"args":[...]},"home":"<主目录>","hostname":"<主机名>"}`。当前协议版本为 `4`。App 版本或协议版本与本机不一致时，App 拒绝连接并显示两端版本，随后提供「自动推送同版本 `tarmac`」引导（见下），不做向下兼容。
+- 握手：`{"tarmacBridge":1,"version":"<App 版本>","protocol":<协议版本>,"daemon":"running"|"started","shell":{"command":...,"args":[...]},"home":"<主目录>","hostname":"<主机名>"}`。当前协议版本为 `4`，0.4.0 起为 `5`（见 [Rust 规格](app-rust-spec.md) 第 14 节）。App 版本或协议版本与本机不一致时，App 拒绝连接并显示两端版本，随后提供「自动推送同版本 `tarmac`」引导（见下），不做向下兼容。
 - daemon 没有新增网络监听；SSH 之外不开放端口。POSIX daemon 仍不要求 token，访问控制靠 socket 目录权限和 SSH 登录。
 
 ## 首次连接（密码登录一次，之后用密钥）
@@ -50,6 +50,17 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 - 多个 App 连同一个 daemon（例如 Windows 与 Linux 本机各开一个）时，同一会话同一时刻只由一个连接控制。App 加载会话（后台预加载和点选都算）时用 `attach` 的 `ifFree`：另一个仍在线的连接正控制该会话时，daemon 返回 `SESSION_BUSY`，不转移控制权。App 把这类会话标记为让出，点到它时在中栏显示「这个会话正在另一个 Tarmac 窗口中操作」，点「在这里继续」才强制接管；被接管的一方也显示同样的说明，不再显示英文报错。每个 App 启动时生成实例 ID，在 `desktop-register` 中带上；同一实例的旧连接（远程链路尚未超时）不算另一个窗口。协议不匹配时连接在握手阶段被拒绝。
 - 退出确认只针对本机会话；有已连接的远程主机时，在说明里写明远程会话继续运行。
 - 贴图：远程主机上的 agent 读的是那台机器的剪贴板，读不到 App 所在机器的。远程会话里按 `Ctrl+V` 时，主进程读本机剪贴板（`clipboard.read()`，优先 `image/png`）：有图片就经该主机的连接用 `upload` 请求分片发过去（每片 1 MiB，单张最多 20 MiB，只接受 PNG／JPEG／GIF／WebP，按文件头判断），对方 daemon 存到 `<数据目录>/uploads/<会话 ID>/<时间>-<上传 ID 前 8 位>.<扩展名>`（目录 0700、文件 0600），渲染端把返回的绝对路径粘贴进终端（程序开启 bracketed paste 时按粘贴包裹），不自动回车；剪贴板里没有图片时照常把 `Ctrl+V` 发给 agent。上传期间敲的键先暂存，等路径或 `Ctrl+V` 写入后再按顺序发出。拖入图片文件到远程会话的终端同样上传并粘贴路径，多张以空格分隔。会话进程退出时删除它的上传目录，daemon 启动时清空整个 `uploads/`。本机会话不接管，`Ctrl+V` 仍由 agent 自己读剪贴板。对方 daemon 不认识 `upload` 时提示对方版本过旧。
+
+## 项目文件浏览（0.4.0）
+
+- 远程项目的文件浏览与本机使用同一组协议 v5 请求（[Rust 规格](app-rust-spec.md) 第 14、15 节），经 `tarmac bridge` 原样转发；读写边界由远程 daemon 校验，只限该主机注册表中会话的工作目录。
+- 同步：App 对远程项目以 `coalesceMs = 2000` 订阅监听，状态栏显示「远程 <主机> · 改动约每 2 秒同步」。
+- 远程主机找不到 `git` 或项目不是仓库时，不显示「变更」视图，其余功能照常。
+- 删除：远程 daemon 报告回收站不可用时，确认框写明「永久删除，无法恢复」，用户确认后才永久删除。
+- HTML 预览：读取文件内容写到本机临时目录后用本机浏览器打开，所引用的 CSS 与图片不随之下载；App 退出时清理。
+- 「在文件管理器中显示」「用默认程序打开」对远程文件不可用。
+- 断线：未保存内容保留在内存，禁止保存并提示，可「另存到本机」；重连后照常保存，写入前的版本校验照常生效。
+- 插入引用只能插入同一主机上的会话。
 
 ## 验证
 

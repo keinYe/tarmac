@@ -16,11 +16,14 @@ use tarmac_sys::transport::connect;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+use crate::files::client::{FileError, FileResult};
 use crate::state::ConnectionState;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 const DISCONNECT_WAIT: Duration = Duration::from_secs(3);
+/// File requests read and write up to 5 MiB; searches answer at once and stream events.
+pub const FILE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Generates a random UUID v4 without pulling an extra `uuid` dependency.
 pub fn new_uuid_v4() -> String {
@@ -131,12 +134,14 @@ pub struct ConnectionMachine {
     pub state: ConnectionState,
     pub daemon_spawned: bool,
     pub quitting: bool,
+    /// Protocol of the older daemon found on the address (3 or 4), used for its `shutdown`.
+    pub legacy_version: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectOutcome {
     Ready,
-    LegacyVersion(String),
+    LegacyVersion { version: u64, message: String },
     Failed { message: String, should_spawn: bool },
 }
 
@@ -160,6 +165,7 @@ impl ConnectionMachine {
             state: ConnectionState::Connecting,
             daemon_spawned: false,
             quitting: false,
+            legacy_version: tarmac_proto::LEGACY_PROTOCOL_VERSIONS[0],
         }
     }
 
@@ -173,8 +179,9 @@ impl ConnectionMachine {
                 self.state = ConnectionState::Connected;
                 ConnectAction::Idle
             }
-            ConnectOutcome::LegacyVersion(msg) => {
-                self.state = ConnectionState::LegacyDaemon(msg);
+            ConnectOutcome::LegacyVersion { version, message } => {
+                self.legacy_version = version;
+                self.state = ConnectionState::LegacyDaemon(message);
                 ConnectAction::StopForLegacy
             }
             ConnectOutcome::Failed {
@@ -257,6 +264,11 @@ pub enum DaemonCommand {
         paths: Vec<String>,
     },
     System,
+    /// A project file request (spec section 14); answered with `DaemonUpdate::FileResult`.
+    File {
+        ticket: u64,
+        request: Request,
+    },
     ShutdownLegacy,
     RequestExit,
     ConfirmExitSessions,
@@ -285,6 +297,10 @@ pub enum DaemonUpdate {
         error: String,
     },
     RequestError(String),
+    FileResult {
+        ticket: u64,
+        result: FileResult,
+    },
     PromptExitSessions,
     PromptExitUnavailable(String),
     ExitCancelled,
@@ -441,10 +457,13 @@ async fn connect_and_handshake(
 }
 
 fn classify_handshake_error(err: ClientError) -> ConnectOutcome {
-    if err.is_legacy_daemon() {
-        ConnectOutcome::LegacyVersion(
-            "检测到旧版 Tarmac daemon（协议 v3）；结束旧会话并升级或退出以继续使用旧版".to_owned(),
-        )
+    if let Some(version) = err.legacy_version() {
+        ConnectOutcome::LegacyVersion {
+            version,
+            message: format!(
+                "检测到旧版 Tarmac daemon（协议 v{version}）；结束旧会话并升级或退出以继续使用旧版"
+            ),
+        }
     } else {
         ConnectOutcome::Failed {
             message: err.to_string(),
@@ -624,6 +643,18 @@ async fn run_connected_session(
                             let _ = upd_tx.send(DaemonUpdate::SystemSample(sample));
                         }
                     }
+                    DaemonCommand::File { ticket, request } => {
+                        // Runs beside the command loop so a slow request never delays terminal input.
+                        let file_client = client.clone();
+                        let file_tx = upd_tx.clone();
+                        tokio::spawn(async move {
+                            let result = file_client
+                                .request(request, FILE_REQUEST_TIMEOUT)
+                                .await
+                                .map_err(FileError::from);
+                            let _ = file_tx.send(DaemonUpdate::FileResult { ticket, result });
+                        });
+                    }
                     DaemonCommand::ShutdownLegacy => {}
                     DaemonCommand::RequestExit => {
                         let mut conn = AsyncExitConn { client };
@@ -709,6 +740,9 @@ async fn wait_reconnect_or_command(
                         let _ = upd_tx.send(DaemonUpdate::ExitCancelled);
                     }
                     Some(DaemonCommand::RetryConnect) => return false,
+                    Some(DaemonCommand::File { ticket, .. }) => {
+                        let _ = upd_tx.send(DaemonUpdate::FileResult { ticket, result: Err(FileError::disconnected()) });
+                    }
                     Some(_) => {}
                 }
             }
@@ -716,8 +750,9 @@ async fn wait_reconnect_or_command(
     }
 }
 
-/// Sends a single v3 shutdown request after explicit user confirmation on legacy v3 prompt.
-async fn shutdown_legacy_daemon(data_dir: &Path) -> Result<(), String> {
+/// Sends a single `shutdown` request in the older daemon's protocol (`version`: 3 or 4) after
+/// explicit user confirmation on the legacy prompt.
+async fn shutdown_legacy_daemon(data_dir: &Path, version: u64) -> Result<(), String> {
     let endpoint = endpoint_path(
         &data_dir.to_string_lossy(),
         Platform::current(),
@@ -731,15 +766,16 @@ async fn shutdown_legacy_daemon(data_dir: &Path) -> Result<(), String> {
     if token_required(Platform::current())
         && let Some(token) = read_token(data_dir)
     {
-        let auth = serde_json::json!({ "v": 3, "id": "0", "type": "auth", "token": token });
+        let auth = serde_json::json!({ "v": version, "id": "0", "type": "auth", "token": token });
         let line = format!("{auth}\n");
         stream
             .write_all(line.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
     }
+    let shutdown = serde_json::json!({ "v": version, "id": "1", "type": "shutdown" });
     stream
-        .write_all(b"{\"v\":3,\"id\":\"1\",\"type\":\"shutdown\"}\n")
+        .write_all(format!("{shutdown}\n").as_bytes())
         .await
         .map_err(|e| e.to_string())?;
     let _ = stream.flush().await;
@@ -810,7 +846,7 @@ async fn wait_until_retry_or_close(
                 let _ = upd_tx.send(DaemonUpdate::ExitCancelled);
             }
             DaemonCommand::ShutdownLegacy => {
-                if let Err(err) = shutdown_legacy_daemon(data_dir).await {
+                if let Err(err) = shutdown_legacy_daemon(data_dir, machine.legacy_version).await {
                     let _ = upd_tx.send(DaemonUpdate::RequestError(err));
                 }
                 machine.state = ConnectionState::Connecting;
@@ -823,6 +859,12 @@ async fn wait_until_retry_or_close(
                 machine.daemon_spawned = false;
                 let _ = upd_tx.send(DaemonUpdate::Connecting);
                 return false;
+            }
+            DaemonCommand::File { ticket, .. } => {
+                let _ = upd_tx.send(DaemonUpdate::FileResult {
+                    ticket,
+                    result: Err(FileError::disconnected()),
+                });
             }
             _ => {}
         }
@@ -964,8 +1006,15 @@ mod tests {
             ConnectAction::WaitReconnect
         );
         assert_eq!(
-            m.on_connect_outcome(ConnectOutcome::LegacyVersion("v3".to_owned())),
+            m.on_connect_outcome(ConnectOutcome::LegacyVersion {
+                version: 4,
+                message: "v4".to_owned()
+            }),
             ConnectAction::StopForLegacy
+        );
+        assert_eq!(
+            m.legacy_version, 4,
+            "shutdown uses the old daemon's protocol"
         );
         assert_eq!(
             m.on_disconnect("eof".to_owned()),

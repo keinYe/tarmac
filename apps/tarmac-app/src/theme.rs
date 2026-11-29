@@ -19,6 +19,9 @@ pub const BG: u32 = 0x121417;
 pub const RAISE: u32 = 0x1e2227;
 pub const LINE: u32 = 0x262b31;
 pub const EDGE: u32 = 0x1f2328;
+/// Side columns of the file browser (explorer, tab bar, status bar).
+pub const SIDE: u32 = 0x171a1e;
+pub const FOLDER: u32 = 0x8aa2b8;
 
 pub const TEXT: u32 = 0xe4e7ea;
 pub const DIM: u32 = 0x9aa1a9;

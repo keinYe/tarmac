@@ -1,11 +1,13 @@
-//! Message types of protocol v4 (docs/app-rust-spec.md sections 2.3 and 2.4). JSON follows the
-//! v3 shapes: `type` is the tag (kebab-case), fields are camelCase, absent optional fields are
-//! not written, unknown fields are ignored when reading.
+//! Message types of protocol v5 (docs/app-rust-spec.md sections 2.3, 2.4 and 14). JSON follows
+//! the v3 shapes: `type` is the tag (kebab-case), fields are camelCase, absent optional fields
+//! are not written, unknown fields are ignored when reading.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::fs::{CreateKind, DeleteMode, SearchHit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -492,11 +494,103 @@ pub enum Request {
         #[serde(with = "base64_bytes")]
         data: Vec<u8>,
     },
+    /// Project facts: canonical root, read-only, trash and Git availability (section 14.3).
+    FsProject {
+        root: String,
+    },
+    /// Directory entries; an empty `path` lists the root.
+    FsList {
+        root: String,
+        path: String,
+    },
+    FsStat {
+        root: String,
+        path: String,
+    },
+    /// One part of a file, `length` at most [`crate::FS_READ_CHUNK_BYTES`].
+    FsRead {
+        root: String,
+        path: String,
+        offset: u64,
+        length: u32,
+    },
+    /// Whole-file write; `baseVersion` is the version the client edited, `null` when the file
+    /// must not exist yet.
+    FsWrite {
+        root: String,
+        path: String,
+        #[serde(with = "base64_bytes")]
+        data: Vec<u8>,
+        base_version: Option<String>,
+    },
+    FsCreate {
+        root: String,
+        path: String,
+        kind: CreateKind,
+    },
+    FsRename {
+        root: String,
+        from: String,
+        to: String,
+    },
+    FsDelete {
+        root: String,
+        path: String,
+        mode: DeleteMode,
+    },
+    /// Replaces this connection's watch set for the project; empty `paths` stops watching.
+    FsWatch {
+        root: String,
+        paths: Vec<String>,
+        coalesce_ms: u32,
+    },
+    GitStatus {
+        root: String,
+    },
+    GitDiff {
+        root: String,
+        path: String,
+    },
+    /// Hits arrive as `fs-search-hits` events, then `fs-search-done`.
+    FsSearch {
+        root: String,
+        search_id: String,
+        query: String,
+        regex: bool,
+        case_sensitive: bool,
+    },
+    FsSearchCancel {
+        search_id: String,
+    },
+    FsIndex {
+        root: String,
+    },
 }
 
 impl Request {
+    /// A project file request (section 14): answered with [`crate::FsErrorCode`] errors.
+    pub fn is_file_request(&self) -> bool {
+        matches!(
+            self,
+            Request::FsProject { .. }
+                | Request::FsList { .. }
+                | Request::FsStat { .. }
+                | Request::FsRead { .. }
+                | Request::FsWrite { .. }
+                | Request::FsCreate { .. }
+                | Request::FsRename { .. }
+                | Request::FsDelete { .. }
+                | Request::FsWatch { .. }
+                | Request::GitStatus { .. }
+                | Request::GitDiff { .. }
+                | Request::FsSearch { .. }
+                | Request::FsSearchCancel { .. }
+                | Request::FsIndex { .. }
+        )
+    }
+
     /// Every request `type`; any other value is [`crate::DecodeError::UnknownType`].
-    pub const TYPES: [&'static str; 23] = [
+    pub const TYPES: [&'static str; 37] = [
         "auth",
         "list",
         "desktop-register",
@@ -520,6 +614,20 @@ impl Request {
         "workspace",
         "system",
         "upload",
+        "fs-project",
+        "fs-list",
+        "fs-stat",
+        "fs-read",
+        "fs-write",
+        "fs-create",
+        "fs-rename",
+        "fs-delete",
+        "fs-watch",
+        "git-status",
+        "git-diff",
+        "fs-search",
+        "fs-search-cancel",
+        "fs-index",
     ];
 }
 
@@ -566,14 +674,42 @@ pub enum ServerEvent {
         instance_id: String,
         reason: String,
     },
+    /// Watched paths changed (coalesced); `git`: `.git/HEAD` or `.git/index` changed.
+    FsChanged {
+        root: String,
+        paths: Vec<String>,
+        git: bool,
+    },
+    /// One batch of hits, at most [`crate::SEARCH_BATCH_HITS`].
+    FsSearchHits {
+        search_id: String,
+        hits: Vec<SearchHit>,
+    },
+    /// The search ended; `error` is set when the pattern was invalid or the walk failed.
+    FsSearchDone {
+        search_id: String,
+        total: u32,
+        truncated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 impl ServerEvent {
     /// Every event `type`.
-    pub const TYPES: [&'static str; 5] = ["snapshot", "output", "resize", "info", "resync"];
+    pub const TYPES: [&'static str; 8] = [
+        "snapshot",
+        "output",
+        "resize",
+        "info",
+        "resync",
+        "fs-changed",
+        "fs-search-hits",
+        "fs-search-done",
+    ];
 }
 
-mod base64_bytes {
+pub(crate) mod base64_bytes {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserialize, Deserializer, Serializer, de::Error};

@@ -13,7 +13,7 @@ fn request_roundtrip(request: Request, expected: Value) {
     let written: Value = serde_json::from_slice(&line).unwrap();
     let mut expected = expected;
     let object = expected.as_object_mut().unwrap();
-    object.insert("v".to_owned(), json!(4));
+    object.insert("v".to_owned(), json!(PROTOCOL_VERSION));
     object.insert("id".to_owned(), json!("7"));
     assert_eq!(written, expected);
     let kind = written["type"].as_str().unwrap();
@@ -32,7 +32,7 @@ fn event_roundtrip(event: ServerEvent, expected: Value) {
     expected
         .as_object_mut()
         .unwrap()
-        .insert("v".to_owned(), json!(4));
+        .insert("v".to_owned(), json!(PROTOCOL_VERSION));
     assert_eq!(written, expected);
     let kind = written["type"].as_str().unwrap();
     assert!(ServerEvent::TYPES.contains(&kind), "{kind} is listed");
@@ -335,10 +335,18 @@ fn every_request_round_trips_with_v3_field_names() {
             seen.push(kind);
         }
     }
-    let mut listed: Vec<&str> = Request::TYPES.to_vec();
+    // Section 14 file requests are covered by `every_file_request_round_trips_...`.
+    let mut listed: Vec<&str> = Request::TYPES
+        .into_iter()
+        .filter(|kind| !is_file_request(kind))
+        .collect();
     listed.sort_unstable();
     seen.sort_unstable();
     assert_eq!(seen, listed, "every listed request type is covered");
+}
+
+fn is_file_request(kind: &str) -> bool {
+    kind.starts_with("fs-") || kind.starts_with("git-")
 }
 
 #[test]
@@ -418,15 +426,15 @@ fn results_round_trip_and_omit_absent_fields() {
     let cases = [
         (
             ResultFrame::success("1", json!({"desktops": 1})),
-            json!({"v": 4, "type": "result", "id": "1", "ok": true, "value": {"desktops": 1}}),
+            json!({"v":5, "type": "result", "id": "1", "ok": true, "value": {"desktops": 1}}),
         ),
         (
             ResultFrame::failure("2", SESSION_BUSY),
-            json!({"v": 4, "type": "result", "id": "2", "ok": false, "error": SESSION_BUSY}),
+            json!({"v":5, "type": "result", "id": "2", "ok": false, "error": SESSION_BUSY}),
         ),
         (
             ResultFrame::version_mismatch("3"),
-            json!({"v": 4, "type": "result", "id": "3", "ok": false, "error": "protocol version mismatch", "protocol": 4}),
+            json!({"v":5, "type": "result", "id": "3", "ok": false, "error": "protocol version mismatch", "protocol": 5}),
         ),
     ];
     for (result, expected) in cases {
@@ -450,7 +458,7 @@ fn v4_drops_replay_and_part_fields() {
         serde_json::from_value::<SessionInfo>(info).unwrap(),
         session_info()
     );
-    let ack = br#"{"v":4,"id":"1","type":"ack","sessionId":"S","instanceId":"I","seq":5,"part":0}"#;
+    let ack = br#"{"v":5,"id":"1","type":"ack","sessionId":"S","instanceId":"I","seq":5,"part":0}"#;
     let RequestFrame { request, .. } = RequestFrame::decode(ack).unwrap();
     assert_eq!(
         request,
@@ -575,9 +583,209 @@ fn remote_keys_and_upload_kinds_use_v3_names() {
 
 #[test]
 fn invalid_base64_is_a_field_error() {
-    let line = br#"{"v":4,"type":"output","sessionId":"S","instanceId":"I","first":1,"chunks":["not base64!"]}"#;
+    let line = br#"{"v":5,"type":"output","sessionId":"S","instanceId":"I","first":1,"chunks":["not base64!"]}"#;
     assert!(matches!(
         ServerFrame::decode(line),
         Err(DecodeError::Field { .. })
     ));
+}
+
+#[test]
+fn every_file_request_round_trips_with_section_14_shapes() {
+    let root = "/home/me/weather-station".to_owned();
+    let cases = [
+        (
+            Request::FsProject { root: root.clone() },
+            json!({"type": "fs-project", "root": root}),
+        ),
+        (
+            Request::FsList {
+                root: root.clone(),
+                path: String::new(),
+            },
+            json!({"type": "fs-list", "root": root, "path": ""}),
+        ),
+        (
+            Request::FsStat {
+                root: root.clone(),
+                path: "src/main.rs".to_owned(),
+            },
+            json!({"type": "fs-stat", "root": root, "path": "src/main.rs"}),
+        ),
+        (
+            Request::FsRead {
+                root: root.clone(),
+                path: "README.md".to_owned(),
+                offset: 1_048_576,
+                length: FS_READ_CHUNK_BYTES,
+            },
+            json!({"type": "fs-read", "root": root, "path": "README.md", "offset": 1_048_576, "length": 1_048_576}),
+        ),
+        (
+            Request::FsWrite {
+                root: root.clone(),
+                path: "a.txt".to_owned(),
+                data: b"hi".to_vec(),
+                base_version: None,
+            },
+            json!({"type": "fs-write", "root": root, "path": "a.txt", "data": "aGk=", "baseVersion": null}),
+        ),
+        (
+            Request::FsWrite {
+                root: root.clone(),
+                path: "a.txt".to_owned(),
+                data: Vec::new(),
+                base_version: Some("ab".repeat(32)),
+            },
+            json!({"type": "fs-write", "root": root, "path": "a.txt", "data": "", "baseVersion": "ab".repeat(32)}),
+        ),
+        (
+            Request::FsCreate {
+                root: root.clone(),
+                path: "docs".to_owned(),
+                kind: CreateKind::Dir,
+            },
+            json!({"type": "fs-create", "root": root, "path": "docs", "kind": "dir"}),
+        ),
+        (
+            Request::FsRename {
+                root: root.clone(),
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+            },
+            json!({"type": "fs-rename", "root": root, "from": "a", "to": "b"}),
+        ),
+        (
+            Request::FsDelete {
+                root: root.clone(),
+                path: "a".to_owned(),
+                mode: DeleteMode::Permanent,
+            },
+            json!({"type": "fs-delete", "root": root, "path": "a", "mode": "permanent"}),
+        ),
+        (
+            Request::FsWatch {
+                root: root.clone(),
+                paths: vec![String::new(), "src".to_owned()],
+                coalesce_ms: FS_COALESCE_REMOTE_MS,
+            },
+            json!({"type": "fs-watch", "root": root, "paths": ["", "src"], "coalesceMs": 2000}),
+        ),
+        (
+            Request::GitStatus { root: root.clone() },
+            json!({"type": "git-status", "root": root}),
+        ),
+        (
+            Request::GitDiff {
+                root: root.clone(),
+                path: "src/a.rs".to_owned(),
+            },
+            json!({"type": "git-diff", "root": root, "path": "src/a.rs"}),
+        ),
+        (
+            Request::FsSearch {
+                root: root.clone(),
+                search_id: "s1".to_owned(),
+                query: "retr(y|ies)".to_owned(),
+                regex: true,
+                case_sensitive: false,
+            },
+            json!({"type": "fs-search", "root": root, "searchId": "s1", "query": "retr(y|ies)", "regex": true, "caseSensitive": false}),
+        ),
+        (
+            Request::FsSearchCancel {
+                search_id: "s1".to_owned(),
+            },
+            json!({"type": "fs-search-cancel", "searchId": "s1"}),
+        ),
+        (
+            Request::FsIndex { root: root.clone() },
+            json!({"type": "fs-index", "root": root}),
+        ),
+    ];
+    let mut seen: Vec<String> = Vec::new();
+    for (request, expected) in cases {
+        let kind = expected["type"].as_str().unwrap().to_owned();
+        request_roundtrip(request, expected);
+        if !seen.contains(&kind) {
+            seen.push(kind);
+        }
+    }
+    let mut listed: Vec<&str> = Request::TYPES
+        .into_iter()
+        .filter(|kind| is_file_request(kind))
+        .collect();
+    listed.sort_unstable();
+    seen.sort_unstable();
+    assert_eq!(seen, listed, "every file request type is covered");
+}
+
+#[test]
+fn file_events_round_trip_with_section_14_shapes() {
+    event_roundtrip(
+        ServerEvent::FsChanged {
+            root: "/r".to_owned(),
+            paths: vec!["src".to_owned()],
+            git: true,
+        },
+        json!({"type": "fs-changed", "root": "/r", "paths": ["src"], "git": true}),
+    );
+    event_roundtrip(
+        ServerEvent::FsSearchHits {
+            search_id: "s1".to_owned(),
+            hits: vec![SearchHit {
+                path: "src/a.rs".to_owned(),
+                line: 3,
+                col: 5,
+                len: 4,
+                text: "let x = 1;".to_owned(),
+            }],
+        },
+        json!({"type": "fs-search-hits", "searchId": "s1", "hits": [{"path": "src/a.rs", "line": 3, "col": 5, "len": 4, "text": "let x = 1;"}]}),
+    );
+    event_roundtrip(
+        ServerEvent::FsSearchDone {
+            search_id: "s1".to_owned(),
+            total: 1000,
+            truncated: true,
+            error: None,
+        },
+        json!({"type": "fs-search-done", "searchId": "s1", "total": 1000, "truncated": true}),
+    );
+}
+
+#[test]
+fn file_results_keep_section_14_shapes() {
+    let chunk = FileChunk {
+        data: b"\xef\xbb\xbfhi".to_vec(),
+        size: 5,
+        mtime: 1_764_000_000_000,
+        version: "0".repeat(64),
+        binary: false,
+        bom: true,
+    };
+    let value = serde_json::to_value(&chunk).unwrap();
+    assert_eq!(
+        value,
+        json!({"data": "77u/aGk=", "size": 5, "mtime": 1_764_000_000_000i64, "version": "0".repeat(64), "binary": false, "bom": true})
+    );
+    assert_eq!(result_as::<FileChunk>(value).unwrap(), chunk);
+    let project = json!({"root": "/r", "readOnly": true, "trash": false, "git": true});
+    assert_eq!(
+        result_as::<ProjectInfo>(project).unwrap(),
+        ProjectInfo {
+            root: "/r".to_owned(),
+            read_only: true,
+            trash: false,
+            git: true
+        }
+    );
+    let status = json!({"available": true, "branch": "main", "files": [{"path": "a", "status": "U"}, {"path": "b", "status": "D"}], "truncated": false});
+    let status: GitStatusResult = result_as(status).unwrap();
+    assert_eq!(status.files[0].status, GitFileStatus::U);
+    assert_eq!(status.files[1].status, GitFileStatus::D);
+    let listing = json!({"entries": [{"name": "target", "kind": "dir", "size": 0, "mtime": 0, "ignored": true, "outside": false}], "truncated": false});
+    let listing: DirListing = result_as(listing).unwrap();
+    assert_eq!(listing.entries[0].kind, EntryKind::Dir);
+    assert!(listing.entries[0].ignored);
 }

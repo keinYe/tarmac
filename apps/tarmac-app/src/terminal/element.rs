@@ -10,7 +10,7 @@ use tarmac_term::alacritty_terminal::term::cell::Flags;
 use tarmac_term::alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 
 use super::geometry::{self, GridSize};
-use super::palette::{self, BACKGROUND, CURSOR, SELECTION, to_hsla};
+use super::palette::{self, BACKGROUND, CURSOR, LINK, SELECTION, to_hsla};
 use super::view::{FONT_SIZE, PADDING, TerminalPaneView, terminal_font};
 
 pub struct TerminalElement {
@@ -28,6 +28,8 @@ pub struct Frame {
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<PaintQuad>,
     preedit: Option<(Point<Pixels>, ShapedLine, PaintQuad)>,
+    /// The underline of a Ctrl-hovered project path.
+    link: Option<PaintQuad>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -164,6 +166,17 @@ impl Element for TerminalElement {
             lines: Vec::new(),
             cursor: None,
             preedit: None,
+            link: view
+                .link
+                .as_ref()
+                .filter(|link| link.row < usize::from(rows))
+                .map(|link| {
+                    let at = cell_origin(link.start, link.row) + point(px(0.0), px(lh - 1.5));
+                    fill(
+                        Bounds::new(at, size(px((link.end - link.start) as f32 * cw), px(1.5))),
+                        to_hsla(LINK),
+                    )
+                }),
         };
         let mut cursor_wide = false;
         let mut bg_run: Option<(usize, usize, usize, Rgb)> = None;
@@ -390,6 +403,9 @@ impl Element for TerminalElement {
             let _ = line.paint(origin, lh, TextAlign::Left, None, window, cx);
         }
         if let Some(quad) = frame.cursor.take() {
+            window.paint_quad(quad);
+        }
+        if let Some(quad) = frame.link.take() {
             window.paint_quad(quad);
         }
         if let Some((origin, line, cover)) = frame.preedit.take() {

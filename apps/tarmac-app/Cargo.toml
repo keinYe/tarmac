@@ -15,6 +15,21 @@ tarmac-term.workspace = true
 tarmac-agents.workspace = true
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11", "font-kit"] }
+# Editor, Markdown view and highlighting for the file browser (spec section 15).
+gpui-component = { version = "=0.11.0", features = [
+    "tree-sitter-rust",
+    "tree-sitter-python",
+    "tree-sitter-javascript",
+    "tree-sitter-typescript",
+    "tree-sitter-go",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-html",
+    "tree-sitter-css",
+    "tree-sitter-toml",
+    "tree-sitter-yaml",
+    "tree-sitter-bash",
+] }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "io-util", "process"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -22,6 +37,10 @@ base64.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 russh.workspace = true
+# Network images in Markdown previews, fetched only after the user clicks (spec 15.3).
+reqwest.workspace = true
+# Conflict diffs (spec 15.4); the version gpui-component already uses.
+similar = "=2.7.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 
 [features]

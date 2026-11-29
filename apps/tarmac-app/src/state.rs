@@ -14,6 +14,7 @@ use tarmac_sys::files::{create_new_private, create_private_dir_all, sync_directo
 use crate::cards::hooks::{HookInstaller, HooksCardState};
 use crate::cards::remote::{HostDialogState, PushPromptState, RemoveHostPromptState};
 use crate::cards::shell_rc::ShellRcCardState;
+use crate::files::FileBrowser;
 use crate::remote::config::{HostStore, LOCAL_HOST, split_id};
 use crate::remote::hosts::{HostState, HostView};
 
@@ -28,7 +29,8 @@ pub enum ConnectionState {
     Connecting,
     Connected,
     Reconnecting(String),
-    /// Connected endpoint speaks legacy protocol v3; wait for explicit user choice (spec 4.3).
+    /// Connected endpoint speaks an earlier protocol (v3 or v4); wait for explicit user choice
+    /// (spec sections 4.3 and 14.1).
     LegacyDaemon(String),
     ShuttingDown,
 }
@@ -241,6 +243,20 @@ pub struct AppState {
     pub default_cwd: String,
     pub ui_store: UiStateStore,
     pub ui_extra: Map<String, Value>,
+    /// Project file browsers (spec section 15), restored from `ui-state.json`.
+    pub files: FileBrowser,
+    /// The project row's context menu: host, root and window position.
+    pub project_menu: Option<ProjectMenu>,
+    /// `ui-state.json` could not be read at start: it is left untouched (spec section 4.2).
+    ui_store_unreadable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectMenu {
+    pub host: String,
+    pub root: String,
+    pub x: f32,
+    pub y: f32,
 }
 
 impl AppState {
@@ -250,6 +266,7 @@ impl AppState {
         let mut notifications_muted = false;
         let mut last_error = None;
         let mut ui_extra = Map::new();
+        let mut ui_store_unreadable = false;
         match ui_store.load() {
             Ok(loaded) => {
                 selected_session_id = loaded.selected_session_id;
@@ -258,6 +275,7 @@ impl AppState {
             }
             Err(err) => {
                 last_error = Some(err);
+                ui_store_unreadable = true;
             }
         }
         let host_store = HostStore::for_data_dir(data_dir);
@@ -301,7 +319,13 @@ impl AppState {
             last_error,
             default_cwd,
             ui_store,
+            files: ui_extra
+                .get("fileBrowser")
+                .map(FileBrowser::from_json)
+                .unwrap_or_default(),
             ui_extra,
+            project_menu: None,
+            ui_store_unreadable,
         }
     }
 
@@ -399,7 +423,16 @@ impl AppState {
         self.save_ui_state();
     }
 
+    /// Saves the file browsers into `ui-state.json`.
+    pub fn save_files_state(&mut self) {
+        self.files.save_into(&mut self.ui_extra);
+        self.save_ui_state();
+    }
+
     fn save_ui_state(&self) {
+        if self.ui_store_unreadable {
+            return;
+        }
         let _ = self.ui_store.save(&UiState {
             selected_session_id: self.selected_session_id.clone(),
             notifications_muted: self.notifications_muted,
@@ -449,6 +482,17 @@ mod tests {
         // Corrupt JSON must error without overwriting the file.
         fs::write(store.path(), "{broken").unwrap();
         assert!(store.load().is_err());
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), "{broken");
+
+        // An App started over it reports the error and never rewrites it, even when the
+        // selection or the file browsers change.
+        let mut state = AppState::new(&data_dir, String::new());
+        assert!(state.last_error.is_some());
+        state.select_session(Some("sess-2".to_owned()));
+        state
+            .files
+            .open_project(crate::files::ProjectKey::new("local", "/p"), None);
+        state.save_files_state();
         assert_eq!(fs::read_to_string(store.path()).unwrap(), "{broken");
     }
 

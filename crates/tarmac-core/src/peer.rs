@@ -101,6 +101,9 @@ impl PeerHandle {
                 tarmac_proto::ServerEvent::Resize { .. } => "resize",
                 tarmac_proto::ServerEvent::Info { .. } => "info",
                 tarmac_proto::ServerEvent::Resync { .. } => "resync",
+                tarmac_proto::ServerEvent::FsChanged { .. } => "fs-changed",
+                tarmac_proto::ServerEvent::FsSearchHits { .. } => "fs-search-hits",
+                tarmac_proto::ServerEvent::FsSearchDone { .. } => "fs-search-done",
             },
         };
         let target = match frame {

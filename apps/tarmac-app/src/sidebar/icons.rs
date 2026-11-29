@@ -5,11 +5,20 @@ use gpui::{AssetSource, Hsla, SharedString, div, img, prelude::*, px, svg};
 use super::model::Brand;
 use crate::theme;
 
-pub(super) const BRANCH: &str = "icons/branch.svg";
+pub(crate) const BRANCH: &str = "icons/branch.svg";
+pub(crate) const FOLDER: &str = "icons/folder.svg";
+pub(crate) const FOLDER_OPEN: &str = "icons/folder-open.svg";
+pub(crate) const FILE: &str = "icons/file.svg";
 
 // Embed the sidebar artwork so it is available in every package.
 const ICONS: &[(&str, &[u8])] = &[
     (BRANCH, include_bytes!("../../assets/icons/branch.svg")),
+    (FOLDER, include_bytes!("../../assets/icons/folder.svg")),
+    (
+        FOLDER_OPEN,
+        include_bytes!("../../assets/icons/folder-open.svg"),
+    ),
+    (FILE, include_bytes!("../../assets/icons/file.svg")),
     (
         brand_path(Brand::Claude),
         include_bytes!("../../assets/icons/claude.svg"),

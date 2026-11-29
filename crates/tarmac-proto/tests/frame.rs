@@ -17,7 +17,7 @@ fn drain(decoder: &mut FrameDecoder<RequestFrame>) -> Vec<Result<RequestFrame, D
 
 #[test]
 fn encode_rejects_frames_above_eight_mib_including_the_newline() {
-    // {"v":4,"id":"1","type":"input","sessionId":"S","instanceId":"I","data":"..."} + newline
+    // {"v":5,"id":"1","type":"input","sessionId":"S","instanceId":"I","data":"..."} + newline
     let overhead = encode_frame(&RequestFrame {
         id: "1".to_owned(),
         request: Request::Input {
@@ -144,11 +144,11 @@ fn a_frame_of_exactly_the_limit_is_accepted() {
 #[test]
 fn non_utf8_and_invalid_json_have_their_own_errors() {
     assert_eq!(
-        RequestFrame::decode(b"{\"v\":4,\"id\":\"\xff\"}"),
+        RequestFrame::decode(b"{\"v\":5,\"id\":\"\xff\"}"),
         Err(DecodeError::NotUtf8)
     );
     assert!(matches!(
-        RequestFrame::decode(b"{\"v\":4,"),
+        RequestFrame::decode(b"{\"v\":5,"),
         Err(DecodeError::Json(_))
     ));
     assert!(matches!(
@@ -177,7 +177,7 @@ fn non_utf8_and_invalid_json_have_their_own_errors() {
 
 #[test]
 fn unknown_types_are_errors_with_the_request_id() {
-    let error = RequestFrame::decode(br#"{"v":4,"id":"9","type":"snapshot-part"}"#).unwrap_err();
+    let error = RequestFrame::decode(br#"{"v":5,"id":"9","type":"snapshot-part"}"#).unwrap_err();
     assert_eq!(
         error,
         DecodeError::UnknownType {
@@ -191,23 +191,23 @@ fn unknown_types_are_errors_with_the_request_id() {
     );
     // v4 has no snapshot-part events either.
     let error =
-        ServerFrame::decode(br#"{"v":4,"type":"snapshot-part","sessionId":"S"}"#).unwrap_err();
+        ServerFrame::decode(br#"{"v":5,"type":"snapshot-part","sessionId":"S"}"#).unwrap_err();
     assert!(matches!(error, DecodeError::UnknownType { id: None, .. }));
-    let error = RequestFrame::decode(br#"{"v":4,"id":"9"}"#).unwrap_err();
+    let error = RequestFrame::decode(br#"{"v":5,"id":"9"}"#).unwrap_err();
     assert!(matches!(error, DecodeError::Field { id: Some(_), .. }));
 }
 
 #[test]
 fn missing_or_mistyped_fields_are_errors_with_the_request_id() {
     for line in [
-        r#"{"v":4,"id":"5","type":"auth"}"#,
-        r#"{"v":4,"id":"5","type":"auth","token":42}"#,
-        r#"{"v":4,"id":"5","type":"ack","sessionId":"S","instanceId":"I","seq":-1}"#,
-        r#"{"v":4,"id":"5","type":"resize","sessionId":"S","instanceId":"I","cols":1.5,"rows":2}"#,
-        r#"{"v":4,"id":"5","type":"remote-key","sessionId":"S","instanceId":"I","expectPid":2,"keys":["Tab"]}"#,
-        r#"{"v":4,"id":"5","type":"upload","sessionId":"S","instanceId":"I","uploadId":"u","kind":"bmp","part":0,"parts":1,"data":""}"#,
-        r#"{"v":4,"id":"5","type":"create","options":{"command":"sh"}}"#,
-        r#"{"v":4,"id":"5","type":42}"#,
+        r#"{"v":5,"id":"5","type":"auth"}"#,
+        r#"{"v":5,"id":"5","type":"auth","token":42}"#,
+        r#"{"v":5,"id":"5","type":"ack","sessionId":"S","instanceId":"I","seq":-1}"#,
+        r#"{"v":5,"id":"5","type":"resize","sessionId":"S","instanceId":"I","cols":1.5,"rows":2}"#,
+        r#"{"v":5,"id":"5","type":"remote-key","sessionId":"S","instanceId":"I","expectPid":2,"keys":["Tab"]}"#,
+        r#"{"v":5,"id":"5","type":"upload","sessionId":"S","instanceId":"I","uploadId":"u","kind":"bmp","part":0,"parts":1,"data":""}"#,
+        r#"{"v":5,"id":"5","type":"create","options":{"command":"sh"}}"#,
+        r#"{"v":5,"id":"5","type":42}"#,
     ] {
         let error = RequestFrame::decode(line.as_bytes()).unwrap_err();
         assert!(
@@ -222,7 +222,7 @@ fn missing_or_mistyped_fields_are_errors_with_the_request_id() {
 #[test]
 fn request_ids_are_strings_of_one_to_sixty_four_characters() {
     let frame = |id: serde_json::Value| {
-        serde_json::to_vec(&json!({"v": 4, "id": id, "type": "list"})).unwrap()
+        serde_json::to_vec(&json!({"v":5, "id": id, "type": "list"})).unwrap()
     };
     assert!(RequestFrame::decode(&frame(json!("x".repeat(64)))).is_ok());
     assert!(
@@ -234,25 +234,29 @@ fn request_ids_are_strings_of_one_to_sixty_four_characters() {
         assert!(matches!(error, DecodeError::Field { id: None, .. }));
         assert_eq!(error.reply(), None, "no id to answer");
     }
-    let missing = RequestFrame::decode(br#"{"v":4,"type":"list"}"#).unwrap_err();
+    let missing = RequestFrame::decode(br#"{"v":5,"type":"list"}"#).unwrap_err();
     assert!(matches!(missing, DecodeError::Field { id: None, .. }));
 }
 
 #[test]
-fn version_three_is_a_legacy_peer_and_others_a_mismatch() {
-    let error = RequestFrame::decode(br#"{"v":3,"id":"1","type":"list"}"#).unwrap_err();
-    assert_eq!(
-        error,
-        DecodeError::LegacyVersion {
-            id: Some("1".to_owned())
-        }
-    );
-    assert_eq!(error.reply(), Some(ResultFrame::version_mismatch("1")));
+fn versions_three_and_four_are_legacy_peers_and_others_a_mismatch() {
+    for version in [3, 4] {
+        let line = format!(r#"{{"v":{version},"id":"1","type":"list"}}"#);
+        let error = RequestFrame::decode(line.as_bytes()).unwrap_err();
+        assert_eq!(
+            error,
+            DecodeError::LegacyVersion {
+                id: Some("1".to_owned()),
+                version
+            }
+        );
+        assert_eq!(error.reply(), Some(ResultFrame::version_mismatch("1")));
+    }
     for (v, found) in [
-        ("5", Some(json!(5))),
+        ("6", Some(json!(6))),
         ("0", Some(json!(0))),
-        ("\"4\"", Some(json!("4"))),
-        ("4.5", Some(json!(4.5))),
+        ("\"5\"", Some(json!("5"))),
+        ("5.5", Some(json!(5.5))),
     ] {
         let line = format!(r#"{{"v":{v},"id":"2","type":"list"}}"#);
         let error = RequestFrame::decode(line.as_bytes()).unwrap_err();
@@ -265,7 +269,7 @@ fn version_three_is_a_legacy_peer_and_others_a_mismatch() {
         );
         let reply = error.reply().unwrap();
         assert_eq!(reply.error.as_deref(), Some(VERSION_MISMATCH));
-        assert_eq!(reply.protocol, Some(4));
+        assert_eq!(reply.protocol, Some(5));
     }
     let error = RequestFrame::decode(br#"{"id":"2","type":"list"}"#).unwrap_err();
     assert_eq!(
@@ -275,19 +279,31 @@ fn version_three_is_a_legacy_peer_and_others_a_mismatch() {
             found: None
         }
     );
-    // A v3 daemon's answer, and a v3 event, as a v4 client sees them.
+    // A v3 daemon's answer, a v3 event and a v4 (0.3.0) daemon's answer, as a v5 client sees them.
     let answer =
         br#"{"v":3,"type":"result","id":"1","ok":false,"error":"protocol version mismatch"}"#;
     assert_eq!(
         ServerFrame::decode(answer),
         Err(DecodeError::LegacyVersion {
-            id: Some("1".to_owned())
+            id: Some("1".to_owned()),
+            version: 3
         })
     );
     let event = br#"{"v":3,"type":"snapshot-part","sessionId":"S","instanceId":"I","seq":1,"part":1,"data":""}"#;
     assert_eq!(
         ServerFrame::decode(event),
-        Err(DecodeError::LegacyVersion { id: None })
+        Err(DecodeError::LegacyVersion {
+            id: None,
+            version: 3
+        })
+    );
+    let v4 = br#"{"v":4,"type":"result","id":"7","ok":false,"error":"protocol version mismatch","protocol":4}"#;
+    assert_eq!(
+        ServerFrame::decode(v4),
+        Err(DecodeError::LegacyVersion {
+            id: Some("7".to_owned()),
+            version: 4
+        })
     );
     assert!(matches!(
         ServerFrame::decode(br#"{"v":2,"type":"result"}"#),
@@ -312,7 +328,7 @@ fn errors_without_an_id_have_no_reply() {
 #[test]
 fn unknown_fields_are_ignored() {
     let line =
-        br#"{"v":4,"id":"1","type":"attach","sessionId":"S","instanceId":"I","future":{"x":1}}"#;
+        br#"{"v":5,"id":"1","type":"attach","sessionId":"S","instanceId":"I","future":{"x":1}}"#;
     let frame = RequestFrame::decode(line).unwrap();
     assert_eq!(
         frame.request,
@@ -322,7 +338,7 @@ fn unknown_fields_are_ignored() {
             if_free: None
         }
     );
-    let line = br#"{"v":4,"type":"result","id":"1","ok":true,"value":null,"extra":true}"#;
+    let line = br#"{"v":5,"type":"result","id":"1","ok":true,"value":null,"extra":true}"#;
     assert_eq!(
         ServerFrame::decode(line).unwrap(),
         ServerFrame::Result(ResultFrame {
@@ -330,6 +346,7 @@ fn unknown_fields_are_ignored() {
             ok: true,
             value: None,
             error: None,
+            message: None,
             protocol: None
         })
     );

@@ -264,7 +264,7 @@ fn token_comparison_rejects_wrong_lengths_and_types() {
     assert!(!same_token(&token, &new_token().unwrap()));
     assert!(!same_token(&token, &token[1..]));
     assert!(!same_token(&token, ""));
-    let auth = br#"{"v":4,"id":"1","type":"auth","token":42}"#;
+    let auth = br#"{"v":5,"id":"1","type":"auth","token":42}"#;
     assert!(matches!(
         RequestFrame::decode(auth),
         Err(DecodeError::Field { .. })

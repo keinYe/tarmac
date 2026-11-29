@@ -1,6 +1,7 @@
 //! Tarmac daemon core: PTY hosting, session lifecycle, storage and the socket service
 //! (docs/app-rust-spec.md section 9).
 
+mod files;
 pub mod history;
 pub mod http;
 pub mod log;

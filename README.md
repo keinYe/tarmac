@@ -22,6 +22,7 @@
 - **会话恢复**：窗口断线后可重连仍在运行的会话。daemon 重启后可在原目录新开 Shell，或在条件满足时续接 Claude Code、Codex 对话。
 - **桌面通知**：后台会话等待输入或授权时弹出通知，点击通知切回会话。
 - **远程主机**：经 SSH 连接局域网内其他机器上的 Tarmac，agent 留在那台机器上运行，本机只负责显示和输入。首次连接用一次密码部署专用密钥，不开放新端口。在远程会话里按 `Ctrl+V` 或拖入图片，Tarmac 会把图片传到那台机器并粘贴路径，agent 就能看到。
+- **文件浏览**：双击左栏项目即可浏览、编辑这个项目的文件，左栏照常显示 agent 状态。支持语法高亮、Markdown 预览、图片预览、Git 改动与差异、快速打开和全文搜索；可以把文件路径和行号插入任一会话的输入框，终端里的路径按住 `Ctrl` 点击即可打开。远程会话的项目同样可用。 [文件浏览](docs/tarmac-guide.md#文件浏览)
 - **系统信息**：标题栏显示当前会话所在机器的 CPU、内存、网速和本地时间。
 - **一键接入 hooks**：发现 Claude、Kimi、Antigravity 尚未接入时提示安装，先展示方案、授权后才写入，写入前备份，可以撤销。
 - **外部控制**：`tarmac ctl` 让本机其他程序以一行 JSON 的方式查看和操控会话。
@@ -47,7 +48,7 @@ Shell 和其他命令行程序也可以在 Tarmac 中运行，只是不显示 ag
 
 ## 安装
 
-当前源码版本为 `0.3.0`，基于 Rust 和 GPUI。可以按以下步骤从源码构建，也可以下载已发布的安装包。 [Releases](https://github.com/keinYe/tarmac/releases)
+当前源码版本为 `0.4.0`，基于 Rust 和 GPUI。可以按以下步骤从源码构建，也可以下载已发布的安装包。 [Releases](https://github.com/keinYe/tarmac/releases)
 
 从 `0.2.0` 升级前，先保存旧版会话中的工作并退出旧版。Rust 版沿用项目和会话记录，安装目录变更时可通过接入卡片更新 hooks。 [升级与卸载](docs/tarmac-guide.md#安装与升级)
 
@@ -64,7 +65,7 @@ cargo build --locked --release -p tarmac -p tarmac-app
 node scripts/package-rust.mjs --platform linux
 ```
 
-从仓库根目录运行 `sudo apt install ./dist/package/Tarmac-0.3.0-linux-x64.deb`，再从应用菜单打开 Tarmac。也可以解压同目录下的 `.tar.gz` 后运行包内的 `tarmac-app`。
+从仓库根目录运行 `sudo apt install ./dist/package/Tarmac-0.4.0-linux-x64.deb`，再从应用菜单打开 Tarmac。也可以解压同目录下的 `.tar.gz` 后运行包内的 `tarmac-app`。
 
 #### Windows 11 x64
 
@@ -134,6 +135,7 @@ Linux 打包后运行 `node scripts/smoke-rust-package.mjs` 检查安装包。Gi
 
 - 安装包尚未签名，暂不提供自动更新。
 - 远程主机限 Linux x64。
+- 文件浏览不支持拖拽移动、跨文件替换和 Git 写操作（暂存、提交等），HTML 只能在外部浏览器中预览。
 - Linux 只在 Ubuntu 24.04 上验证过，Ubuntu 22.04 等其他发行版尚未验证。
 - Codex 默认连接共享后台，Tarmac 只在能唯一确定对应关系时才显示它的状态和用量，否则显示「运行中」。
 

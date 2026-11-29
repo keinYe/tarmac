@@ -20,6 +20,8 @@ use super::first_connect::{
 };
 use super::push::{PushPlan, prepare_push_plan, push_remote_binary, resolve_linux_tarmac_bin};
 use super::upload::upload_image_with;
+use crate::daemon::FILE_REQUEST_TIMEOUT;
+use crate::files::client::{FileError, FileResult};
 
 const BACKOFF_MS: [u64; 6] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -310,6 +312,12 @@ pub enum RemoteCommand {
     System {
         host_id: String,
     },
+    /// A project file request (spec section 14); answered with `RemoteUpdate::FileResult`.
+    File {
+        host_id: String,
+        ticket: u64,
+        request: Request,
+    },
     UploadImage {
         host_id: String,
         session_id: String,
@@ -362,6 +370,10 @@ pub enum RemoteUpdate {
     SystemSample {
         host_id: String,
         sample: SystemSample,
+    },
+    FileResult {
+        ticket: u64,
+        result: FileResult,
     },
     AttachBusy {
         session_id: String,
@@ -440,6 +452,10 @@ enum HostRpc {
     },
     Workspace {
         paths: Vec<String>,
+    },
+    File {
+        ticket: u64,
+        request: Request,
     },
     System,
     UploadImage {
@@ -655,6 +671,20 @@ async fn run_manager(
             }
             RemoteCommand::System { host_id } => {
                 forward_rpc(&workers, &host_id, HostRpc::System);
+            }
+            RemoteCommand::File {
+                host_id,
+                ticket,
+                request,
+            } => {
+                if workers.contains_key(&host_id) {
+                    forward_rpc(&workers, &host_id, HostRpc::File { ticket, request });
+                } else {
+                    let _ = upd_tx.send(RemoteUpdate::FileResult {
+                        ticket,
+                        result: Err(FileError::disconnected()),
+                    });
+                }
             }
             RemoteCommand::UploadImage {
                 host_id,
@@ -1252,6 +1282,17 @@ async fn handle_host_rpc(
                 )
                 .await;
         }
+        HostRpc::File { ticket, request } => {
+            let file_client = client.clone();
+            let file_tx = upd_tx.clone();
+            tokio::spawn(async move {
+                let result = file_client
+                    .request(request, FILE_REQUEST_TIMEOUT)
+                    .await
+                    .map_err(FileError::from);
+                let _ = file_tx.send(RemoteUpdate::FileResult { ticket, result });
+            });
+        }
         HostRpc::Workspace { paths } => {
             if let Ok(val) = client
                 .request(Request::Workspace { paths }, CALL_TIMEOUT)
@@ -1405,7 +1446,7 @@ mod tests {
         write_exec_script(
             &bridge_ok,
             &format!(
-                "#!/bin/sh\nprintf '{{\"tarmacBridge\":1,\"version\":\"0.3.0-dev\",\"protocol\":{PROTOCOL_VERSION},\"daemon\":\"running\",\"shell\":{{\"command\":\"/bin/sh\",\"args\":[]}},\"home\":\"/home/me\",\"hostname\":\"ws\"}}\\n'\nIFS= read -r req\nid=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\nprintf '{{\"v\":4,\"type\":\"result\",\"id\":\"%s\",\"ok\":true,\"value\":[]}}\\n' \"$id\"\n",
+                "#!/bin/sh\nprintf '{{\"tarmacBridge\":1,\"version\":\"0.3.0-dev\",\"protocol\":{PROTOCOL_VERSION},\"daemon\":\"running\",\"shell\":{{\"command\":\"/bin/sh\",\"args\":[]}},\"home\":\"/home/me\",\"hostname\":\"ws\"}}\\n'\nIFS= read -r req\nid=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\nprintf '{{\"v\":5,\"type\":\"result\",\"id\":\"%s\",\"ok\":true,\"value\":[]}}\\n' \"$id\"\n",
             ),
         );
         let bridge_old = tmp.path().join("bridge-old");

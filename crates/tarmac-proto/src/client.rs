@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::frame::{
-    DecodeError, EncodeError, FrameDecoder, RequestFrame, ServerFrame, encode_frame,
+    DecodeError, EncodeError, FrameDecoder, RequestFrame, ResultFrame, ServerFrame, encode_frame,
 };
 use crate::message::{Request, ServerEvent};
 
@@ -43,15 +43,35 @@ pub enum ClientError {
     /// The daemon answered `ok: false` with this error text.
     #[error("{0}")]
     Daemon(String),
+    /// The daemon answered `ok: false` with an error code and a detail message (file requests,
+    /// spec section 14.5).
+    #[error("{code}: {message}")]
+    Rejected { code: String, message: String },
     /// The result value does not have the expected shape.
     #[error("unexpected result: {0}")]
     Result(String),
 }
 
 impl ClientError {
-    /// The daemon speaks protocol v3 (spec section 4.3).
+    /// The daemon speaks an earlier protocol (spec sections 4.3 and 14.1).
     pub fn is_legacy_daemon(&self) -> bool {
-        matches!(self, ClientError::Decode(DecodeError::LegacyVersion { .. }))
+        self.legacy_version().is_some()
+    }
+
+    /// The earlier protocol version the daemon speaks, if it is an older Tarmac.
+    pub fn legacy_version(&self) -> Option<u64> {
+        match self {
+            ClientError::Decode(DecodeError::LegacyVersion { version, .. }) => Some(*version),
+            _ => None,
+        }
+    }
+
+    /// The error code of a rejected request (`Daemon` text or `Rejected` code).
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            ClientError::Daemon(code) | ClientError::Rejected { code, .. } => Some(code),
+            _ => None,
+        }
     }
 
     pub(crate) fn io(error: &io::Error) -> ClientError {
@@ -64,18 +84,15 @@ impl ClientError {
         }
     }
 
-    pub(crate) fn from_result(
-        ok: bool,
-        value: Option<Value>,
-        error: Option<String>,
-    ) -> Result<Value, ClientError> {
-        if ok {
-            Ok(value.unwrap_or(Value::Null))
-        } else {
-            Err(ClientError::Daemon(
-                error.unwrap_or_else(|| "request failed".to_owned()),
-            ))
+    pub(crate) fn from_result(result: ResultFrame) -> Result<Value, ClientError> {
+        if result.ok {
+            return Ok(result.value.unwrap_or(Value::Null));
         }
+        let code = result.error.unwrap_or_else(|| "request failed".to_owned());
+        Err(match result.message {
+            Some(message) => ClientError::Rejected { code, message },
+            None => ClientError::Daemon(code),
+        })
     }
 }
 
@@ -124,7 +141,7 @@ impl<S: Read + Write> Client<S> {
         loop {
             match self.read_frame()? {
                 ServerFrame::Result(result) if result.id == id => {
-                    return ClientError::from_result(result.ok, result.value, result.error);
+                    return ClientError::from_result(result);
                 }
                 ServerFrame::Result(_) => {}
                 ServerFrame::Event(event) => self.events.push_back(event),

@@ -3,10 +3,15 @@
 
 use std::time::Duration;
 
-/// Protocol version carried by every frame (`v`).
-pub const PROTOCOL_VERSION: u64 = 4;
-/// The previous protocol: a peer that sends it is an older Tarmac daemon (spec section 4.3).
-pub const LEGACY_PROTOCOL_VERSION: u64 = 3;
+/// Protocol version carried by every frame (`v`); 5 since 0.4.0 (spec section 14.1).
+pub const PROTOCOL_VERSION: u64 = 5;
+/// Earlier protocols: a peer that sends one is an older Tarmac (spec sections 4.3 and 14.1).
+pub const LEGACY_PROTOCOL_VERSIONS: [u64; 2] = [3, 4];
+
+/// True for a protocol an older Tarmac speaks ([`LEGACY_PROTOCOL_VERSIONS`]).
+pub fn is_legacy_protocol(version: u64) -> bool {
+    LEGACY_PROTOCOL_VERSIONS.contains(&version)
+}
 
 /// One frame, including its trailing newline.
 pub const FRAME_BYTES: usize = 8 * 1024 * 1024;

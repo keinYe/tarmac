@@ -98,11 +98,7 @@ impl Shared {
         }) else {
             return;
         };
-        let _ = request.reply.send(ClientError::from_result(
-            result.ok,
-            result.value,
-            result.error,
-        ));
+        let _ = request.reply.send(ClientError::from_result(result));
         self.wake_writer.notify_one();
     }
 

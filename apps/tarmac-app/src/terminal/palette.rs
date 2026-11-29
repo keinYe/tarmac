@@ -13,6 +13,8 @@ const fn rgb(hex: u32) -> Rgb {
 
 pub const FOREGROUND: Rgb = rgb(0xe4e7ea);
 pub const BACKGROUND: Rgb = rgb(0x121417);
+/// Underline of a project path under the pointer while Ctrl is held.
+pub const LINK: Rgb = rgb(0x4fd1c5);
 pub const CURSOR: Rgb = rgb(0xe4e7ea);
 pub const SELECTION: Rgb = rgb(0x3a4a5c);
 

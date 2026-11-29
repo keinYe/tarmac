@@ -103,7 +103,15 @@ pub fn render(
             .clear_recent_armed
             .as_ref()
             .is_some_and(|(h, until)| h == &section.host_id && *until > now);
-        body = render_host_section(body, sec_idx, section, show_host_headers, armed, cx);
+        body = render_host_section(
+            body,
+            sec_idx,
+            section,
+            show_host_headers,
+            armed,
+            &state.files,
+            cx,
+        );
     }
 
     let err_banner = match (&state.connection, &state.last_error) {
@@ -184,6 +192,7 @@ fn render_host_section(
     section: HostSidebarSection,
     show_host_headers: bool,
     armed: bool,
+    files: &crate::files::FileBrowser,
     cx: &mut Context<TarmacAppView>,
 ) -> gpui::Div {
     let host_id = section.host_id.clone();
@@ -331,9 +340,18 @@ fn render_host_section(
             let collapse_key = remote_id(&host_id, &group.path);
             let chev = if group.collapsed { "▸" } else { "▾" };
             let row_key = sec_idx * 1000 + g_idx;
+            let project = crate::files::ProjectKey::new(host_id.clone(), group.path.clone());
+            let files_open = files.is_open(&project);
+            let files_showing = files.showing.as_ref() == Some(&project);
+            let hover_group = gpui::SharedString::from(format!("project-row-{row_key}"));
+            let (click_host, click_root) = (host_id.clone(), group.path.clone());
+            let (menu_host, menu_root) = (host_id.clone(), group.path.clone());
+            let (button_host, button_root) = (host_id.clone(), group.path.clone());
             let mut group_el = div().flex().flex_col().child(
                 div()
                     .id(("group-row", row_key))
+                    .group(hover_group.clone())
+                    .relative()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -342,9 +360,47 @@ fn render_host_section(
                     .py(px(4.0))
                     .rounded(px(6.0))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_group(collapse_key.clone(), cx);
-                    }))
+                    .when(files_showing, |el| el.bg(theme::accent_tint()))
+                    .hover(|s| s.bg(theme::color(theme::RAISE)))
+                    // Single click folds; a double click undoes that fold and opens the
+                    // project's files (spec section 15.1).
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            // The second click of a double click undoes the first one's fold.
+                            this.toggle_group(collapse_key.clone(), cx);
+                            if event.click_count() >= 2 {
+                                this.open_project_files(
+                                    click_host.clone(),
+                                    click_root.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_project_menu(
+                                menu_host.clone(),
+                                menu_root.clone(),
+                                event.position,
+                                cx,
+                            );
+                        }),
+                    )
+                    .when(files_showing, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(-9.0))
+                                .top(px(6.0))
+                                .bottom(px(6.0))
+                                .w(px(2.0))
+                                .rounded(px(2.0))
+                                .bg(theme::color(theme::ACCENT)),
+                        )
+                    })
                     .child(
                         div()
                             .w(px(12.0))
@@ -352,6 +408,15 @@ fn render_host_section(
                             .text_color(theme::color(theme::FAINT))
                             .child(chev),
                     )
+                    .when(files_open, |el| {
+                        el.child(
+                            svg()
+                                .path(icons::FOLDER_OPEN)
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .text_color(theme::color(theme::ACCENT)),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -389,7 +454,35 @@ fn render_host_section(
                                         .child(group.branch),
                                 ),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .id(("group-files", row_key))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.0))
+                            .flex_shrink_0()
+                            .rounded(px(5.0))
+                            .opacity(0.0)
+                            .group_hover(hover_group, |s| s.opacity(1.0))
+                            .hover(|s| s.bg(theme::color(theme::LINE)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_project_files(
+                                    button_host.clone(),
+                                    button_root.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                svg()
+                                    .path(icons::FOLDER_OPEN)
+                                    .size(px(14.0))
+                                    .text_color(theme::color(theme::DIM)),
+                            ),
+                    ),
             );
 
             if !group.collapsed {

@@ -8,14 +8,15 @@ use base64::engine::general_purpose::STANDARD;
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable,
     Font, FontFallbacks, FontStyle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, ShapedLine, Styled, Task, UTF16Selection, Window, div, font,
-    point, prelude::FluentBuilder, px, size,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, Styled, Task,
+    UTF16Selection, WeakEntity, Window, div, font, point, prelude::FluentBuilder, px, size,
 };
 use tarmac_term::alacritty_terminal::grid::Scroll;
 use tarmac_term::alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use tarmac_term::alacritty_terminal::selection::{Selection, SelectionType};
 use tarmac_term::alacritty_terminal::term::TermMode;
+use tarmac_term::alacritty_terminal::term::cell::Flags;
 
 use super::element::TerminalElement;
 use super::geometry::{self, CellSize, GridSize, Half, ViewportCell};
@@ -24,6 +25,7 @@ use super::palette;
 use super::paste::paste_bytes;
 use super::scroll;
 use super::stream::TerminalStream;
+use crate::app::TarmacAppView;
 use crate::daemon::{DaemonBridge, DaemonCommand};
 use crate::remote::config::{LOCAL_HOST, split_id};
 use crate::remote::hosts::{RemoteCommand, RemoteHostManager};
@@ -91,6 +93,23 @@ pub struct TerminalPaneView {
     sync_task: Option<Task<()>>,
     pub(crate) cursor_blink_on: bool,
     cursor_blink_task: Option<Task<()>>,
+    /// The path under the pointer while Ctrl is held, underlined (spec 15.5).
+    pub(crate) link: Option<TerminalLink>,
+    hover: Option<(usize, usize)>,
+    ctrl: bool,
+    /// The App, asked whether a path exists in the session's project and to open it.
+    app: Option<WeakEntity<TarmacAppView>>,
+}
+
+/// A project path shown in the terminal: viewport row, columns `start..end`, and where to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalLink {
+    pub row: usize,
+    pub start: usize,
+    pub end: usize,
+    pub path: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
 }
 
 impl TerminalPaneView {
@@ -134,7 +153,142 @@ impl TerminalPaneView {
             sync_task: None,
             cursor_blink_on: true,
             cursor_blink_task: None,
+            link: None,
+            hover: None,
+            ctrl: false,
+            app: None,
         }
+    }
+
+    pub fn set_app(&mut self, app: WeakEntity<TarmacAppView>) {
+        self.app = Some(app);
+    }
+
+    /// The text of a viewport row and the column of each of its characters.
+    fn row_text(&self, row: usize) -> (String, Vec<usize>) {
+        let term = self.stream.terminal().term();
+        let grid = term.grid();
+        let line = Line(geometry::viewport_to_line(row, grid.display_offset()));
+        let cells = &grid[line];
+        let mut text = String::new();
+        let mut columns = Vec::new();
+        for col in 0..usize::from(self.grid.cols) {
+            let cell = &cells[Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            text.push(cell.c);
+            columns.push(col);
+        }
+        (text, columns)
+    }
+
+    /// The project path at a viewport cell, if the session's project has that file. Asks
+    /// the App for the project's file list when it has none yet.
+    fn link_at(&self, row: usize, col: usize, cx: &mut Context<Self>) -> Option<TerminalLink> {
+        let app = self.app.as_ref()?.upgrade()?;
+        let (text, columns) = self.row_text(row);
+        let found = crate::files::ops::path_refs(&text).into_iter().find(|r| {
+            let start = columns.get(r.start).copied().unwrap_or(usize::MAX);
+            let end = columns
+                .get(r.end)
+                .copied()
+                .unwrap_or(usize::from(self.grid.cols));
+            (start..end).contains(&col)
+        })?;
+        match app
+            .read(cx)
+            .terminal_path_known(&self.session_id, &found.path)
+        {
+            Some(true) => {}
+            Some(false) => return None,
+            None => {
+                let session = self.session_id.clone();
+                cx.defer(move |cx| {
+                    app.update(cx, |app, _| app.want_terminal_index(&session, false));
+                });
+                return None;
+            }
+        }
+        Some(TerminalLink {
+            row,
+            start: columns[found.start],
+            end: columns
+                .get(found.end)
+                .copied()
+                .unwrap_or(usize::from(self.grid.cols)),
+            path: found.path,
+            line: found.line,
+            column: found.column,
+        })
+    }
+
+    fn refresh_link(&mut self, cx: &mut Context<Self>) {
+        let link = match (self.ctrl, self.hover) {
+            (true, Some((row, col))) => self.link_at(row, col, cx),
+            _ => None,
+        };
+        if link != self.link {
+            self.link = link;
+            cx.notify();
+        }
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pressed = event.modifiers.control && !self.ctrl;
+        self.ctrl = event.modifiers.control;
+        if pressed && let Some(app) = self.app.as_ref().and_then(|app| app.upgrade()) {
+            // Files created since the list was read show up on the next press.
+            let session = self.session_id.clone();
+            cx.defer(move |cx| {
+                app.update(cx, |app, _| app.want_terminal_index(&session, true));
+            });
+        }
+        self.refresh_link(cx);
+    }
+
+    fn open_link(&self, link: &TerminalLink, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(app) = self.app.as_ref().and_then(|app| app.upgrade()) else {
+            return;
+        };
+        let (session, link) = (self.session_id.clone(), link.clone());
+        app.update(cx, |app, cx| {
+            app.open_terminal_path(&session, &link.path, link.line, link.column, window, cx)
+        });
+    }
+
+    /// Right-click: "open in file browser" when the pointer is on a project path.
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cell = self.viewport_cell(event.position);
+        let Some(link) = self.link_at(cell.row, cell.col, cx) else {
+            return;
+        };
+        let shown = match link.line {
+            Some(line) => format!("{}:{line}", link.path),
+            None => link.path.clone(),
+        };
+        gpui_component::native_menu::NativeMenu::new()
+            .menu(
+                format!("在文件浏览中打开 {shown}"),
+                Box::new(crate::files::ui::OpenTerminalPath {
+                    session: self.session_id.clone(),
+                    path: link.path,
+                    line: link.line.unwrap_or(0),
+                    column: link.column.unwrap_or(0),
+                }),
+            )
+            .show(event.position, window, cx);
+        cx.stop_propagation();
     }
 
     fn send_ack(&self, seq: u64) {
@@ -547,6 +701,13 @@ impl TerminalPaneView {
     ) {
         window.focus(&self.focus, cx);
         self.reset_cursor_blink(window, cx);
+        if event.modifiers.control {
+            let cell = self.viewport_cell(event.position);
+            if let Some(link) = self.link_at(cell.row, cell.col, cx) {
+                self.open_link(&link, window, cx);
+                return;
+            }
+        }
         let (point, side) = self.grid_point(event.position);
         let ty = match event.click_count {
             2 => SelectionType::Semantic,
@@ -564,6 +725,12 @@ impl TerminalPaneView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cell = self.viewport_cell(event.position);
+        if self.hover != Some((cell.row, cell.col)) {
+            self.hover = Some((cell.row, cell.col));
+            self.ctrl = event.modifiers.control;
+            self.refresh_link(cx);
+        }
         if !self.selecting || !event.dragging() {
             return;
         }
@@ -660,6 +827,8 @@ impl Render for TerminalPaneView {
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

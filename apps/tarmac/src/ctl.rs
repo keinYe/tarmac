@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use tarmac_proto::{
     Client, ClientError, CtlCode, CtlOutput, DAEMON_INITIALIZING, DAEMON_SHUTTING_DOWN,
-    FOREGROUND_REJECTED, INVALID_REMOTE_REQUEST, Platform, REMOTE_SCREEN_LINES, REMOTE_TEXT_BYTES,
-    RemoteCreated, RemoteKey, RemoteScreen, RemoteSession, Request, STALE_SESSION,
-    UNKNOWN_REQUEST_TYPE, default_data_dir, endpoint_path, result_as, token_required, valid_origin,
+    FOREGROUND_REJECTED, INVALID_REMOTE_REQUEST, PROTOCOL_VERSION, Platform, REMOTE_SCREEN_LINES,
+    REMOTE_TEXT_BYTES, RemoteCreated, RemoteKey, RemoteScreen, RemoteSession, Request,
+    STALE_SESSION, UNKNOWN_REQUEST_TYPE, default_data_dir, endpoint_path, result_as,
+    token_required, valid_origin,
 };
 use tarmac_sys::env::{current_user, home_dir};
 use tarmac_sys::files::read_token;
@@ -336,10 +337,12 @@ fn prepare(args: &[String]) -> Result<Prepared, CtlErr> {
 }
 
 fn map_client_error(err: ClientError) -> CtlErr {
-    if err.is_legacy_daemon() {
+    if let Some(version) = err.legacy_version() {
         return CtlErr {
             code: CtlCode::Failed,
-            message: "Tarmac daemon speaks legacy protocol v3; restart it to use v4".to_owned(),
+            message: format!(
+                "Tarmac daemon speaks legacy protocol v{version}; restart it to use v{PROTOCOL_VERSION}"
+            ),
         };
     }
     match err {

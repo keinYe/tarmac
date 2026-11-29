@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::limits::{
-    FRAME_BYTES, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION, REQUEST_ID_CHARS, UNKNOWN_REQUEST_TYPE,
-    VERSION_MISMATCH,
+    FRAME_BYTES, PROTOCOL_VERSION, REQUEST_ID_CHARS, UNKNOWN_REQUEST_TYPE, VERSION_MISMATCH,
+    is_legacy_protocol,
 };
 use crate::message::{Request, ServerEvent};
 
@@ -29,6 +29,9 @@ pub struct ResultFrame {
     pub value: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Human-readable detail for an `error` code (file requests, spec section 14.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     /// The daemon's protocol version, sent with [`VERSION_MISMATCH`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u64>,
@@ -41,6 +44,7 @@ impl ResultFrame {
             ok: true,
             value: Some(value),
             error: None,
+            message: None,
             protocol: None,
         }
     }
@@ -51,11 +55,24 @@ impl ResultFrame {
             ok: false,
             value: None,
             error: Some(error.into()),
+            message: None,
             protocol: None,
         }
     }
 
-    /// `{v: 4, type: "result", id, ok: false, error: "protocol version mismatch", protocol: 4}`.
+    /// A failure with an error code and a detail message (spec section 14.5).
+    pub fn failure_with_message(
+        id: impl Into<String>,
+        error: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        ResultFrame {
+            message: Some(message.into()),
+            ..ResultFrame::failure(id, error)
+        }
+    }
+
+    /// `{v: 5, type: "result", id, ok: false, error: "protocol version mismatch", protocol: 5}`.
     pub fn version_mismatch(id: impl Into<String>) -> Self {
         ResultFrame {
             protocol: Some(PROTOCOL_VERSION),
@@ -149,9 +166,10 @@ pub enum DecodeError {
     NotUtf8,
     #[error("invalid JSON frame: {0}")]
     Json(String),
-    /// The peer speaks protocol v3: an older Tarmac daemon (or client) is running.
-    #[error("peer speaks protocol v3 (an older Tarmac is running)")]
-    LegacyVersion { id: Option<String> },
+    /// The peer speaks an earlier protocol (v3 or v4): an older Tarmac daemon (or client) is
+    /// running.
+    #[error("peer speaks protocol v{version} (an older Tarmac is running)")]
+    LegacyVersion { id: Option<String>, version: u64 },
     #[error("protocol version mismatch")]
     VersionMismatch {
         id: Option<String>,
@@ -167,7 +185,7 @@ impl DecodeError {
     /// The request id read from the rejected frame, if any.
     pub fn id(&self) -> Option<&str> {
         match self {
-            DecodeError::LegacyVersion { id }
+            DecodeError::LegacyVersion { id, .. }
             | DecodeError::VersionMismatch { id, .. }
             | DecodeError::UnknownType { id, .. }
             | DecodeError::Field { id, .. } => id.as_deref(),
@@ -266,8 +284,9 @@ fn check_version(object: &Map<String, Value>, id: Option<&str>) -> Result<(), De
     let found = object.get("v");
     match found.and_then(Value::as_u64) {
         Some(PROTOCOL_VERSION) => Ok(()),
-        Some(LEGACY_PROTOCOL_VERSION) => Err(DecodeError::LegacyVersion {
+        Some(version) if is_legacy_protocol(version) => Err(DecodeError::LegacyVersion {
             id: id.map(str::to_owned),
+            version,
         }),
         _ => Err(DecodeError::VersionMismatch {
             id: id.map(str::to_owned),

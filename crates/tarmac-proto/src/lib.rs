@@ -1,12 +1,13 @@
-//! Tarmac protocol v4 (docs/app-rust-spec.md section 2): message types, line framing and limits,
-//! version checks, data directory and IPC addresses, token rules, clients and `ctl` contract types.
-//! Pure logic: no file or network I/O.
+//! Tarmac protocol v5 (docs/app-rust-spec.md sections 2 and 14): message types, line framing and
+//! limits, version checks, data directory and IPC addresses, token rules, clients, `ctl` contract
+//! types and project file request types. Pure logic: no file or network I/O.
 
 mod client;
 #[cfg(feature = "tokio")]
 mod client_async;
 mod ctl;
 mod frame;
+mod fs;
 mod limits;
 mod message;
 mod platform;
@@ -20,6 +21,7 @@ pub use frame::{
     DecodeError, EncodeError, Frame, FrameDecoder, RequestFrame, ResultFrame, ServerFrame,
     encode_frame,
 };
+pub use fs::*;
 pub use limits::*;
 pub use message::*;
 pub use platform::{
