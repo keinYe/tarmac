@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds platform installers / archives for the Rust binaries without modifying user hooks
 // or shell startup files (`docs/app-rust-spec.md` section 12).
-// Usage: node scripts/package-rust.mjs --platform <linux|windows|macos> [--target-dir <dir>] [--linux-tarmac <path>] [--dry-stage]
+// Usage: node scripts/package-rust.mjs --platform <linux|windows|macos> [--arch <x64|arm64>] [--target-dir <dir>] [--linux-tarmac <path>] [--dry-stage]
 
 import {
   chmod,
@@ -23,6 +23,7 @@ const root = path.resolve(import.meta.dirname, '..');
 function parseArgs(argv) {
   const opts = {
     platform: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
+    arch: null,
     targetDir: path.join(root, 'target'),
     linuxTarmac: null,
     version: null,
@@ -32,6 +33,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--platform' && argv[i + 1]) {
       opts.platform = argv[++i];
+    } else if (arg === '--arch' && argv[i + 1]) {
+      opts.arch = argv[++i];
     } else if (arg === '--target-dir' && argv[i + 1]) {
       opts.targetDir = path.resolve(argv[++i]);
     } else if (arg === '--linux-tarmac' && argv[i + 1]) {
@@ -225,14 +228,25 @@ async function packageWindows(opts, version) {
 }
 
 async function packageMacos(opts, version) {
+  const arch = opts.arch || 'x64';
+  const targetMap = {
+    x64: 'x86_64-apple-darwin',
+    arm64: 'aarch64-apple-darwin',
+  };
+  const targetTriple = targetMap[arch];
+  if (!targetTriple) {
+    throw new Error(`unsupported macOS arch: ${arch}`);
+  }
+
   const outBase = path.join(root, 'dist/package');
-  const appRoot = path.join(outBase, 'Tarmac-darwin-x64/Tarmac.app/Contents');
-  const macTarget = path.join(opts.targetDir, 'x86_64-apple-darwin/release');
+  const stageDir = path.join(outBase, `Tarmac-darwin-${arch}`);
+  const appRoot = path.join(stageDir, 'Tarmac.app/Contents');
+  const macTarget = path.join(opts.targetDir, targetTriple, 'release');
   const appBin = path.join(macTarget, 'tarmac-app');
   const tarmacBin = path.join(macTarget, 'tarmac');
   const linuxTarmac = opts.linuxTarmac || path.join(opts.targetDir, 'release/tarmac');
 
-  await rm(path.join(outBase, 'Tarmac-darwin-x64'), { recursive: true, force: true });
+  await rm(stageDir, { recursive: true, force: true });
   await mkdir(path.join(appRoot, 'MacOS'), { recursive: true });
   await mkdir(path.join(appRoot, 'Resources/fonts'), { recursive: true });
 
@@ -262,16 +276,38 @@ async function packageMacos(opts, version) {
     path.join(appRoot, 'Resources/tarmac.svg'),
   );
 
-  if (!opts.dryStage && process.platform === 'darwin') {
-    const dmgPath = path.join(outBase, `Tarmac-${version}-darwin-x64.dmg`);
-    await rm(dmgPath, { force: true });
+  if (!opts.dryStage) {
+    const tarPath = path.join(outBase, `Tarmac-${version}-darwin-${arch}.tar.gz`);
+    await rm(tarPath, { force: true });
     execFileSync(
-      'hdiutil',
-      ['create', '-volname', 'Tarmac', '-srcfolder', path.join(outBase, 'Tarmac-darwin-x64'), '-ov', '-format', 'UDZO', dmgPath],
-      { stdio: 'inherit' },
+      'tar',
+      ['-C', stageDir, '-czf', tarPath, 'Tarmac.app'],
+      {
+        stdio: 'inherit',
+        env: { ...process.env, COPYFILE_DISABLE: '1' },
+      },
     );
+    const tarSha = await sha256File(tarPath);
+    console.log(`packaged ${tarPath} (sha256=${tarSha})`);
+
+    if (process.platform === 'darwin') {
+      const dmgPath = path.join(outBase, `Tarmac-${version}-darwin-${arch}.dmg`);
+      await rm(dmgPath, { force: true });
+      try {
+        execFileSync(
+          'hdiutil',
+          ['create', '-volname', 'Tarmac', '-srcfolder', stageDir, '-ov', '-format', 'UDZO', dmgPath],
+          { stdio: 'inherit' },
+        );
+        const dmgSha = await sha256File(dmgPath);
+        console.log(`packaged ${dmgPath} (sha256=${dmgSha})`);
+      } catch (err) {
+        await rm(dmgPath, { force: true });
+        console.warn(`warning: hdiutil failed to create ${dmgPath}; keeping .tar.gz (${err.message})`);
+      }
+    }
   }
-  console.log(`staged ${path.join(outBase, 'Tarmac-darwin-x64')}`);
+  console.log(`staged ${stageDir}`);
 }
 
 const opts = parseArgs(process.argv.slice(2));

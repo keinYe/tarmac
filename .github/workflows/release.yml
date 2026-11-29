@@ -101,22 +101,39 @@ jobs:
             dist/package/Tarmac-*-win32-x64.zip
           if-no-files-found: error
 
-  macos-check:
-    if: github.ref_type != 'tag'
+  macos:
+    needs: linux
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15-intel
             target: x86_64-apple-darwin
+            arch: x64
           - runner: macos-15
             target: aarch64-apple-darwin
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v7
+        with:
+          name: tarmac-linux-x64
+          path: linux-package
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
       - run: cargo test --locked --workspace --lib --all-features --target ${{ matrix.target }}
-      - run: cargo build --locked -p tarmac -p tarmac-app --features runtime-shaders --target ${{ matrix.target }}
+      - run: cargo build --locked --release -p tarmac -p tarmac-app --features runtime-shaders --target ${{ matrix.target }}
+      - run: node scripts/package-rust.mjs --platform macos --arch ${{ matrix.arch }} --linux-tarmac linux-package/tarmac-linux-x64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tarmac-macos-${{ matrix.arch }}
+          path: |
+            dist/package/Tarmac-*-darwin-${{ matrix.arch }}.tar.gz
+            dist/package/Tarmac-*-darwin-${{ matrix.arch }}.dmg
+          if-no-files-found: error
 
   draft-release:
     if: github.ref_type == 'tag'
