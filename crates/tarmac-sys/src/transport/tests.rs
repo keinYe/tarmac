@@ -76,7 +76,9 @@ async fn connecting_without_a_listener_fails() {
     let dir = temp_dir();
     let address = address(dir.path());
     assert!(connect(&address).await.is_err());
-    assert!(connect_blocking(&address, None).is_err());
+    tokio::task::spawn_blocking(move || assert!(connect_blocking(&address, None).is_err()))
+        .await
+        .unwrap();
 }
 
 #[cfg(unix)]
