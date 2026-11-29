@@ -204,6 +204,10 @@ mod unix {
             .env("TZ", "UTC");
         let output = match command.output() {
             Ok(output) if output.status.success() => output,
+            // `ps` ran and listed nothing: no process has this ID. On Linux, `kill(pid, 0)` also
+            // succeeds for a thread ID, which `ps -p` never lists, so a stale lease whose PID was
+            // reused by a thread must not block startup.
+            Ok(output) if output.stdout.iter().all(u8::is_ascii_whitespace) => return Ok(None),
             _ => {
                 if !pid_exists(pid)? {
                     return Ok(None);
@@ -510,6 +514,37 @@ mod tests {
         std::os::unix::fs::symlink(&stale, ledger.join("00000000000000000001.lease")).unwrap();
         let mut next = acquire_lease(dir.path()).unwrap();
         next.release().unwrap();
+    }
+
+    // After a reboot, the PID of a dead owner can belong to a thread: `kill(pid, 0)` succeeds but
+    // `ps -p` lists nothing, and that must not block recovery.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pid_reused_by_a_thread_allows_recovery() {
+        let dir = temp_dir();
+        let ledger = dir.path().join("daemon-leases");
+        fs::create_dir(&ledger).unwrap();
+        fs::set_permissions(&ledger, fs::Permissions::from_mode(0o700)).unwrap();
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // `/proc/thread-self` links to `<pid>/task/<tid>`.
+            let link = fs::read_link("/proc/thread-self").unwrap();
+            let tid: u32 = link.file_name().unwrap().to_str().unwrap().parse().unwrap();
+            tid_tx.send(tid).unwrap();
+            let _ = done_rx.recv();
+        });
+        let tid = tid_rx.recv().unwrap();
+        assert_ne!(tid, std::process::id());
+        let stale = format!(
+            "tarmac:active:{tid}:00000000-0000-4000-8000-000000000003:{}",
+            "0".repeat(64)
+        );
+        std::os::unix::fs::symlink(&stale, ledger.join("00000000000000000001.lease")).unwrap();
+        let result = acquire_lease(dir.path());
+        done_tx.send(()).unwrap();
+        thread.join().unwrap();
+        result.unwrap().release().unwrap();
     }
 
     // lease.test.ts: unknown ledger entries and symlink directories are preserved and refuse recovery.
