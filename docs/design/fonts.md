@@ -11,12 +11,12 @@ MiSans 采用小米自有的免费商用许可，详见 [官方许可协议](htt
 
 Tarmac 的终端格子尺寸按 Ubuntu Sans Mono 调整，中文用 MiSans，其他系统一般没有这两种字体，所以 App 自带字体文件，不依赖系统安装（2026-11-19 起）。
 
-- 文件在 `apps/desktop/assets/fonts/`：`ubuntu-sans-mono.ttf`、`ubuntu-sans-mono-italic.ttf`、`ubuntu.ttf`（界面文字）、`misans-regular.ttf`，均为原始文件，只改了文件名。`style.css` 用 `@font-face` 声明，同名声明优先于系统字体；渲染端等字体加载完再创建终端，最多等 3 秒。
+- 文件在 `apps/tarmac-app/assets/fonts/`：`ubuntu-sans-mono.ttf`、`ubuntu-sans-mono-italic.ttf`、`ubuntu.ttf`（界面文字）、`misans-regular.ttf`，均为原始文件，只改了文件名。App 启动时通过 GPUI 加载。
 - 许可要求：
   - Ubuntu Font Licence 1.0 允许捆绑和再分发，但每份副本都要附版权声明和许可全文，即 `ubuntu-font-licence.txt`。
   - MiSans 许可禁止单独分发字体，但允许分发用它制作的应用；前提是在软件中注明使用了 MiSans（标题栏 Tarmac 名称的悬停提示）、副本附带协议原文（`misans-license.pdf`），并且不得改编字体，所以不能裁剪字符集，只能整个放进去。
-  - 构建时两份许可会随字体复制到 `dist/app/fonts/`。
-- 更新字体时，要从官方来源替换原始文件，不要转换格式或裁剪；桌面冒烟测试的 `bundled-fonts` 检查四个字体都加载成功。
+  - 打包时两份许可与字体一同复制，Linux 包的冒烟脚本逐字节核对文件。
+- 更新字体时，要从官方来源替换原始文件，不转换格式或裁剪。
 
 ## 候选字体来源
 

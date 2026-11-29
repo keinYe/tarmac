@@ -1,6 +1,4 @@
-# Builds the Linux x64 and Windows x64 packages. A pushed v* tag uploads them to a draft
-# release that the maintainer reviews and publishes by hand; a manual run only builds and keeps
-# the packages as workflow artifacts.
+# Build native Rust packages. A matching tag uploads them to a draft release.
 name: Release
 
 on:
@@ -11,88 +9,148 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: '0'
+
 jobs:
-  package:
+  linux:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan1 zsh
       - name: Read version
         id: version
         run: |
-          version=$(node -p "require('./package.json').version")
+          version=$(cargo metadata --locked --no-deps --format-version 1 | \
+            node -e 'const info = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(info.packages.find((pkg) => pkg.name === "tarmac-app").version)')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo version $version"
             exit 1
           fi
-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: go test ./cmd/tarmac-native
-
-      - name: Keep test report (failure)
-        if: failure()
-        uses: actions/upload-artifact@v7
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features
+      - run: cargo build --locked --release -p tarmac -p tarmac-app
+      - run: node scripts/package-rust.mjs --platform linux
+      - run: node scripts/smoke-rust-package.mjs
+      - uses: actions/upload-artifact@v7
         with:
-          name: test-report
-          path: .tmp/app-m0-validation/tests.tap
-          include-hidden-files: true
+          name: tarmac-linux-x64
+          path: |
+            dist/package/Tarmac-*-linux-x64.deb
+            dist/package/Tarmac-*-linux-x64.tar.gz
+            dist/package/tarmac-linux-x64
+          if-no-files-found: error
 
-      - name: Package Linux x64
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v7
+        with:
+          name: tarmac-linux-x64
+          path: linux-package
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
         run: |
-          pnpm package:local
-          pnpm smoke:runtime
-
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -Path $sdk -Directory |
+            Where-Object Name -Like '10.*' |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $fxc) { throw 'Windows SDK fxc.exe not found' }
+          "GPUI_FXC_PATH=$fxc" >> $env:GITHUB_ENV
+      - run: cargo test --locked --target x86_64-pc-windows-msvc -p tarmac-proto -p tarmac-sys -p tarmac-term --lib
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc -p tarmac -p tarmac-app
       - name: Package Windows x64
-        run: node scripts/app-m0.mjs package --platform win32
-
-      - name: Archive
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+        shell: pwsh
         run: |
-          rm -rf dist/release
-          mkdir -p dist/release
-          tar -C dist/package --owner=0 --group=0 --numeric-owner -czf "dist/release/Tarmac-$VERSION-linux-x64.tar.gz" Tarmac-linux-x64
-          (cd dist/package && zip -qr "../release/Tarmac-$VERSION-win32-x64.zip" Tarmac-win32-x64)
-          (cd dist/release && sha256sum Tarmac-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
-
-      - name: Keep packages (manual run)
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v7
+          node scripts/package-rust.mjs --platform windows --linux-tarmac linux-package/tarmac-linux-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          & $iscc "dist/package/Tarmac-$env:VERSION-win32-x64.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist/package/Tarmac-win32-x64 -DestinationPath "dist/package/Tarmac-$env:VERSION-win32-x64.zip"
+      - uses: actions/upload-artifact@v7
         with:
-          name: tarmac-${{ steps.version.outputs.version }}
-          path: dist/release/
+          name: tarmac-windows-x64
+          path: |
+            dist/package/Tarmac-*-win32-x64-setup.exe
+            dist/package/Tarmac-*-win32-x64.zip
+          if-no-files-found: error
 
-      - name: Upload to draft release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+  macos-check:
+    if: github.ref_type != 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - run: cargo test --locked --workspace --lib --all-features --target ${{ matrix.target }}
+      - run: cargo build --locked -p tarmac -p tarmac-app --features runtime-shaders --target ${{ matrix.target }}
+
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: tarmac-linux-x64
+          path: dist/release
+      - uses: actions/download-artifact@v7
+        with:
+          name: tarmac-windows-x64
+          path: dist/release
+      - name: Upload packages to the draft release
         run: |
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+          (cd dist/release && sha256sum Tarmac-* tarmac-linux-x64 > SHA256SUMS.txt)
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" != true ]]; then
+              echo "::error::release $GITHUB_REF_NAME is already published"
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
           else
-            cat > dist/release-notes.md <<EOF
-          Tarmac $VERSION 预览版。
-
-          - Linux x64：解压 \`Tarmac-$VERSION-linux-x64.tar.gz\`，在 \`Tarmac-linux-x64\` 目录中运行 \`./Tarmac --no-sandbox\`。不带该参数时，Ubuntu 24.04 等发行版会因 \`chrome-sandbox\` 不是 root 所有、权限不是 4755 而退出；要保留沙箱，先执行 \`sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox\`，再直接运行 \`./Tarmac\`。详见 README「安装」一节。
-          - Windows 11 x64：解压 \`Tarmac-$VERSION-win32-x64.zip\`，运行 \`Tarmac.exe\`。程序未签名，首次运行时 SmartScreen 会拦截，点「更多信息」再点「仍要运行」。
-          - 不支持 macOS。校验和见 \`SHA256SUMS.txt\`。
+            cat > dist/release-notes.md <<'EOF'
+          - Linux x64：从 .deb 安装并在应用菜单打开 Tarmac，或解压 .tar.gz 并运行 ./tarmac-app。
+          - Windows x64：运行安装器，或解压便携包后运行 tarmac-app.exe。
+          - tarmac-linux-x64 可用于 Linux x64 远程主机。各文件校验和见 SHA256SUMS.txt。
           EOF
             gh release create "$GITHUB_REF_NAME" dist/release/* --draft --verify-tag \
               --title "Tarmac $VERSION" --notes-file dist/release-notes.md

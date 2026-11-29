@@ -19,7 +19,7 @@ build/
 *.env
 !*.env.example
 
-# App M0 dependencies and generated bundles
+# Packaging output and local Node tooling
 node_modules/
 dist/
 

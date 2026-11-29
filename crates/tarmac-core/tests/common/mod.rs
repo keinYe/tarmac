@@ -92,7 +92,7 @@ impl TestDaemon {
 }
 
 pub fn fake_agent_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/daemon/test/fake-agent.mjs")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-agent.mjs")
 }
 
 pub async fn wait_until<F, Fut>(timeout: Duration, mut pred: F)

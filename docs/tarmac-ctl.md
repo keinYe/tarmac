@@ -35,7 +35,7 @@ Tarmac 的会话是 node-pty 加 headless xterm。daemon 的 `input` 请求要�
 ```
 
 - 调用时设置 `ELECTRON_RUN_AS_NODE=1`。Linux 上按 [使用指南](tarmac-guide.md) 安装后，可执行文件是 `~/.local/opt/tarmac/Tarmac`，CLI 是 `~/.local/opt/tarmac/resources/app/dist/cli.cjs`。
-- `--data-dir` 可选，指 daemon 的数据目录，即 socket（Windows 下是 token）所在的目录，与 App 的 `TARMAC_DATA_DIR`、daemon 的 `--data-dir` 含义相同。默认为 App 默认使用的 `<Electron userData>/m0`，Linux 上是 `~/.config/tarmac-app/m0`（设置了 `XDG_CONFIG_HOME` 时以它代替 `~/.config`）。endpoint 和 token 按 `packages/protocol/src/platform.ts` 的规则从中读取。
+- `--data-dir` 可选，指 daemon 的数据目录，即 socket（Windows 下是 token）所在的目录，与 App 的 `TARMAC_DATA_DIR`、daemon 的 `--data-dir` 含义相同。默认目录和 IPC 地址由 [Rust 规格第 4 节](app-rust-spec.md#4-数据目录兼容) 定义。
 - `ctl` 忽略继承来的 `TARMAC_*` hook 环境变量，只按数据目录定位 daemon，因为调用方可能是在某个 Tarmac 终端里启动的。
 
 ### 3.2 输出
@@ -58,7 +58,7 @@ Tarmac 的会话是 node-pty 加 headless xterm。daemon 的 `input` 请求要�
 
 ### 3.4 协议版本
 
-- 使用协议 v3。客户端和 daemon 严格比对版本号。
+- 当前使用协议 v4。客户端和 daemon 严格比对版本号。遇到 v3 daemon 时，CLI 返回 `failed` 并提示重启旧 daemon 以升级。
 - `remote-*` 请求是新增的请求类型；旧 daemon 返回 `unknown request type` 时，CLI 映射为 `unsupported`。
 
 ## 4. 子命令

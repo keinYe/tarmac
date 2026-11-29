@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -115,11 +114,6 @@ async fn hook_and_statusline_deliver_telemetry_and_preserve_forward_exit() {
         let _ = driver.run().await;
     });
 
-    // Launch a fake claude process running `tarmac hook claude` & `tarmac statusline claude` directly INSIDE its PTY process tree.
-    let agent_js = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/daemon/test/fake-agent.mjs")
-        .display()
-        .to_string();
     let projects_dir = home.join(".claude/projects/demo");
     fs::create_dir_all(&projects_dir).unwrap();
     let transcript = projects_dir.join("11111111-1111-4111-8111-111111111111.jsonl");
@@ -217,6 +211,5 @@ setTimeout(() => process.exit(0), 4000);
     assert_eq!(code, 7);
     assert_eq!(out, "STATUS:clean");
 
-    let _unused = agent_js;
     daemon.stop().await;
 }

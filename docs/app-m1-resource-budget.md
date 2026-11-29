@@ -1,5 +1,7 @@
 # App M1 资源预算与测量门槛
 
+> 本文记录 Electron 0.2.x 的历史资源预算，当前实现见 [Rust 规格](app-rust-spec.md)。
+
 > 状态：原门槛保留，修正审查发现的 CPU 单位错误后重测。检查点 5 按本文门槛判定，失败后不得放宽；如环境变化需重新测量并保留旧数据。
 > 测量脚本：`scripts/app-m1-baseline.mjs`，数据与报告目录 `.tmp/app-m1-validation/baseline/`。
 

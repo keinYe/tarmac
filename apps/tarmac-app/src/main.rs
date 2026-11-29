@@ -50,7 +50,7 @@ fn font_dir() -> PathBuf {
     }
     PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../desktop/assets/fonts"
+        "/assets/fonts"
     ))
 }
 
@@ -69,7 +69,8 @@ fn load_fonts(cx: &mut App) {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
+    let application = gpui_platform::application().with_assets(sidebar::icons::IconAssets);
+    application.run(|cx: &mut App| {
         load_fonts(cx);
         bind_global_keys(cx);
         let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);

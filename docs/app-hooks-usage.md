@@ -1,8 +1,6 @@
 # App hooks 与用量接入
 
-> Rust 重构版（0.3.0，进行中）：本文的规则由 `crates/tarmac-agents` 实现，每家 agent 一个模块（`claude`、`codex`、`kimi`、`agy`），共用的状态机、安装方案与记录读取分别在 `state`、`config`、`usage` 中，接口见 [Rust 重构规格](app-rust-spec.md) 第 8 节。行为与下文一致，只有两处不同：hook 命令改为 `<安装目录>/tarmac hook <agent>`，旧的命令形式由兼容垫片接住，见规格第 5 节；「旧路径」的判断改用安装方案的 `replaced_commands`，结果非空即为需要升级。下文提到的 `.ts` 文件指现行发布版的实现。
-
-本次扩展仅作用于独立 App，不改变现有 Go／tmux TUI。状态以 hooks 为准；例外只有两处：Kimi 的轮次结束补充来源（见下文 Kimi 条目），以及共享后台下 Codex 的 rollout 关联与等待授权屏幕识别（见「Codex 共享后台的 rollout 关联」）。实际用户 hooks 和 statusLine 的安装须逐项确认，不自动修改用户目录。
+各家适配器位于 `crates/tarmac-agents`，共用状态机、安装方案和记录读取逻辑。接口见 [Rust 规格第 8 节](app-rust-spec.md#8-agent-适配接口tarmac-agents)。用户 hooks 与 statusLine 配置经审阅和授权后修改。
 
 ## 数据与隔离
 
@@ -40,9 +38,9 @@
 
 Claude／Codex 沿用 plan → 审阅 → apply 流程，配置 hash 改变时拒绝应用，只移除带 ` # tarmac-app` 标记的条目。hook 进程靠 PTY 注入的 `TARMAC_SOCKET`／`TARMAC_SESSION_ID`／`TARMAC_INSTANCE_ID` 归属会话，缺少时直接返回。Codex 新增事件定义后需重新在 `/hooks` 审阅信任。Kimi 先提供显式 hooks 配置样例，保留用户 TOML 的所有其他内容。
 
-App 的一键安装（`apps/desktop/src/hooks.ts`）沿用同一套规则：Claude 复用上面的 JSON plan／apply；Kimi 由 `packages/cli/src/kimi-config.ts` 在块级别编辑 `config.toml`，只删除 command 以标记结尾的完整 `[[hooks]]` 块、在文件末尾追加新块，其他字节保持原样（保留 CRLF，紧挨下一个表头的注释归下一个表）。遇到多行字符串，或带标记的块里有注释和非键值行（说明被手工改过）时，拒绝处理并要求手动修改。安装前备份原文件；撤销时只有在文件自安装后未被改动的情况下才恢复备份，否则报错并给出备份位置。安装状态的判断方法：如果按当前命令生成的安装方案只是移除并重新添加相同的条目，即为已安装；只有新增为未安装；其余情况为旧路径。statusLine 转发单独审阅配置，不自动接管已有命令。
+App 的接入卡片对 Claude、Kimi 和 Antigravity 提供安装、升级与撤销。只有带 ` # tarmac-app` 标记的条目会变化。写入前备份并校验文件，取消或校验失败时保留原配置。`replaced_commands` 非空表示已有旧命令需要升级。statusLine 转发单独配置。
 
-用户配置里的 hook 命令指向已安装打包版里的 CLI（安装方法见 README「本机安装打包版」），由 App 自带的 Electron 以 Node 模式运行，不依赖系统 Node，也不受仓库重建影响。以下用 `$CLI` 表示 `env ELECTRON_RUN_AS_NODE=1 '<安装目录>/Tarmac' '<安装目录>/resources/app/dist/cli.cjs'`，本机安装目录为 `~/.local/opt/tarmac`：
+用户配置里的命令指向安装目录中的 `tarmac`（Windows 为 `tarmac.exe`）。以下用 `$CLI` 表示这个程序。旧命令可经兼容入口转发，见 [Rust 规格第 5 节](app-rust-spec.md#5-hooks-与-statusline-升级)。
 
 ```sh
 $CLI hook claude
@@ -54,21 +52,17 @@ $CLI statusline agy --forward '<原有 statusLine.command 原文>'
 $CLI config snippet --provider kimi --command "$CLI hook kimi"
 ```
 
-statusLine 转发原命令时会去掉 `ELECTRON_RUN_AS_NODE`，避免原命令继承 Electron 的 Node 模式。仓库里的 `dist/cli.cjs` 只用于开发和测试，用系统 Node 运行。每次 hook 调用的启动开销实测：Electron 约 90ms，系统 Node 约 68ms。
+statusLine 转发旧配置中的原命令时会去掉 `ELECTRON_RUN_AS_NODE`，避免该变量影响子进程。
 
 `config snippet` 只向 stdout 输出 12 个 Kimi TOML hook 条目，不写入文件；所有命令带 ` # tarmac-app` 标记。安装时审阅这些新增条目，卸载时只移除完全匹配该标记的条目。Kimi TOML 仍需在新会话验证实际生效，不把生成样例视为已接入。
 
 Claude statusLine 转发命令必须显式指定已有命令；原始 stdin 字节及命令输出保持不变，转发子进程限时 2 秒。快照只存在于对应会话的内存中，不写入输入日志、不把 statusLine 当作生命周期 hooks 验证成功。外部 Claude 会话缺少 Tarmac 环境时仍正常转发原命令。卸载时还原审阅时保存的原命令；若用户后来改过 statusLine，先重新核对，不能覆盖。
 
-协议升级为 v3，防止旧 daemon 静默忽略新增 hooks。当前仍存活的旧 daemon 不会被本次构建替换；旧版 daemon 需在用户结束其会话后显式停止，再启动新版本，或使用独立数据目录试用。新版正常退出按 [M1 生命周期](app-m1-spec.md) 关闭最后一个窗口对应的 daemon，崩溃或意外断线则保留后台。
+当前协议为 v4。升级不会终止仍在运行的旧 daemon，用户可结束旧会话后再启动新版，或用独立数据目录试用。
 
 ## 验证
 
-先验证协议、状态机、日志读取、配置生成及 UI 纯函数，再用隔离的真实 PTY 验证生命周期、重复／迟到事件、并行会话串数据防护及错误路径。Ubuntu 自动化与构建完成后记录结果；macOS、真实 agent hooks、Codex 共享后台的实际归属及用户配置安装仍须各自验收。
-
-2026-11-15 22:04（北京时间）：Ubuntu 24.04 上类型检查、181 项测试（0 失败／0 跳过）、构建和 diff 检查通过。隔离 PTY 回归验证 Claude 并行快照、过期快照、Codex 部分计数替换、Kimi 状态／历史／用量隔离及 v2 注册表迁入 v3 后不复活进程；CLI 测试验证原状态栏输入／输出透传和 Kimi 静默响应。读取器只读解析本机两份 Kimi 主 agent 日志，累计分别为 230,307 与 1,812,328 tokens，没有发送模型请求。
-
-隐藏 Electron 窗口使用独立目录 `.tmp/hooks-usage-desktop/` 验证 Kimi hooks 后的「等待输入」及顶部 `Token 1.2K`，既有 token／配额／复位、ANSI 配色、快捷键、多会话切换及重连回归通过。该烟测使用假 agent 和本地日志夹具，临时带 `--no-sandbox`，不计入正式 Chromium 沙箱或真实 agent 验收。本轮未重新打包、未验证 macOS、未安装用户 hooks，也未替换已存活的旧 daemon。
+`cargo test --locked --workspace --all-features` 覆盖解析、配置、状态机及隔离 PTY 的 hook 与 statusLine 投递。真实 agent 的接入和授权行为在相应平台另行验证。
 
 ## 参考
 

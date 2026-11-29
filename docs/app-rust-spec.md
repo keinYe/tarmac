@@ -1,6 +1,6 @@
-# Tarmac Rust 重构规格
+# Tarmac Rust 架构与协议规格
 
-> 状态：重构进行中，现行发布版仍是 Electron 版（0.2.x）。重构版计划以 0.3.0 发布，并在三个平台的真机验收通过后一次性切换。界面层计划采用 GPUI，目前处于准入验证阶段；若未通过，保留 Electron 界面，后端仍按本规格改为 Rust，下面第 1～5 节不受影响。
+> 本文描述当前 Rust／GPUI 源码。已发布的 Electron 0.2.x 和它的文档可从对应 Git 标签获取。Rust 版的发布与真机验收独立于源代码合并。
 > 选型依据见 [App 方案](app-architecture.md) 第 3 节。本文写的是新代码必须遵守的边界与契约；旧版行为以现有规格为准（[M0](app-m0-spec.md) 、[M1](app-m1-spec.md) 、[远程主机](app-remote-spec.md) 、[hooks 与用量](app-hooks-usage.md) 、[ctl 契约](tarmac-ctl.md) ）。功能与这些规格保持一致，除非本文明确写出差异。
 
 ## 1. 模块与依赖方向
@@ -18,7 +18,7 @@
 
 - 依赖只能沿上表从下往上指向更底层的 crate，`cargo tree` 中不得出现反向依赖。
 - 平台差异只在 `tarmac-sys` 内用 `cfg` 区分；其他 crate 与 app 不写 `target_os` 分支，窗口和输入法的平台差异由界面框架处理。唯一的例外是 `tarmac-proto` 用来取得当前平台的那一处（例如 `Platform::current()`）。macOS 分支必须能编译，行为以真机验收为准。
-- 旧 TS、Go 代码在切换前保持可构建、可发布，Rust 代码不得破坏 `pnpm typecheck`、`pnpm test`、`pnpm build`。`cmd/tarmac-native` 的职责由 `tarmac-sys` 与 `apps/tarmac` 接替，切换时删除。
+- 平台进程能力归 `tarmac-sys`，CLI 与旧命令兼容入口由 `apps/tarmac` 提供。
 
 ## 2. 协议 v4
 
@@ -105,7 +105,7 @@
 
 ### 4.1 位置与地址
 
-与旧版逐字节一致，旧 `packages/protocol/src/platform.test.ts` 的每个用例都要有对应的 Rust 用例：
+默认目录与 IPC 地址沿用 v3 的计算规则，并由 `tarmac-proto` 的平台测试覆盖。
 
 - 默认数据目录：Linux 为 `$XDG_CONFIG_HOME`（仅在它是绝对路径时使用），否则为 `~/.config`；macOS 为 `~/Library/Application Support`；Windows 为 `%APPDATA%`，缺省时用 `<home>\AppData\Roaming`。在此之后接 `tarmac-app/m0`。环境变量 `TARMAC_DATA_DIR` 可整体替换这个目录。
 - POSIX socket：`<数据目录>/daemon.sock`，解析为绝对路径后不超过 100 字节，超过时报错，提示换用更短的数据目录。
@@ -133,13 +133,13 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 ## 6. 远程主机
 
-- 远程主机只需要单个 `tarmac` 可执行文件。Release 单独提供它和安装脚本，各平台 App 安装包也附带 linux-x64 版本。首发时远程主机只支持 Linux x64。
+- 远程主机只需要单个 `tarmac` 可执行文件。Release 工作流单独生成 `tarmac-linux-x64`，App 安装包也附带该文件。远程主机支持 Linux x64。
 - 连接时如果两端版本不一致，App 经已建立的 SSH 连接、在用户确认后推送同版本的 `tarmac`：推送到按版本分开的目录（如 `~/.local/share/tarmac/<版本>/tarmac`），上传后校验 sha256，不覆盖正在运行的旧文件。每次推送都要确认，不提供「以后都同意」。对方旧 daemon 仍在运行时，按 4.3 提示。
 - 首次连接与测试 SSH 服务端采用 `russh = "0.65.4"`（Apache-2.0，`default-features = false, features = ["ring", "flate2", "rsa"]`，复用工作区已有的 `ring` 密码库）；日常连接、架构识别与推送传输经系统 `ssh` 命令完成，并经 `ssh -G` 为 `russh` 解析 `~/.ssh/config` 中的主机别名。SSH 的其他约束与旧版相同，见 [远程主机规格](app-remote-spec.md) 。
 
 ## 7. 验证入口
 
-- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
+- `cargo fmt --all --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`cargo test --locked --workspace --all-features`。
 - 目标：`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`x86_64-apple-darwin`；`aarch64-apple-darwin` 只在 CI 中构建和跑单测，不发包。
 - 平台行为以真机为准：Windows 与 macOS 的分支在 Linux 上只能证明能编译。
 
@@ -215,8 +215,8 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 ### 10.2 窗口、字体与主题
 
-- Linux 窗口标识（Wayland `app_id`／X11 `WM_CLASS`）保持 `tarmac`；自绘 36 px 顶栏、272 px 左栏、自适应中栏与可切换的 300 px 右栏；全局配色沿用 `apps/desktop/src/style.css`（底色 `#121417`、浮层 `#1e2227`、分割线 `#262b31`/`#1f2328`、主强调色 `#4fd1c5` 及各品牌／活动状态色）。
-- 启动时从 `apps/desktop/assets/fonts/`（可通过 `TARMAC_FONT_DIR` 覆盖）按原始字节加载 `ubuntu-sans-mono.ttf`、`ubuntu-sans-mono-italic.ttf`、`ubuntu.ttf`、`misans-regular.ttf`，不裁剪不转码，保留标题栏品牌处的 MiSans 使用声明悬停提示（见 `docs/design/fonts.md`）。
+- Linux 窗口标识（Wayland `app_id`／X11 `WM_CLASS`）为 `tarmac`。自绘 36 px 顶栏、272 px 左栏、自适应中栏与可切换的 300 px 右栏。配色统一定义在 `apps/tarmac-app/src/theme.rs`。
+- 启动时加载 `apps/tarmac-app/assets/fonts/` 中的四份原始字体，查找顺序见第 12 节。标题栏保留 MiSans 使用声明悬停提示，见 [字体说明](design/fonts.md)。
 - 本机快捷键：`Ctrl+Shift+N` 在当前会话目录（无会话时取 App 当前工作目录）新建 Shell；`Ctrl+Shift+H` 切换右栏显示。
 
 ### 10.3 状态模型、连接状态机与关闭生命周期
@@ -261,11 +261,11 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 - **各平台安装包与旧命令兼容垫片（垫片保留 0.3.0、0.4.0，计划于 0.5.0 移除）**：
   - **Linux（`.deb` 与 `.tar.gz`）**：安装到 `/opt/tarmac/`，`/usr/bin/tarmac` 软链到 `/opt/tarmac/tarmac`，安装 `/usr/share/applications/tarmac.desktop`（`StartupWMClass=tarmac`）与 `/usr/share/icons/hicolor/scalable/apps/tarmac.svg`。`/opt/tarmac/Tarmac` 为轻量 POSIX shell 包装垫片：当检测到 `ELECTRON_RUN_AS_NODE=1` 且首个参数以 `cli.cjs` 结尾时直接 `shift` 并 `exec /opt/tarmac/tarmac "$@"`（不启动 GUI、维持 hook 冷启动性能），否则启动 `/opt/tarmac/tarmac-app`。
   - **Windows（Inno Setup `.exe` + 便携 `.zip`）**：Inno Setup 安装器默认采用非管理员 per-user 模式安装到 `%LOCALAPPDATA%\Programs\Tarmac` 并创建开始菜单快捷方式；在 `resources\app\dist\native\tarmac-native.exe` 放置 `tarmac.exe` 副本作为旧 Windows hook 命令垫片（`tarmac` 主程序直接接受并剥离前导 `cli` 参数）。
-  - **macOS（x86_64 未签名 `.dmg`）**：构建标准 `Tarmac.app` 目录并封装 `.dmg`；所有文档明确仅声明支持 Intel macOS x86_64 且未签名，说明首次开启需通过 Gatekeeper 放行（右键「打开」或清理隔离属性）。
+  - **macOS（x86_64，开发构建）**：脚本可构建标准 `Tarmac.app` 目录并封装未签名 `.dmg`。Intel 真机验收前仅用于开发验证。
 - **安装、升级与卸载边界**：
   - 安装、升级与卸载绝不修改 `~/.claude`、`~/.codex`、`~/.kimi-code`、`~/.gemini` 或用户的 Shell 启动文件，也不终止本机存活的旧 daemon（用户自行重启后若遇到 v3 仍按 4.3 弹窗提示）；
   - 卸载说明提示用户可先经接入卡片或 `tarmac config uninstall` 清理 hooks，并可按需手动清理 Electron 遗留缓存。
-- **CI 发布切换**：G7 阶段仅落地打包脚本与 Linux 包冒烟验证脚本（`scripts/package-rust.mjs`、`scripts/smoke-rust-package.mjs`），切换完成（G8）前保持 `.github/workflows/release.yml` 继续发布 Electron 0.2.x 包。
+- **Release 工作流**：Linux x64 与 Windows x64 在原生 runner 构建并打包。与 Cargo 版本一致的 Git tag 触发草稿 Release。手动运行只保留构建产物，同时检查 macOS 两种架构的编译和单测。
 
 ## 13. 重启后恢复会话（G7）
 

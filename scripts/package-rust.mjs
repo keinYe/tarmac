@@ -56,7 +56,7 @@ async function readCargoVersion() {
 }
 
 async function copyFontsAndLicenses(fontsDest, licenseDestDir) {
-  const fontsSrc = path.join(root, 'apps/desktop/assets/fonts');
+  const fontsSrc = path.join(root, 'apps/tarmac-app/assets/fonts');
   const fontFiles = [
     'ubuntu-sans-mono.ttf',
     'ubuntu-sans-mono-italic.ttf',
@@ -124,8 +124,8 @@ async function packageLinux(opts, version) {
   await chmod(path.join(bundleDir, 'Tarmac'), 0o755);
 
   await copyFontsAndLicenses(path.join(bundleDir, 'fonts'), bundleDir);
-  await copyFile(path.join(root, 'apps/desktop/assets/tarmac.svg'), path.join(bundleDir, 'tarmac.svg'));
-  await copyFile(path.join(root, 'apps/desktop/assets/tarmac.png'), path.join(bundleDir, 'tarmac.png'));
+  await copyFile(path.join(root, 'apps/tarmac-app/assets/tarmac.svg'), path.join(bundleDir, 'tarmac.svg'));
+  await copyFile(path.join(root, 'apps/tarmac-app/assets/tarmac.png'), path.join(bundleDir, 'tarmac.png'));
 
   const tarPath = path.join(outBase, `Tarmac-${version}-linux-x64.tar.gz`);
   if (!opts.dryStage) {
@@ -164,7 +164,7 @@ async function packageLinux(opts, version) {
     mode: 0o644,
   });
   await copyFile(
-    path.join(root, 'apps/desktop/assets/tarmac.svg'),
+    path.join(root, 'apps/tarmac-app/assets/tarmac.svg'),
     path.join(debStage, 'usr/share/icons/hicolor/scalable/apps/tarmac.svg'),
   );
 
@@ -209,7 +209,7 @@ async function packageWindows(opts, version) {
   }
 
   await copyFontsAndLicenses(path.join(stageDir, 'fonts'), stageDir);
-  await copyFile(path.join(root, 'apps/desktop/assets/tarmac.ico'), path.join(stageDir, 'tarmac.ico'));
+  await copyFile(path.join(root, 'apps/tarmac-app/assets/tarmac.ico'), path.join(stageDir, 'tarmac.ico'));
 
   const issTpl = await readFile(path.join(root, 'packaging/windows/tarmac.iss.in'), 'utf8');
   const issOut = path.join(outBase, `Tarmac-${version}-win32-x64.iss`);
@@ -258,7 +258,7 @@ async function packageMacos(opts, version) {
 
   await copyFontsAndLicenses(path.join(appRoot, 'Resources/fonts'), path.join(appRoot, 'Resources'));
   await copyFile(
-    path.join(root, 'apps/desktop/assets/tarmac.svg'),
+    path.join(root, 'apps/tarmac-app/assets/tarmac.svg'),
     path.join(appRoot, 'Resources/tarmac.svg'),
   );
 

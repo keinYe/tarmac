@@ -89,7 +89,7 @@ assert.match(desktopFile, /Exec=\/opt\/tarmac\/tarmac-app/);
 assert.equal(await sha256(path.join(optDir, 'LICENSE')), await sha256(path.join(root, 'LICENSE')));
 assert.equal(
   await sha256(path.join(optDir, 'tarmac.svg')),
-  await sha256(path.join(root, 'apps/desktop/assets/tarmac.svg')),
+  await sha256(path.join(root, 'apps/tarmac-app/assets/tarmac.svg')),
 );
 
 for (const fontFile of [
@@ -102,7 +102,7 @@ for (const fontFile of [
 ]) {
   assert.equal(
     await sha256(path.join(optDir, 'fonts', fontFile)),
-    await sha256(path.join(root, 'apps/desktop/assets/fonts', fontFile)),
+    await sha256(path.join(root, 'apps/tarmac-app/assets/fonts', fontFile)),
     `byte-exact bundled font/license ${fontFile}`,
   );
 }

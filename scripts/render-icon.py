@@ -1,14 +1,14 @@
 """Rasterize the Tarmac logo to PNG (the window icon needs a bitmap on Linux).
 
-Geometry mirrors apps/desktop/assets/tarmac.svg (viewBox 64); keep both in sync.
+Geometry mirrors apps/tarmac-app/assets/tarmac.svg (viewBox 64); keep both in sync.
 The window icon is 128 px: X servers without BIG-REQUESTS (e.g. xrdp) cap a request at
 65535 words, so a 256 px _NET_WM_ICON (65538 words) is silently dropped. Verified
 2026-11-16: 128 set, 256/512 empty. GNOME Shell's dock does not use this property at all;
-it needs the desktop entry from scripts/desktop-entry.mjs.
+it matches the application icon through the packaged desktop entry.
 An output ending in .ico is the Windows exe icon: rendered at SIZE (use 256) and stored at the
 sizes Explorer, the taskbar and Task Manager pick from.
 Usage: python3 scripts/render-icon.py [size] [output]
-  python3 scripts/render-icon.py 256 apps/desktop/assets/tarmac.ico
+  python3 scripts/render-icon.py 256 apps/tarmac-app/assets/tarmac.ico
 """
 import sys
 from pathlib import Path
@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 SIZE = int(sys.argv[1]) if len(sys.argv) > 1 else 128
-OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parent.parent / "apps/desktop/assets/tarmac.png"
+OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parent.parent / "apps/tarmac-app/assets/tarmac.png"
 SCALE = 4  # supersample, then downscale for anti-aliasing
 
 

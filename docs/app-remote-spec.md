@@ -47,12 +47,12 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 - 新建（`Ctrl+Shift+N`）在当前会话所在的主机和目录新建 Shell，用该主机握手给出的默认 Shell；点击某台主机下的历史项目，就在那台主机上新建。
 - 远程连接断开时：会话保留断开前的信息，状态显示「状态未知」并变暗；中栏提示 agent 仍在远程运行，不能输入；不能在这台主机上新建。重连后按现有 resync 流程恢复画面。
 - 标题栏和右栏诊断显示当前会话所在的主机。标题栏右侧的 CPU、内存和网速来自当前会话所在主机的 daemon（只读 `system` 请求，返回累计计数，速率由 App 用相邻两次采样计算）；时间也用该主机返回的时间戳和 UTC 偏移显示对方的本地时间；断开或旧版 daemon 不支持时，数据和时间都不显示。
-- 多个 App 连同一个 daemon（例如 Windows 与 Linux 本机各开一个）时，同一会话同一时刻只由一个连接控制。App 加载会话（后台预加载和点选都算）时用 `attach` 的 `ifFree`：另一个仍在线的连接正控制该会话时，daemon 返回 `SESSION_BUSY`，不转移控制权。App 把这类会话标记为让出，点到它时在中栏显示「这个会话正在另一个 Tarmac 窗口中操作」，点「在这里继续」才强制接管；被接管的一方也显示同样的说明，不再显示英文报错。每个 App 启动时生成实例 ID，在 `desktop-register` 中带上；同一实例的旧连接（远程链路尚未超时）不算另一个窗口。旧版 daemon 不认识 `ifFree`，会照旧直接接管。
+- 多个 App 连同一个 daemon（例如 Windows 与 Linux 本机各开一个）时，同一会话同一时刻只由一个连接控制。App 加载会话（后台预加载和点选都算）时用 `attach` 的 `ifFree`：另一个仍在线的连接正控制该会话时，daemon 返回 `SESSION_BUSY`，不转移控制权。App 把这类会话标记为让出，点到它时在中栏显示「这个会话正在另一个 Tarmac 窗口中操作」，点「在这里继续」才强制接管；被接管的一方也显示同样的说明，不再显示英文报错。每个 App 启动时生成实例 ID，在 `desktop-register` 中带上；同一实例的旧连接（远程链路尚未超时）不算另一个窗口。协议不匹配时连接在握手阶段被拒绝。
 - 退出确认只针对本机会话；有已连接的远程主机时，在说明里写明远程会话继续运行。
 - 贴图：远程主机上的 agent 读的是那台机器的剪贴板，读不到 App 所在机器的。远程会话里按 `Ctrl+V` 时，主进程读本机剪贴板（`clipboard.read()`，优先 `image/png`）：有图片就经该主机的连接用 `upload` 请求分片发过去（每片 1 MiB，单张最多 20 MiB，只接受 PNG／JPEG／GIF／WebP，按文件头判断），对方 daemon 存到 `<数据目录>/uploads/<会话 ID>/<时间>-<上传 ID 前 8 位>.<扩展名>`（目录 0700、文件 0600），渲染端把返回的绝对路径粘贴进终端（程序开启 bracketed paste 时按粘贴包裹），不自动回车；剪贴板里没有图片时照常把 `Ctrl+V` 发给 agent。上传期间敲的键先暂存，等路径或 `Ctrl+V` 写入后再按顺序发出。拖入图片文件到远程会话的终端同样上传并粘贴路径，多张以空格分隔。会话进程退出时删除它的上传目录，daemon 启动时清空整个 `uploads/`。本机会话不接管，`Ctrl+V` 仍由 agent 自己读剪贴板。对方 daemon 不认识 `upload` 时提示对方版本过旧。
 
 ## 验证
 
-- 首次连接：`apps/desktop/src/first-connect.test.ts` 用 `ssh2` 在本机起 SSH 服务端（`ssh-test-server.ts`），覆盖指纹读取与保存（`ssh-keygen -F` 能读出）、指纹变化、未确认主机不发送密码、密码错误、部署密钥（保留原有行、末尾无换行、不重复追加）、私钥能被 `ssh-keygen -y` 读取、真实系统 `ssh` 用 `-i` 与 `tarmac_known_hosts` 登录并经 bridge 连接 daemon、撤销只删 Tarmac 的那一行。桌面回归的远程部分也改为真实系统 `ssh` 登录这个服务端，在对话框里走完指纹确认、输入密码、部署密钥、添加，最后勾选删除公钥移除主机；Tarmac SSH 文件放在回归数据目录，不碰用户的 `~/.ssh`。
-- 自动化：`packages/cli/src/bridge.test.ts`（握手、启动 daemon、字节转发、`workspace` 请求）；`packages/daemon/src/server.test.ts` 的 `upload` 用例（分片保存、权限、进程退出与 daemon 启动时清理、乱序／格式／大小／实例校验）；`apps/desktop/src/image-upload.test.ts`（按文件头识别格式、分片顺序、超限与非图片在发送前拒绝）；`apps/desktop/src/remote.test.ts`（参数校验、SSH 失败分类、用假 `ssh` 跑完整链路、版本不一致、检查清单、ID 前缀、daemon 重启后重连、主机配置）；`panels.test.ts`（按主机分组与断线状态）。桌面回归（`runRemoteSmoke`）经上述 SSH 服务端执行打包后的 bridge 连接第二个 daemon，覆盖检查、添加、远程会话键盘输入、贴图（剪贴板图片上传并粘贴路径、纯文字剪贴板时 `Ctrl+V` 照常发出、拖入图片，使用真实系统剪贴板，结束后恢复原内容）、`Ctrl+Shift+N` 在远程新建、断开后「状态未知」与禁止输入、重连恢复、移除后对方会话保留、公钥被删除。
-- 人工：Windows 实机通过真实 SSH 连接 Linux 主机，验证真实 Claude／Kimi 的输入、状态、断线与重连、关闭窗口后远程会话保留。
+- `apps/tarmac-app/src/remote/` 的测试用本机 `russh` 服务端与系统 `ssh` 检查指纹、密码授权、密钥部署和撤销、SSH 别名、远端推送、连接状态和图片分片。
+- `apps/tarmac/tests/bridge_config.rs` 检查 bridge 启动 daemon、环境隔离和协议转发。`tarmac-core` 集成测试检查会话和上传生命周期。
+- 真机验收从相应客户端连接实际 Linux x64 主机，覆盖首次连接、重连、远程贴图、卸载及旧协议提示。

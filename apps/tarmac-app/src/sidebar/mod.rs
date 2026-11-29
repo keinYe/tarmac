@@ -2,12 +2,13 @@
 //! multi-host grouping (remote first, local last), directory groups, collapse, activity dots
 //! (`状态未知` when disconnected), unread badges, recent projects, shortcuts, and errors.
 
+pub(crate) mod icons;
 pub mod model;
 pub mod projects;
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, px, svg};
 use tarmac_proto::Activity;
 
 use crate::app::TarmacAppView;
@@ -24,16 +25,6 @@ fn brand_color(brand: Brand) -> u32 {
         Brand::Kimi => theme::KIMI,
         Brand::Agy => theme::AGY,
         Brand::Shell => theme::SHELL,
-    }
-}
-
-fn brand_glyph(brand: Brand) -> &'static str {
-    match brand {
-        Brand::Claude => "C",
-        Brand::Codex => "X",
-        Brand::Kimi => "K",
-        Brand::Agy => "A",
-        Brand::Shell => "$",
     }
 }
 
@@ -375,13 +366,28 @@ fn render_host_section(
                     .when(!group.branch.is_empty(), |el| {
                         el.child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .min_w_0()
                                 .max_w(px(120.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .font_family(theme::FONT_MONO)
-                                .text_size(px(11.5))
-                                .text_color(theme::color(theme::BRANCH))
-                                .child(group.branch),
+                                .child(
+                                    svg()
+                                        .path(icons::BRANCH)
+                                        .size(px(12.0))
+                                        .flex_shrink_0()
+                                        .text_color(theme::color(theme::BRANCH)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .font_family(theme::FONT_MONO)
+                                        .text_size(px(11.5))
+                                        .text_color(theme::color(theme::BRANCH))
+                                        .child(group.branch),
+                                ),
                         )
                     }),
             );
@@ -441,21 +447,12 @@ fn render_host_section(
                                 .flex_row()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .w(px(18.0))
-                                        .h(px(18.0))
-                                        .rounded(px(5.0))
-                                        .bg(badge_bg)
-                                        .font_family(theme::FONT_MONO)
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_size(px(11.0))
-                                        .text_color(theme::color(bcolor))
-                                        .child(brand_glyph(row.brand)),
-                                )
+                                .child(icons::brand_badge(
+                                    row.brand,
+                                    bcolor,
+                                    badge_bg,
+                                    row.unknown_state,
+                                ))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -618,21 +615,7 @@ fn render_host_section(
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(5.0))
-                                    .bg(badge_bg)
-                                    .font_family(theme::FONT_MONO)
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_size(px(11.0))
-                                    .text_color(theme::color(bcolor))
-                                    .child(brand_glyph(row.brand)),
-                            )
+                            .child(icons::brand_badge(row.brand, bcolor, badge_bg, false))
                             .child(
                                 div()
                                     .flex_1()

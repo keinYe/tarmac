@@ -1,5 +1,7 @@
 # Windows 支持评估
 
+> 本文记录 Electron 0.2.x 的 Windows 支持评估，当前实现见 [Rust 规格](app-rust-spec.md)。
+
 日期：2026-11-18
 
 本文记录 Tarmac 桌面 App 的 Windows 支持路线、改造范围和实施现状。2026-11-18 起 Tarmac 的 Windows 适配已按本文方案写入代码（见「实施现状」），但还没有在 Windows 或 WSL 实机上运行过，因此 **Windows 目前仍不算受支持平台**。

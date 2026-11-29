@@ -19,7 +19,7 @@ fn bin() -> &'static str {
 }
 
 fn fake_agent_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/daemon/test/fake-agent.mjs")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-agent.mjs")
 }
 
 fn run_ctl(args: &[&str], stdin_data: Option<&[u8]>) -> (i32, Value, String) {

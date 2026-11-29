@@ -1,5 +1,7 @@
 # App M1 实施规格：多会话并行管理
 
+> 本文记录 Electron 0.2.x 的历史规格，当前实现见 [Rust 规格](app-rust-spec.md)。
+
 > 状态：检查点 1 实施前定稿。依据 [App 架构提案](app-architecture.md) 与 [M0 规格](app-m0-spec.md) 。与 M0 规格冲突处，多会话行为以本文为准；M0 的单会话限制仅适用于历史版本。
 
 ## 1. 范围
