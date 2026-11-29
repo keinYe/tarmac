@@ -980,15 +980,25 @@ pub(crate) mod tests {
     async fn unresolvable_host_and_alias_errors_are_clear() {
         let tmp = tempdir().unwrap();
         let files = SshFiles::in_dir(&tmp.path().join("no-such"));
+        // An alias whose HostName the resolver rejects at once (a space is never valid in a
+        // host name), so the failure does not depend on how fast the network's DNS answers:
+        // a reserved name such as `*.invalid` is still sent to the configured DNS server and
+        // can take longer than the connect timeout.
+        let config = tmp.path().join("ssh_config");
+        std::fs::write(
+            &config,
+            "Host missing-alias\n  HostName \"tarmac no such host\"\n",
+        )
+        .unwrap();
         let target = HostDraft {
             name: "missing".into(),
-            address: "tarmac-no-such-host.invalid".into(),
+            address: "missing-alias".into(),
             ..Default::default()
         };
-        let err = probe_host(&target, &files, Some("ssh"), None)
+        let err = probe_host(&target, &files, Some("ssh"), Some(&config))
             .await
             .unwrap_err();
-        assert!(err.contains("无法") || err.contains("解析"));
+        assert!(err.contains("无法解析"), "{err}");
     }
 
     pub(crate) fn tarmac_cli_for_tests() -> PathBuf {

@@ -98,12 +98,28 @@ mod unix {
         );
     }
 
+    /// Leaves a socket file whose listener is gone. Closing the listener is not enough by
+    /// itself: a process another test spawns at that moment holds a copy of the descriptor
+    /// between fork and exec, and the socket keeps accepting until that child execs. Wait until
+    /// connecting is refused, so the socket is really stale.
+    fn stale_socket(address: &str) {
+        drop(std::os::unix::net::UnixListener::bind(address).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::os::unix::net::UnixStream::connect(address).is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the closed listener still accepts"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_stale_owned_socket_is_replaced() {
         let dir = temp_dir();
         let address = address(dir.path());
         // A listener that is gone leaves its socket file behind.
-        drop(std::os::unix::net::UnixListener::bind(&address).unwrap());
+        stale_socket(&address);
         assert!(
             fs::symlink_metadata(&address)
                 .unwrap()

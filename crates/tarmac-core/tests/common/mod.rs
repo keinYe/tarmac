@@ -156,7 +156,8 @@ pub async fn create_fake_agent(
             Request::Create {
                 options: create_fake_agent_options(cwd, extra_env, provider),
             },
-            Duration::from_secs(10),
+            // Generous: the workspace's tests run in parallel and can slow the daemon down.
+            Duration::from_secs(30),
         )
         .await
         .expect("create succeeds");

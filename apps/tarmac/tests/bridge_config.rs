@@ -89,7 +89,9 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
         "type": "remote-create",
         "cwd": work_str,
         "command": "/bin/sh",
-        "args": ["-c", "echo S=${TARMAC_SESSION_ID:-clean} SSH=${SSH_CONNECTION:-clean}; sleep 2"]
+        // Stays alive until the shutdown at the end: the screen is read and the directory is
+        // used as a project below, and a slow daemon must not find the session gone.
+        "args": ["-c", "echo S=${TARMAC_SESSION_ID:-clean} SSH=${SSH_CONNECTION:-clean}; sleep 120"]
     });
     writeln!(stdin, "{create_req}").unwrap();
     stdin.flush().unwrap();
@@ -99,7 +101,7 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
     let iid = v2["value"]["instanceId"].as_str().unwrap().to_owned();
 
     // Wait briefly then inspect screen over bridge to verify SSH_CONNECTION was stripped from daemon.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     let mut saw_clean = false;
     let mut seq = 3u32;
     while Instant::now() < deadline {
