@@ -1,0 +1,227 @@
+--- a/src/text/inline_flow.rs
++++ b/src/text/inline_flow.rs
+@@ -1,3 +1,7 @@
++// Modified for Tarmac: prevent `hanging_len` from splitting `font_family`-highlighted
++// inline code fragments (`WrapLineFragment::Element`) and keep `WrapFragments::ix_start`
++// aligned with `start` for element fragments.
++
+ use std::{
+     cell::RefCell,
+     ops::Range,
+@@ -1638,13 +1642,56 @@
+ }
+ 
+ fn hanging_len(flow: &FlowItems, ix: usize, end: usize) -> usize {
+-    let Some((_, MeasureItem::Text { text, .. }, item)) = flow.over(&(ix..end)).next() else {
++    let Some((item_ix, MeasureItem::Text { text, .. }, item)) = flow.over(&(ix..end)).next()
++    else {
+         return 0;
+     };
+     if ix == item.start {
+         return 0;
+     }
+-    let rest = &text[ix - item.start..end.min(item.end) - item.start];
++    let local_ix = ix - item.start;
++    let local_end = end.min(item.end) - item.start;
++    if local_ix >= local_end || !text.is_char_boundary(local_ix) || !text.is_char_boundary(local_end)
++    {
++        return 0;
++    }
++    let full_rest = &text[local_ix..local_end];
++    let marks_all: usize = full_rest
++        .chars()
++        .take(2)
++        .take_while(|c| {
++            matches!(
++                c,
++                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\u{201D}' | '\u{2019}'
++            )
++        })
++        .map(char::len_utf8)
++        .sum();
++    let after_all = &full_rest[marks_all..];
++    if after_all.starts_with(|c: char| !c.is_whitespace()) {
++        return 0;
++    }
++    let spaces_all = after_all.bytes().take_while(|&b| b == b' ').count();
++    let probe_end = (local_ix + marks_all + spaces_all)
++        .max(local_ix + 1)
++        .min(local_end);
++    let overlapping = flow
++        .text_ranges(item_ix)
++        .highlights
++        .overlapping(local_ix..probe_end);
++    if overlapping.iter().any(|(range, highlight)| {
++        highlight.font_family.is_some() && range.start <= local_ix && local_ix < range.end
++    }) {
++        return 0;
++    }
++    let scan_end = overlapping
++        .iter()
++        .filter(|(range, highlight)| highlight.font_family.is_some() && range.start > local_ix)
++        .map(|(range, _)| range.start)
++        .min()
++        .unwrap_or(local_ix + marks_all + spaces_all)
++        .min(local_end);
++    let rest = &text[local_ix..scan_end];
+     let marks: usize = rest
+         .chars()
+         .take(2)
+@@ -1660,7 +1707,13 @@
+     if after.starts_with(|c: char| !c.is_whitespace()) {
+         return 0;
+     }
+-    marks + after.len() - after.trim_start_matches(' ').len()
++    if after.is_empty()
++        && scan_end < local_end
++        && text[scan_end..local_end].starts_with(|c: char| !c.is_whitespace())
++    {
++        return 0;
++    }
++    marks + after.bytes().take_while(|&b| b == b' ').count()
+ }
+ 
+ /// How far past its start the first line of a hard line hands the wrapper
+@@ -1740,12 +1793,23 @@
+             self.ix += 1;
+         }
+         // Wrap boundaries fall on character or element starts, so a text
+-        // fragment is split on a char boundary.
+-        if let Some(&WrapLineFragment::Text { text }) = self.fragments.get(self.ix)
+-            && start > self.ix_start
+-        {
+-            self.fragments[self.ix] = WrapLineFragment::text(&text[start - self.ix_start..]);
+-            self.ix_start = start;
++        // fragment is split on a char boundary and an element fragment keeps
++        // `ix_start` aligned with `start` if an offset ever lands inside it.
++        if start > self.ix_start {
++            match self.fragments.get(self.ix) {
++                Some(&WrapLineFragment::Text { text }) => {
++                    self.fragments[self.ix] =
++                        WrapLineFragment::text(&text[start - self.ix_start..]);
++                    self.ix_start = start;
++                }
++                Some(&WrapLineFragment::Element { width, len_utf8 }) => {
++                    let advance = start - self.ix_start;
++                    self.fragments[self.ix] =
++                        WrapLineFragment::element(width, len_utf8.saturating_sub(advance));
++                    self.ix_start = start;
++                }
++                None => {}
++            }
+         }
+     }
+ 
+@@ -3208,4 +3272,112 @@
+             });
+         }
+     }
++
++    #[test]
++    fn inline_code_with_leading_space_and_cjk_wraps_without_panic() {
++        use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
++        use gpui::{Empty, TestApp};
++
++        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
++        let mut window = app.open_window(|_, _| Empty);
++        let style = TextStyle {
++            font_family: BODY.into(),
++            font_size: AbsoluteLength::Pixels(px(14.)),
++            ..Default::default()
++        };
++        let prefix = "修改用户的启动文件时，只有带有";
++        let code = " # tarmac-app";
++        let suffix = "标记的文件才会被撤销，其他软件的配置文件和件数保持不变。";
++        let text = format!("{prefix}{code}{suffix}");
++        let code_start = prefix.len();
++        let code_end = code_start + code.len();
++        let items = vec![MeasureItem::Text {
++            text: text.clone().into(),
++            links: vec![],
++            highlights: vec![(
++                code_start..code_end,
++                InlineHighlight {
++                    font_family: Some(MONO.into()),
++                    font_size_scale: Some(0.875),
++                    ..Default::default()
++                },
++            )],
++        }];
++
++        window.update(|_, window, cx| {
++            let flow = FlowItems::new(&items, px(14.), window.rem_size());
++            let image_sizes = vec![None];
++            let objects = vec![None];
++            for width in (20..=250).map(|n| px(2. * n as f32)) {
++                let ranges = line_ranges(&flow, &image_sizes, &objects, &style, Some(width), window);
++                let mut prev = 0;
++                for r in &ranges {
++                    assert_eq!(r.start, prev, "contiguous lines at {width:?}");
++                    assert!(text.is_char_boundary(r.start), "start char boundary at {width:?}");
++                    assert!(text.is_char_boundary(r.end), "end char boundary at {width:?}");
++                    prev = r.end;
++                }
++                assert_eq!(prev, text.len(), "full coverage at {width:?}");
++                let _ = layout_flow(&items, &[None], &style, Some(width), window, cx);
++            }
++        });
++    }
++
++    #[test]
++    fn prose_punctuation_before_leading_space_inline_code_does_not_split_element() {
++        use super::super::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
++        use gpui::{Empty, TestApp};
++
++        let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
++        let mut window = app.open_window(|_, _| Empty);
++        let style = TextStyle {
++            font_family: BODY.into(),
++            font_size: AbsoluteLength::Pixels(px(14.)),
++            ..Default::default()
++        };
++        let prefix = "这里是一段中文说明，末尾带点.";
++        let code = " # tarmac-app";
++        let suffix = "以及更多中文文本文件与器件说明。";
++        let text = format!("{prefix}{code}{suffix}");
++        let code_start = prefix.len();
++        let code_end = code_start + code.len();
++        let items = vec![MeasureItem::Text {
++            text: text.clone().into(),
++            links: vec![],
++            highlights: vec![(
++                code_start..code_end,
++                InlineHighlight {
++                    font_family: Some(MONO.into()),
++                    font_size_scale: Some(0.875),
++                    ..Default::default()
++                },
++            )],
++        }];
++
++        window.update(|_, window, cx| {
++            let flow = FlowItems::new(&items, px(14.), window.rem_size());
++            let image_sizes = vec![None];
++            let objects = vec![None];
++            let single_element_width =
++                WideMonoTextSystem::width_of(code, MONO, px(14.)) + px(16.);
++            for width in (20..=250).map(|n| px(2. * n as f32)) {
++                let ranges = line_ranges(&flow, &image_sizes, &objects, &style, Some(width), window);
++                for r in &ranges {
++                    assert!(text.is_char_boundary(r.start), "start boundary at {width:?}");
++                    assert!(text.is_char_boundary(r.end), "end boundary at {width:?}");
++                    if width >= single_element_width {
++                        assert!(
++                            !(r.start > code_start && r.start < code_end),
++                            "split inline code at start {r:?} for {width:?}"
++                        );
++                        assert!(
++                            !(r.end > code_start && r.end < code_end),
++                            "split inline code at end {r:?} for {width:?}"
++                        );
++                    }
++                }
++                let _ = layout_flow(&items, &[None], &style, Some(width), window, cx);
++            }
++        });
++    }
+ }

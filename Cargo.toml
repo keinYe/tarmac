@@ -58,6 +58,7 @@ unimplemented = "deny"
 
 [patch.crates-io]
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
+gpui-base = { path = "vendor/gpui-base" }
 vte = { path = "vendor/vte" }
 zed-xim = { path = "vendor/zed-xim" }
 xim-ctext = { path = "vendor/xim-ctext" }
