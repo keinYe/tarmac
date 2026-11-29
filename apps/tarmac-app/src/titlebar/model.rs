@@ -2,8 +2,23 @@
 //! & `panels.test.ts`).
 
 use tarmac_proto::{Provider, RateLimitSource, RateWindow, SessionInfo, SystemSample, UsageScope};
+use tarmac_sys::env::TitlebarStyle;
 
 use crate::time::{format_clock, format_datetime};
+
+pub const TITLEBAR_DRAG_THRESHOLD: f32 = 3.0;
+
+pub fn exceeds_drag_threshold(dx: f32, dy: f32) -> bool {
+    dx * dx + dy * dy >= TITLEBAR_DRAG_THRESHOLD * TITLEBAR_DRAG_THRESHOLD
+}
+
+pub const fn shows_client_window_controls(style: TitlebarStyle, client_decorated: bool) -> bool {
+    match style {
+        TitlebarStyle::WindowsHitTest => true,
+        TitlebarStyle::LinuxClient => client_decorated,
+        TitlebarStyle::MacOsTrafficLights => false,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -570,5 +585,40 @@ mod tests {
         assert_eq!(m.mem_tone, Some(Tone::Danger));
         assert_eq!(m.net.as_deref(), Some("↓1.5M ↑ 85K"));
         assert!(m.detail.contains("CPU 90%（8 核）"));
+    }
+
+    #[test]
+    fn titlebar_drag_threshold_and_window_controls_visibility() {
+        assert!(!exceeds_drag_threshold(0.0, 0.0));
+        assert!(!exceeds_drag_threshold(2.9, 0.0));
+        assert!(!exceeds_drag_threshold(2.0, 2.0)); // 8 < 9
+        assert!(exceeds_drag_threshold(3.0, 0.0));
+        assert!(exceeds_drag_threshold(0.0, -3.0));
+        assert!(exceeds_drag_threshold(2.2, 2.2)); // 9.68 >= 9
+
+        assert!(shows_client_window_controls(
+            TitlebarStyle::WindowsHitTest,
+            true
+        ));
+        assert!(shows_client_window_controls(
+            TitlebarStyle::WindowsHitTest,
+            false
+        ));
+        assert!(shows_client_window_controls(
+            TitlebarStyle::LinuxClient,
+            true
+        ));
+        assert!(!shows_client_window_controls(
+            TitlebarStyle::LinuxClient,
+            false
+        ));
+        assert!(!shows_client_window_controls(
+            TitlebarStyle::MacOsTrafficLights,
+            true
+        ));
+        assert!(!shows_client_window_controls(
+            TitlebarStyle::MacOsTrafficLights,
+            false
+        ));
     }
 }

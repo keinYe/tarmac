@@ -3,14 +3,22 @@
 
 pub mod model;
 
-use gpui::{AnyElement, AnyView, App, Context, MouseButton, Render, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, AnyView, App, Context, MouseButton, Render, Window, WindowControlArea, div,
+    prelude::*, px, svg,
+};
+use tarmac_sys::env::TitlebarStyle;
 
 use crate::app::TarmacAppView;
 use crate::remote::config::LOCAL_HOST;
+use crate::sidebar::icons;
 use crate::state::ConnectionState;
 use crate::theme;
 use crate::time::{format_clock, now_ms};
-use model::{Tone, system_model, token_usage_model, visible_stats};
+use model::{
+    Tone, exceeds_drag_threshold, shows_client_window_controls, system_model, token_usage_model,
+    visible_stats,
+};
 
 struct TextTooltip(String);
 
@@ -40,31 +48,44 @@ fn text_tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'st
 
 fn window_control_button(
     id: &'static str,
-    label: &'static str,
+    icon_path: &'static str,
     hover_bg: u32,
     hover_fg: u32,
+    area: WindowControlArea,
+    style: TitlebarStyle,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     div()
         .id(id)
+        .group(id)
         .flex()
         .items_center()
         .justify_center()
-        .w(px(24.0))
-        .h(px(20.0))
-        .rounded(px(4.0))
-        .text_size(px(12.0))
-        .text_color(theme::color(theme::DIM))
+        .w(px(36.0))
+        .h_full()
         .cursor_pointer()
-        .hover(move |s| {
-            s.bg(theme::color(hover_bg))
-                .text_color(theme::color(hover_fg))
+        .hover(move |s| s.bg(theme::color(hover_bg)))
+        // On Windows, `WindowControlArea` drives native non-client hit testing (including
+        // Snap Layouts and maximize/restore toggle); stopping propagation or handling clicks
+        // in GPUI would swallow `WM_NCLBUTTONDOWN` / `WM_NCLBUTTONUP`.
+        .when(style == TitlebarStyle::WindowsHitTest, |el| {
+            el.window_control_area(area)
         })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
+        .when(style == TitlebarStyle::LinuxClient, |el| {
+            el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(on_click)
         })
-        .on_click(on_click)
-        .child(label)
+        .child(
+            svg()
+                .path(icon_path)
+                .size(px(12.0))
+                .flex_shrink_0()
+                .text_color(theme::color(theme::DIM))
+                .group_hover(id, move |s| s.text_color(theme::color(hover_fg))),
+        )
         .into_any_element()
 }
 
@@ -255,7 +276,14 @@ pub fn render(
         }
     }
 
-    let mut right = div()
+    let style = tarmac_sys::env::titlebar_style();
+    let client_decorated = matches!(
+        window.window_decorations(),
+        gpui::Decorations::Client { .. }
+    );
+    let show_controls = shows_client_window_controls(style, client_decorated);
+
+    let mut right_stats = div()
         .flex()
         .flex_row()
         .items_center()
@@ -302,24 +330,109 @@ pub fn render(
             metrics = push_sep(metrics, &mut any_metric).child(net);
         }
         if any_metric {
-            right = right.child(metrics.when(!s.detail.is_empty(), |el| {
+            right_stats = right_stats.child(metrics.when(!s.detail.is_empty(), |el| {
                 el.tooltip(text_tooltip(s.detail))
             }));
             if clock.is_some() {
-                right = right.child(div().text_color(theme::color(theme::FAINT)).child(" ｜ "));
+                right_stats =
+                    right_stats.child(div().text_color(theme::color(theme::FAINT)).child(" ｜ "));
             }
         }
     }
     if let Some(c) = clock {
-        right = right.child(div().text_color(theme::color(theme::TEXT)).child(c));
+        right_stats = right_stats.child(div().text_color(theme::color(theme::TEXT)).child(c));
     }
+
+    let drag_area = div()
+        .id("titlebar-drag")
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .window_control_area(WindowControlArea::Drag)
+        .when(style != TitlebarStyle::WindowsHitTest, |el| {
+            el.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, _| {
+                    if !window.default_prevented() {
+                        this.titlebar_drag_origin = Some(event.position);
+                    }
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, _| {
+                this.titlebar_drag_origin = None;
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.titlebar_drag_origin = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.titlebar_drag_origin = None;
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.titlebar_drag_origin = None;
+                        return;
+                    }
+                    if let Some(origin) = this.titlebar_drag_origin
+                        && exceeds_drag_threshold(
+                            (event.position.x - origin.x).as_f32(),
+                            (event.position.y - origin.y).as_f32(),
+                        )
+                    {
+                        this.titlebar_drag_origin = None;
+                        cx.stop_active_drag(window);
+                        window.start_window_move();
+                    }
+                }),
+            )
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, _| {
+                    if event.click_count() == 2 {
+                        this.titlebar_drag_origin = None;
+                        match style {
+                            TitlebarStyle::LinuxClient => window.zoom_window(),
+                            TitlebarStyle::MacOsTrafficLights => window.titlebar_double_click(),
+                            TitlebarStyle::WindowsHitTest => {}
+                        }
+                    }
+                }),
+            )
+            .when(
+                style == TitlebarStyle::LinuxClient && client_decorated,
+                |el| {
+                    el.on_mouse_down(MouseButton::Right, |event, window, _| {
+                        window.show_window_menu(event.position);
+                    })
+                },
+            )
+        })
+        .child(left)
+        .child(right_stats);
 
     let mute_label = if state.notifications_muted {
         "静音"
     } else {
         "通知"
     };
-    right = right
+    let right_controls = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h_full()
+        .font_family(theme::FONT_MONO)
+        .text_color(theme::color(theme::DIM))
+        .whitespace_nowrap()
         .child(div().text_color(theme::color(theme::FAINT)).child(" ｜ "))
         .child(
             div()
@@ -339,7 +452,8 @@ pub fn render(
                     theme::DIM
                 }))
                 .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
                     cx.stop_propagation();
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -347,39 +461,58 @@ pub fn render(
                 }))
                 .child(mute_label),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .pl(px(6.0))
-                .child(window_control_button(
-                    "titlebar-win-min",
-                    "─",
-                    theme::LINE,
-                    theme::TEXT,
-                    |_, window, _| window.minimize_window(),
-                ))
-                .child(window_control_button(
-                    "titlebar-win-max",
-                    if window.is_maximized() { "❐" } else { "□" },
-                    theme::LINE,
-                    theme::TEXT,
-                    |_, window, _| window.zoom_window(),
-                ))
-                .child(window_control_button(
-                    "titlebar-win-close",
-                    "×",
-                    theme::USAGE_DANGER,
-                    theme::TEXT,
-                    cx.listener(|this, _, window, cx| {
-                        if this.should_close_window(window, cx) {
-                            window.remove_window();
-                        }
-                    }),
-                )),
-        );
+        .when(show_controls, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h_full()
+                    .pl(px(8.0))
+                    .child(window_control_button(
+                        "titlebar-win-min",
+                        icons::WIN_MIN,
+                        theme::LINE,
+                        theme::TEXT,
+                        WindowControlArea::Min,
+                        style,
+                        |_, window, _| window.minimize_window(),
+                    ))
+                    .child(window_control_button(
+                        "titlebar-win-max",
+                        if window.is_maximized() {
+                            icons::WIN_RESTORE
+                        } else {
+                            icons::WIN_MAX
+                        },
+                        theme::LINE,
+                        theme::TEXT,
+                        WindowControlArea::Max,
+                        style,
+                        |_, window, _| window.zoom_window(),
+                    ))
+                    .child(window_control_button(
+                        "titlebar-win-close",
+                        icons::WIN_CLOSE,
+                        theme::USAGE_DANGER,
+                        theme::TEXT,
+                        WindowControlArea::Close,
+                        style,
+                        cx.listener(|this, _, window, cx| {
+                            if this.should_close_window(window, cx) {
+                                window.remove_window();
+                            }
+                        }),
+                    )),
+            )
+        });
+
+    let left_pad = if style == TitlebarStyle::MacOsTrafficLights {
+        px(76.0)
+    } else {
+        px(16.0)
+    };
+    let right_pad = if show_controls { px(0.0) } else { px(16.0) };
 
     div()
         .flex()
@@ -387,19 +520,13 @@ pub fn render(
         .items_center()
         .justify_between()
         .h(px(theme::TITLEBAR_HEIGHT))
-        .px(px(16.0))
+        .pl(left_pad)
+        .pr(right_pad)
         .bg(theme::color(theme::BG))
         .border_b_1()
         .border_color(theme::color(theme::EDGE))
         .text_size(px(12.0))
-        .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 2 {
-                window.zoom_window();
-            } else {
-                window.start_window_move();
-            }
-        })
-        .child(left)
-        .child(right)
+        .child(drag_area)
+        .child(right_controls)
         .into_any_element()
 }

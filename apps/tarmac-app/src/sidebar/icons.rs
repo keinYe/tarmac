@@ -9,8 +9,12 @@ pub(crate) const BRANCH: &str = "icons/branch.svg";
 pub(crate) const FOLDER: &str = "icons/folder.svg";
 pub(crate) const FOLDER_OPEN: &str = "icons/folder-open.svg";
 pub(crate) const FILE: &str = "icons/file.svg";
+pub(crate) const WIN_MIN: &str = "icons/win-min.svg";
+pub(crate) const WIN_MAX: &str = "icons/win-max.svg";
+pub(crate) const WIN_RESTORE: &str = "icons/win-restore.svg";
+pub(crate) const WIN_CLOSE: &str = "icons/win-close.svg";
 
-// Embed the sidebar artwork so it is available in every package.
+// Embed the sidebar and titlebar artwork so it is available in every package.
 const ICONS: &[(&str, &[u8])] = &[
     (BRANCH, include_bytes!("../../assets/icons/branch.svg")),
     (FOLDER, include_bytes!("../../assets/icons/folder.svg")),
@@ -19,6 +23,16 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/folder-open.svg"),
     ),
     (FILE, include_bytes!("../../assets/icons/file.svg")),
+    (WIN_MIN, include_bytes!("../../assets/icons/win-min.svg")),
+    (WIN_MAX, include_bytes!("../../assets/icons/win-max.svg")),
+    (
+        WIN_RESTORE,
+        include_bytes!("../../assets/icons/win-restore.svg"),
+    ),
+    (
+        WIN_CLOSE,
+        include_bytes!("../../assets/icons/win-close.svg"),
+    ),
     (
         brand_path(Brand::Claude),
         include_bytes!("../../assets/icons/claude.svg"),

@@ -84,6 +84,7 @@ fn main() {
                         ..Default::default()
                     }),
                     app_id: Some("tarmac".to_owned()),
+                    app_owns_titlebar_drag: true,
                     window_decorations: Some(WindowDecorations::Client),
                     window_min_size: Some(size(px(640.0), px(420.0))),
                     ..Default::default()

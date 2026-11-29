@@ -83,6 +83,7 @@ pub struct TarmacAppView {
     notify_click_tx: mpsc::UnboundedSender<String>,
     allow_quit: bool,
     exit_pending: bool,
+    pub(crate) titlebar_drag_origin: Option<gpui::Point<gpui::Pixels>>,
     pub files_ui: files::ui::FilesUi,
     _pump: Task<()>,
     _remote_pump: Task<()>,
@@ -205,6 +206,7 @@ impl TarmacAppView {
             notify_click_tx,
             allow_quit: false,
             exit_pending: false,
+            titlebar_drag_origin: None,
             files_ui: {
                 // Previews left by an App that did not exit cleanly.
                 files::local::clean_previews(

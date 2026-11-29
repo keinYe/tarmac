@@ -92,3 +92,48 @@ pub async fn wait_shutdown_signal() {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
+
+/// Platform convention for custom titlebar dragging, double-clicking and window controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitlebarStyle {
+    /// Linux (X11/Wayland): client-drawn buttons driven by click handlers, drag via
+    /// `start_window_move`, double-click via `zoom_window`.
+    LinuxClient,
+    /// Windows: drag area & control buttons use `WindowControlArea` hit-testing so Windows
+    /// handles drag, Snap Layouts, maximize/restore toggle, and `WM_CLOSE` natively.
+    WindowsHitTest,
+    /// macOS: system traffic lights on the left, drag via `start_window_move`, double-click
+    /// via `titlebar_double_click`.
+    MacOsTrafficLights,
+}
+
+/// Returns the titlebar interaction strategy for the current target platform.
+pub const fn titlebar_style() -> TitlebarStyle {
+    #[cfg(windows)]
+    {
+        TitlebarStyle::WindowsHitTest
+    }
+    #[cfg(target_os = "macos")]
+    {
+        TitlebarStyle::MacOsTrafficLights
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        TitlebarStyle::LinuxClient
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titlebar_style_matches_target_platform() {
+        #[cfg(windows)]
+        assert_eq!(titlebar_style(), TitlebarStyle::WindowsHitTest);
+        #[cfg(target_os = "macos")]
+        assert_eq!(titlebar_style(), TitlebarStyle::MacOsTrafficLights);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert_eq!(titlebar_style(), TitlebarStyle::LinuxClient);
+    }
+}
