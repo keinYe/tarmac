@@ -17,7 +17,7 @@
 ## 功能
 
 - **真终端，多会话**：每个会话是独立的 PTY，键盘、颜色、粘贴和鼠标原样交给 agent。切换会话不重启进程，也不从头回放；同一目录可以并行运行多个 agent。
-- **状态一眼可见**：左栏按目录分组，显示工作中、等待输入、空闲、等待授权等状态，以及最后一条输入；后台会话有新内容时显示未读。
+- **会话状态**一目了然。左栏按目录分组，显示当前 Git 分支、agent 图标、最后一条输入和会话状态。后台会话有新内容时显示未读。
 - **用量与额度**：标题栏显示当前会话的 token 用量和账户额度（各家支持范围见下表），悬停查看明细。
 - **会话恢复**：窗口断线后可重连仍在运行的会话。daemon 重启后可在原目录新开 Shell，或在条件满足时续接 Claude Code、Codex 对话。
 - **桌面通知**：后台会话等待输入或授权时弹出通知，点击通知切回会话。
@@ -43,15 +43,17 @@ Shell 和其他命令行程序也可以在 Tarmac 中运行，只是不显示 ag
 | --- | --- |
 | Linux x64 | Ubuntu 24.04 |
 | Windows 11 x64 | PowerShell 与 OpenSSH 客户端 |
-| macOS | 构建验证中，待真机验收 |
+| macOS | CI 编译与单测检查 |
 
 ## 安装
 
-当前源码是 Rust 开发版。已发布的 0.2.x 下载及对应说明见 [Releases](https://github.com/keinYe/tarmac/releases)。
+`main` 分支是基于 Rust 和 GPUI 的 `0.3.0-dev` 开发版。使用以下步骤构建 Rust 版，或下载已发布的 `0.2.0` 预览版。 [下载 0.2.0](https://github.com/keinYe/tarmac/releases/tag/v0.2.0)
+
+从 `0.2.0` 升级前，先保存旧版会话中的工作并退出旧版。Rust 版沿用项目和会话记录，安装目录变更时可通过接入卡片更新 hooks。 [升级与卸载](docs/tarmac-guide.md#安装与升级)
 
 ### 从源码构建
 
-编译需要 `rust-toolchain.toml` 所列的工具链。安装包脚本与 PTY 测试夹具使用 Node.js 24。
+编译需要 Rust stable（最低 1.100）。打包脚本与 PTY 测试夹具只使用 Node.js 24 的内置模块。
 
 #### Linux x64
 
@@ -62,11 +64,11 @@ cargo build --locked --release -p tarmac -p tarmac-app
 node scripts/package-rust.mjs --platform linux
 ```
 
-在 `dist/package/` 用 apt 安装生成的 `.deb`，从应用菜单打开 Tarmac。也可以解压 `.tar.gz` 后运行包内的 `tarmac-app`。
+从仓库根目录运行 `sudo apt install ./dist/package/Tarmac-0.3.0-dev-linux-x64.deb`，再从应用菜单打开 Tarmac。也可以解压同目录下的 `.tar.gz` 后运行包内的 `tarmac-app`。
 
 #### Windows 11 x64
 
-安装 Visual Studio C++ 构建工具与带 `fxc.exe` 的 Windows SDK。先从 Linux 构建产物取得 `tarmac-linux-x64`，供 Windows 安装包向 Linux 远程主机推送同版本程序。
+安装 Visual Studio C++ 构建工具与带 `fxc.exe` 的 Windows SDK。在本机找不到 `fxc.exe` 时，将 PowerShell 的 `$env:GPUI_FXC_PATH` 设为其完整路径。需要向 Linux 远程主机推送同版本 CLI 时，从 Linux 端 `dist/package/` 复制 `tarmac-linux-x64` 并传给打包脚本。
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
@@ -74,7 +76,7 @@ cargo build --locked --release --target x86_64-pc-windows-msvc -p tarmac -p tarm
 node scripts/package-rust.mjs --platform windows --linux-tarmac "C:/path/to/tarmac-linux-x64"
 ```
 
-运行 `dist/package/Tarmac-win32-x64/tarmac-app.exe`。需要安装器时，用 Inno Setup 的 `ISCC.exe` 编译 `dist/package/` 下生成的 `.iss`。
+只使用本机会话时，打包命令可以省略 `--linux-tarmac` 参数。运行 `dist/package/Tarmac-win32-x64/tarmac-app.exe`。需要安装器时，用 Inno Setup 的 `ISCC.exe` 编译 `dist/package/` 下生成的 `.iss`。
 
 ## 快速开始
 
@@ -110,7 +112,7 @@ cargo build --locked -p tarmac
 cargo run --locked -p tarmac-app
 ```
 
-Linux 安装包可用 `node scripts/smoke-rust-package.mjs` 检查。
+Linux 打包后运行 `node scripts/smoke-rust-package.mjs` 检查安装包。GitHub Actions 的 `Release` 工作流手动运行时会构建 Linux 与 Windows 安装包，并在 Intel 和 Apple Silicon macOS 上运行单测和构建检查。 [构建记录](https://github.com/keinYe/tarmac/actions/workflows/release.yml)
 
 | 目录 | 内容 |
 | --- | --- |
