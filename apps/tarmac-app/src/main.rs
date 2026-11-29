@@ -15,7 +15,7 @@ mod time;
 mod titlebar;
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations,
@@ -48,10 +48,7 @@ fn font_dir() -> PathBuf {
             return mac_res;
         }
     }
-    PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/fonts"
-    ))
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts")
 }
 
 fn load_fonts(cx: &mut App) {
