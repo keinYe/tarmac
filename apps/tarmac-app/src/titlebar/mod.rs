@@ -106,6 +106,7 @@ fn opt_tone_color(tone: Option<Tone>) -> u32 {
 
 pub fn render(
     state: &crate::state::AppState,
+    dashboard_open: bool,
     window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
@@ -424,6 +425,13 @@ pub fn render(
     } else {
         "通知"
     };
+    let usage_dashboard_label = if window.viewport_size().width.as_f32() < 820.0 {
+        if dashboard_open { "返回" } else { "统计" }
+    } else if dashboard_open {
+        "← 返回会话"
+    } else {
+        "▥ 用量统计"
+    };
     let right_controls = div()
         .flex()
         .flex_row()
@@ -433,6 +441,34 @@ pub fn render(
         .font_family(theme::FONT_MONO)
         .text_color(theme::color(theme::DIM))
         .whitespace_nowrap()
+        .child(div().text_color(theme::color(theme::FAINT)).child(" ｜ "))
+        .child(
+            div()
+                .id("titlebar-usage-dashboard")
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(5.0))
+                .bg(theme::color(if dashboard_open {
+                    theme::RAISE
+                } else {
+                    theme::ACCENT
+                }))
+                .text_size(px(11.0))
+                .text_color(theme::color(if dashboard_open {
+                    theme::TEXT
+                } else {
+                    theme::BG
+                }))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_usage_dashboard(window, cx);
+                }))
+                .child(usage_dashboard_label),
+        )
         .child(div().text_color(theme::color(theme::FAINT)).child(" ｜ "))
         .child(
             div()

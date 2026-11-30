@@ -269,6 +269,11 @@ pub enum DaemonCommand {
         ticket: u64,
         request: Request,
     },
+    #[allow(dead_code)] // Consumed by the dashboard view in Goal A5.
+    UsageRequest {
+        ticket: u64,
+        request: Request,
+    },
     ShutdownLegacy,
     RequestExit,
     ConfirmExitSessions,
@@ -281,6 +286,7 @@ pub enum DaemonCommand {
 pub enum DaemonUpdate {
     Connecting,
     Connected,
+    UsageCapability(bool),
     Reconnecting(String),
     LegacyDaemon(String),
     SessionList(Vec<SessionInfo>),
@@ -300,6 +306,10 @@ pub enum DaemonUpdate {
     FileResult {
         ticket: u64,
         result: FileResult,
+    },
+    UsageResult {
+        ticket: u64,
+        result: Result<serde_json::Value, ClientError>,
     },
     PromptExitSessions,
     PromptExitUnavailable(String),
@@ -369,6 +379,7 @@ async fn connect_and_handshake(
         AsyncClient,
         mpsc::UnboundedReceiver<ServerEvent>,
         Vec<SessionInfo>,
+        bool,
     ),
     ConnectOutcome,
 > {
@@ -440,7 +451,7 @@ async fn connect_and_handshake(
         }
     };
 
-    if let Err(err) = client
+    let registered = match client
         .request(
             Request::DesktopRegister {
                 app_id: Some(app_id.to_owned()),
@@ -449,11 +460,20 @@ async fn connect_and_handshake(
         )
         .await
     {
-        client.close();
-        return Err(classify_handshake_error(err));
-    }
+        Ok(value) => result_as::<tarmac_proto::DesktopRegistered>(value).ok(),
+        Err(err) => {
+            client.close();
+            return Err(classify_handshake_error(err));
+        }
+    };
 
-    Ok((client, events, sessions))
+    Ok((
+        client,
+        events,
+        sessions,
+        registered
+            .is_some_and(|v| v.usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION)),
+    ))
 }
 
 fn classify_handshake_error(err: ClientError) -> ConnectOutcome {
@@ -501,14 +521,21 @@ async fn run_bridge(
             break;
         }
         match connect_and_handshake(&data_dir, &app_id).await {
-            Ok((client, mut events, sessions)) => {
+            Ok((client, mut events, sessions, usage_supported)) => {
                 machine.on_connect_outcome(ConnectOutcome::Ready);
                 let _ = upd_tx.send(DaemonUpdate::Connected);
+                let _ = upd_tx.send(DaemonUpdate::UsageCapability(usage_supported));
                 let _ = upd_tx.send(DaemonUpdate::SessionList(sessions));
 
-                let disconnected =
-                    run_connected_session(&client, &mut events, &mut cmd_rx, &upd_tx, &mut machine)
-                        .await;
+                let disconnected = run_connected_session(
+                    &client,
+                    usage_supported,
+                    &mut events,
+                    &mut cmd_rx,
+                    &upd_tx,
+                    &mut machine,
+                )
+                .await;
                 client.close();
                 if machine.quitting {
                     break;
@@ -568,6 +595,7 @@ async fn run_bridge(
 
 async fn run_connected_session(
     client: &AsyncClient,
+    usage_supported: bool,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<DaemonCommand>,
     upd_tx: &mpsc::UnboundedSender<DaemonUpdate>,
@@ -653,6 +681,18 @@ async fn run_connected_session(
                                 .await
                                 .map_err(FileError::from);
                             let _ = file_tx.send(DaemonUpdate::FileResult { ticket, result });
+                        });
+                    }
+                    DaemonCommand::UsageRequest { ticket, request } => {
+                        let usage_client = client.clone();
+                        let usage_tx = upd_tx.clone();
+                        tokio::spawn(async move {
+                            let result = if usage_supported {
+                                usage_client.request(request, CONNECT_TIMEOUT).await
+                            } else {
+                                Err(ClientError::Daemon("不支持用量统计".to_owned()))
+                            };
+                            let _ = usage_tx.send(DaemonUpdate::UsageResult { ticket, result });
                         });
                     }
                     DaemonCommand::ShutdownLegacy => {}
@@ -1068,6 +1108,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn daemon_bridge_routes_supported_usage_requests() {
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("usage-daemon");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let addr = endpoint_path(
+            &data_dir.to_string_lossy(),
+            Platform::current(),
+            &tarmac_sys::env::current_user(),
+        )
+        .unwrap();
+        let tok = "0123456789abcdef".repeat(4);
+        if tarmac_proto::token_required(Platform::current()) {
+            tarmac_sys::files::write_token(&data_dir, &tok).unwrap();
+        }
+        let mut listener = LocalListener::bind(&addr).await.unwrap();
+        let server = tokio::spawn(async move {
+            let mut stream = listener.accept().await.unwrap();
+            let mut decoder = FrameDecoder::<RequestFrame>::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                while let Some(frame) = decoder.next_frame() {
+                    let req = frame.unwrap();
+                    let (value, done) = match req.request {
+                        Request::Auth { .. } => (Value::Null, false),
+                        Request::List => (
+                            serde_json::to_value(Vec::<SessionInfo>::new()).unwrap(),
+                            false,
+                        ),
+                        Request::DesktopRegister { .. } => (
+                            serde_json::json!({"desktops": 1, "usageStatsVersion": tarmac_proto::USAGE_STATS_VERSION}),
+                            false,
+                        ),
+                        Request::UsageProjects { .. } => {
+                            (serde_json::json!({"items": ["/workspace/a"]}), true)
+                        }
+                        _ => (Value::Null, false),
+                    };
+                    let line =
+                        encode_frame(&ServerFrame::Result(ResultFrame::success(req.id, value)))
+                            .unwrap();
+                    stream.write_all(&line).await.unwrap();
+                    stream.flush().await.unwrap();
+                    if done {
+                        return;
+                    }
+                }
+                let n = stream.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    return;
+                }
+                decoder.feed(&chunk[..n]);
+            }
+        });
+
+        let (bridge, mut updates) = DaemonBridge::start(data_dir);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut supported = false;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(DaemonUpdate::UsageCapability(value))) =
+                tokio::time::timeout(Duration::from_secs(1), updates.recv()).await
+            {
+                supported = value;
+                break;
+            }
+        }
+        assert!(supported);
+        bridge.send(DaemonCommand::UsageRequest {
+            ticket: 12,
+            request: Request::UsageProjects { after: None },
+        });
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(DaemonUpdate::UsageResult { ticket: 12, result }) = updates.recv().await
+                {
+                    break result;
+                }
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result["items"][0], "/workspace/a");
+        drop(bridge);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn daemon_bridge_handshakes_and_completes_confirmed_exit() {
         let tmp = tempdir().unwrap();
         let data_dir = tmp.path().join("d2");
@@ -1126,6 +1253,7 @@ mod tests {
 
         let (bridge, mut upd_rx) = DaemonBridge::start(data_dir);
         let mut got_connected = false;
+        let mut legacy_usage_rejected = false;
         let mut prompted = false;
         let mut quit = false;
         while let Ok(Some(upd)) = tokio::time::timeout(Duration::from_secs(3), upd_rx.recv()).await
@@ -1133,6 +1261,14 @@ mod tests {
             match upd {
                 DaemonUpdate::Connected => got_connected = true,
                 DaemonUpdate::SessionList(_) if got_connected => {
+                    bridge.send(DaemonCommand::UsageRequest {
+                        ticket: 55,
+                        request: Request::UsageProjects { after: None },
+                    });
+                }
+                DaemonUpdate::UsageCapability(false) => {}
+                DaemonUpdate::UsageResult { ticket: 55, result } => {
+                    legacy_usage_rejected = matches!(result, Err(ClientError::Daemon(message)) if message == "不支持用量统计");
                     bridge.send(DaemonCommand::RequestExit);
                 }
                 DaemonUpdate::PromptExitSessions => {
@@ -1147,7 +1283,7 @@ mod tests {
             }
         }
         server.await.unwrap();
-        assert!(got_connected && prompted && quit);
+        assert!(got_connected && legacy_usage_rejected && prompted && quit);
     }
 
     #[test]

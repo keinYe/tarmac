@@ -14,6 +14,7 @@ mod terminal;
 mod theme;
 mod time;
 mod titlebar;
+mod usage_dashboard;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};

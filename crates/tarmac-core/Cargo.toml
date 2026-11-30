@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util"] }
 sha2.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 # Project file service (spec section 14.6): watching, ignore rules, search.
 notify = "8.2"
 ignore = "0.4.35"

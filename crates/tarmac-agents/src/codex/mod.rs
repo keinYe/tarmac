@@ -18,12 +18,15 @@ mod rollout;
 mod time;
 mod usage;
 
+pub(crate) use rollout::root_thread;
 pub use rollout::{
     CodexRolloutTracker, RolloutActivity, RolloutBinding, RolloutFile, RolloutIndex, RolloutPrompt,
     RolloutRun, RolloutTurn, START_AFTER_MS, START_BEFORE_MS, SUBMIT_WINDOW_MS, TurnKind,
     bind_rollouts, is_rollout_path, parse_rollout_meta, parse_rollout_prompt, parse_rollout_turn,
     rollout_activity,
 };
+pub(crate) use time::parse_iso;
+pub(crate) use usage::rollout_usage_counts;
 pub use usage::{HookUsage, RolloutUsage};
 
 /// The events Tarmac installs (v3 `config.ts`).

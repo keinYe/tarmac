@@ -85,7 +85,13 @@ fn ids_increase_and_results_match_by_id_while_events_queue() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(registered, DesktopRegistered { desktops: 1 });
+    assert_eq!(
+        registered,
+        DesktopRegistered {
+            desktops: 1,
+            usage_stats_version: None
+        }
+    );
     assert_eq!(client.next_event().unwrap(), resync());
     let stream = client.into_inner();
     let ids: Vec<String> = stream

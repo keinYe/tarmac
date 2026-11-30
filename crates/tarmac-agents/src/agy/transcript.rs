@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tarmac_proto::{Provider, TokenUsage};
 
+use crate::usage::history::{HistorySource, UsageCounts};
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
 
 const FILE_NAME: &str = "transcript_full.jsonl";
@@ -49,17 +50,10 @@ fn matches_session(file: &Path, session_id: &str) -> bool {
         && name(conversation) == Some(session_id)
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Counts {
-    input: u64,
-    output: u64,
-    cache_read: u64,
-}
-
 /// What the lines read so far say: one entry per planner step, or the first failure.
 #[derive(Debug, Default)]
 struct Steps {
-    steps: HashMap<u64, Counts>,
+    steps: HashMap<u64, UsageCounts>,
     failure: Option<String>,
 }
 
@@ -93,40 +87,17 @@ impl Steps {
             Ok(_) => return Ok(()),
             Err(_) => return Err("无法解析 token 记录".into()),
         };
-        if row.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE")
-            || row.get("source").and_then(Value::as_str) != Some("MODEL")
-            || !["input_tokens", "output_tokens", "cache_read_tokens"]
-                .iter()
-                .any(|key| row.contains_key(*key))
-        {
-            return Ok(());
+        if let Some((step, counts)) = planner_usage(&row).map_err(|error| error.to_string())? {
+            self.steps.insert(step, counts);
         }
-        let step = row
-            .get("step_index")
-            .and_then(Value::as_u64)
-            .filter(|step| *step <= SAFE_INTEGER)
-            .ok_or("token 记录缺少步骤序号")?;
-        let counts = (|| -> Result<Counts, UsageError> {
-            let cache_read = optional_count(&row, "cache_read_tokens")?;
-            let input = add(optional_count(&row, "input_tokens")?, cache_read)?;
-            let output = optional_count(&row, "output_tokens")?;
-            add(input, output)?;
-            Ok(Counts {
-                input,
-                output,
-                cache_read,
-            })
-        })()
-        .map_err(|error| error.to_string())?;
-        self.steps.insert(step, counts);
         Ok(())
     }
 
-    fn totals(&self) -> Result<Option<Counts>, UsageError> {
+    fn totals(&self) -> Result<Option<UsageCounts>, UsageError> {
         if self.steps.is_empty() {
             return Ok(None);
         }
-        let mut totals = Counts::default();
+        let mut totals = UsageCounts::default();
         for step in self.steps.values() {
             totals.input = add(totals.input, step.input)?;
             totals.output = add(totals.output, step.output)?;
@@ -135,6 +106,37 @@ impl Steps {
         add(totals.input, totals.output)?;
         Ok(Some(totals))
     }
+}
+
+pub(crate) fn planner_usage(
+    row: &serde_json::Map<String, Value>,
+) -> Result<Option<(u64, UsageCounts)>, UsageError> {
+    if row.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE")
+        || row.get("source").and_then(Value::as_str) != Some("MODEL")
+        || !["input_tokens", "output_tokens", "cache_read_tokens"]
+            .iter()
+            .any(|key| row.contains_key(*key))
+    {
+        return Ok(None);
+    }
+    let step = row
+        .get("step_index")
+        .and_then(Value::as_u64)
+        .filter(|step| *step <= SAFE_INTEGER)
+        .ok_or_else(|| UsageError::Invalid("token 记录缺少步骤序号".into()))?;
+    let cache_read = optional_count(row, "cache_read_tokens")?;
+    let input = add(optional_count(row, "input_tokens")?, cache_read)?;
+    let output = optional_count(row, "output_tokens")?;
+    add(input, output)?;
+    Ok(Some((
+        step,
+        UsageCounts {
+            input,
+            output,
+            cache_read,
+            cache_write: 0,
+        },
+    )))
 }
 
 /// Reads one conversation's transcript for one observed run.
@@ -193,5 +195,18 @@ impl UsageReader for TranscriptReader {
             scope: None,
             rate_limits: None,
         }))
+    }
+
+    fn history_source(&self) -> Option<HistorySource> {
+        if self.steps.failure.is_some() {
+            return None;
+        }
+        let file = self.tail.file();
+        HistorySource::new(
+            Provider::Agy,
+            file.ancestors().nth(4)?,
+            file,
+            &self.session_id,
+        )
     }
 }

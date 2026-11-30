@@ -126,6 +126,12 @@ fn time(row: &Map<String, Value>, key: &str) -> Option<i64> {
     text(row, key).and_then(parse_iso)
 }
 
+pub(crate) fn root_thread(meta: &Map<String, Value>) -> bool {
+    !meta.contains_key("parent_thread_id")
+        && !meta.contains_key("forked_from_id")
+        && !object(meta.get("source")).is_some_and(|source| source.contains_key("subagent"))
+}
+
 /// The first line of a rollout when it names a top-level interactive TUI thread: review/guardian
 /// and other subagent threads carry a subagent source or a parent thread and are never candidates.
 pub fn parse_rollout_meta(line: &str, home: &Path, file: &Path) -> Option<RolloutFile> {
@@ -133,9 +139,7 @@ pub fn parse_rollout_meta(line: &str, home: &Path, file: &Path) -> Option<Rollou
     let meta = object(row.get("payload"))?;
     if text(&row, "type") != Some("session_meta")
         || text(meta, "originator") != Some("codex-tui")
-        || meta.contains_key("parent_thread_id")
-        || meta.contains_key("forked_from_id")
-        || object(meta.get("source")).is_some_and(|source| source.contains_key("subagent"))
+        || !root_thread(meta)
     {
         return None;
     }

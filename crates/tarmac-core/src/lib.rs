@@ -13,6 +13,7 @@ pub mod server;
 pub mod session;
 pub mod time;
 pub mod uploads;
+pub mod usage;
 pub mod workspace;
 
 pub use history::{AcceptOutcome, HistoryStore, SyncMode};

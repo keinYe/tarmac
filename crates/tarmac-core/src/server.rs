@@ -38,6 +38,7 @@ use crate::registry::{RegistryStore, load_registry};
 use crate::session::{DaemonServices, SessionContext};
 use crate::time::now_ms;
 use crate::uploads::UploadStore;
+use crate::usage::{UsageCollector, UsageStats};
 use crate::workspace::inspect_directories;
 
 const MAX_IN_FLIGHT_REQUESTS: usize = 32;
@@ -76,6 +77,7 @@ pub struct Daemon {
     socket_path: String,
     token: Option<String>,
     services: Arc<DaemonServices>,
+    usage_stats: UsageStats,
     registry: Arc<RegistryStore>,
     state: StdMutex<DaemonLifecycle>,
     in_flight_creates: StdMutex<HashSet<u64>>,
@@ -99,6 +101,7 @@ struct DaemonLifecycle {
     probe_task: Option<JoinHandle<()>>,
     persist_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
+    usage_task: Option<JoinHandle<()>>,
 }
 
 impl Daemon {
@@ -127,6 +130,7 @@ impl Daemon {
         let log = Arc::new(DaemonLog::new(&data_dir));
         let history = HistoryStore::with_sync_mode(data_dir.clone(), options.history_sync_mode);
         let uploads = Arc::new(UploadStore::new(data_dir.join("uploads")));
+        let usage_stats = UsageStats::new(&data_dir);
         let services = Arc::new(DaemonServices {
             data_dir: data_dir.clone(),
             socket_path: socket_path.clone(),
@@ -135,6 +139,7 @@ impl Daemon {
             log,
             history,
             uploads,
+            usage_collector: UsageCollector::default(),
             codex_rollouts: StdMutex::new(CodexRolloutTracker::new()),
             kimi_quota: Arc::new(KimiQuota::new()),
             claude_quota: StdMutex::new(AccountQuota::default()),
@@ -154,6 +159,7 @@ impl Daemon {
             socket_path,
             token,
             services,
+            usage_stats,
             registry,
             state: StdMutex::new(DaemonLifecycle::default()),
             in_flight_creates: StdMutex::new(HashSet::new()),
@@ -172,6 +178,10 @@ impl Daemon {
 
     pub fn socket_path(&self) -> &str {
         &self.socket_path
+    }
+
+    pub fn usage_stats(&self) -> &UsageStats {
+        &self.usage_stats
     }
 
     pub fn token(&self) -> Option<&str> {
@@ -285,6 +295,11 @@ impl Daemon {
             state.probe_task = Some(probe_task);
             state.persist_task = Some(persist_task);
             state.sync_task = Some(sync_task);
+            state.usage_task = Some(self.services.usage_collector.start(
+                self.usage_stats.clone(),
+                Arc::clone(&self.services.log),
+                Arc::clone(&self.services.now_ms),
+            ));
             state.ready = true;
             Ok(())
         }
@@ -324,13 +339,14 @@ impl Daemon {
             }
         }
 
-        let (accept_task, probe_task, persist_task, sync_task) = {
+        let (accept_task, probe_task, persist_task, sync_task, usage_task) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 state.accept_task.take(),
                 state.probe_task.take(),
                 state.persist_task.take(),
                 state.sync_task.take(),
+                state.usage_task.take(),
             )
         };
 
@@ -383,6 +399,10 @@ impl Daemon {
         }
         for session in &sessions {
             session.teardown().await;
+        }
+        self.services.usage_collector.stop();
+        if let Some(task) = usage_task {
+            let _ = task.await;
         }
 
         let _ = self.services.history.sync().await;
@@ -705,7 +725,11 @@ impl Daemon {
                     .values()
                     .filter(|p| p.is_desktop() && !p.is_closed())
                     .count() as u32;
-                serde_json::to_value(DesktopRegistered { desktops }).map_err(|e| e.to_string())
+                serde_json::to_value(DesktopRegistered {
+                    desktops,
+                    usage_stats_version: Some(tarmac_proto::USAGE_STATS_VERSION),
+                })
+                .map_err(|e| e.to_string())
             }
             Request::DesktopExit { confirmed } => {
                 if !peer.is_desktop() {
@@ -861,6 +885,51 @@ impl Daemon {
                         .map(|n| tarmac_proto::NetCounters { rx: n.rx, tx: n.tx }),
                 };
                 serde_json::to_value(proto_sample).map_err(|e| e.to_string())
+            }
+            Request::UsageProjects { after } => {
+                let stats = self.usage_stats.clone();
+                let page = tokio::task::spawn_blocking(move || stats.projects(after.as_deref()))
+                    .await
+                    .map_err(|_| "USAGE_STORE_UNAVAILABLE")?
+                    .map_err(|_| "USAGE_STORE_UNAVAILABLE")?;
+                let value = serde_json::to_value(page).map_err(|e| e.to_string())?;
+                bounded_usage_result(value)
+            }
+            Request::UsageSummary { request } => {
+                let stats = self.usage_stats.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    stats.summary(
+                        &request.boundaries_utc_ms,
+                        request.project_path,
+                        request.provider,
+                    )
+                })
+                .await
+                .map_err(|_| "USAGE_STORE_UNAVAILABLE")?
+                .map_err(|error| {
+                    if error == "USAGE_BAD_REQUEST" {
+                        error
+                    } else {
+                        "USAGE_STORE_UNAVAILABLE".to_owned()
+                    }
+                })?;
+                let value = serde_json::to_value(result).map_err(|e| e.to_string())?;
+                bounded_usage_result(value)
+            }
+            Request::UsageDay { request } => {
+                let stats = self.usage_stats.clone();
+                let result = tokio::task::spawn_blocking(move || stats.day(request))
+                    .await
+                    .map_err(|_| tarmac_proto::USAGE_STORE_UNAVAILABLE)?
+                    .map_err(|error| {
+                        if error == tarmac_proto::USAGE_BAD_REQUEST {
+                            error
+                        } else {
+                            tarmac_proto::USAGE_STORE_UNAVAILABLE.to_owned()
+                        }
+                    })?;
+                let value = serde_json::to_value(result).map_err(|e| e.to_string())?;
+                bounded_usage_result(value)
             }
             Request::Upload {
                 session_id,
@@ -1062,5 +1131,29 @@ impl Daemon {
             }
         }
         outcome
+    }
+}
+
+fn bounded_usage_result(value: Value) -> Result<Value, String> {
+    if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 1024 * 1024) {
+        Ok(value)
+    } else {
+        Err(tarmac_proto::USAGE_BAD_REQUEST.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod usage_response_tests {
+    use super::bounded_usage_result;
+    use serde_json::json;
+
+    #[test]
+    fn usage_responses_enforce_the_one_mib_encoded_limit() {
+        assert!(bounded_usage_result(json!({"items": ["ok"]})).is_ok());
+        let oversized = json!({"items": ["x".repeat(1024 * 1024)]});
+        assert_eq!(
+            bounded_usage_result(oversized),
+            Err(tarmac_proto::USAGE_BAD_REQUEST.to_owned())
+        );
     }
 }

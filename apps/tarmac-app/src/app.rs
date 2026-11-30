@@ -31,6 +31,10 @@ use crate::sidebar::projects::ProjectStore;
 use crate::state::{AppState, ConnectionState, ExitPrompt, ProjectMenu};
 use crate::terminal::TerminalPaneView;
 use crate::time::now_ms;
+use crate::usage_dashboard::{
+    DashboardState, DashboardView, FilterMenu, HostAvailability, HostFilter, ProjectFilter,
+    UsageQuery,
+};
 use crate::{cards, files, panels, sidebar, terminal, theme, titlebar};
 
 const SYSTEM_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -85,6 +89,10 @@ pub struct TarmacAppView {
     exit_pending: bool,
     pub(crate) titlebar_drag_origin: Option<gpui::Point<gpui::Pixels>>,
     pub files_ui: files::ui::FilesUi,
+    dashboard: DashboardState,
+    dashboard_open: bool,
+    dashboard_previous_focus: Option<FocusHandle>,
+    skip_file_refocus_once: bool,
     _pump: Task<()>,
     _remote_pump: Task<()>,
     _sys_poll: Task<()>,
@@ -207,6 +215,10 @@ impl TarmacAppView {
             allow_quit: false,
             exit_pending: false,
             titlebar_drag_origin: None,
+            dashboard: DashboardState::default(),
+            dashboard_open: false,
+            dashboard_previous_focus: None,
+            skip_file_refocus_once: false,
             files_ui: {
                 // Previews left by an App that did not exit cleanly.
                 files::local::clean_previews(
@@ -1023,9 +1035,18 @@ impl TarmacAppView {
                 self.state.files.host_connected(LOCAL_HOST);
                 self.flush_files();
             }
+            DaemonUpdate::UsageCapability(supported) => {
+                self.state.local_usage_supported = supported;
+                if self.dashboard_open {
+                    self.refresh_usage_dashboard(cx);
+                }
+            }
             DaemonUpdate::Reconnecting(msg) => {
                 self.state.connection = ConnectionState::Reconnecting(msg);
                 self.state.files.host_disconnected(LOCAL_HOST);
+                if self.dashboard_open {
+                    self.refresh_usage_dashboard(cx);
+                }
                 self.state.prev_system = None;
                 self.notify.reset_host(LOCAL_HOST);
                 for (sid, pane) in &mut self.state.panes {
@@ -1092,6 +1113,13 @@ impl TarmacAppView {
                 self.flush_files();
                 self.continue_exit_after_saves(cx);
             }
+            DaemonUpdate::UsageResult { ticket, result } => {
+                let result = result.map_err(|error| error.to_string());
+                self.dashboard
+                    .on_summary_result(LOCAL_HOST.to_owned(), ticket, result.clone());
+                self.dashboard
+                    .on_day_result(LOCAL_HOST.to_owned(), ticket, result);
+            }
             DaemonUpdate::PromptExitSessions => {
                 self.state.exit_prompt = ExitPrompt::ConfirmSessions;
             }
@@ -1131,7 +1159,14 @@ impl TarmacAppView {
                     .hosts
                     .iter()
                     .any(|h| h.config.id == hid && h.state == HostState::Connected);
+                let old_usage_version = self
+                    .state
+                    .host_view(&hid)
+                    .and_then(|host| host.usage_stats_version);
                 let now_connected = view.state == HostState::Connected;
+                let refresh_usage = self.dashboard_open
+                    && (was_connected != now_connected
+                        || old_usage_version != view.usage_stats_version);
                 if now_connected && !was_connected {
                     self.state.files.host_connected(&hid);
                 } else if !now_connected && was_connected {
@@ -1160,9 +1195,15 @@ impl TarmacAppView {
                 } else {
                     self.state.hosts.push(view);
                 }
+                if refresh_usage {
+                    self.refresh_usage_dashboard(cx);
+                }
             }
             RemoteUpdate::HostRemoved(hid) => {
                 self.state.hosts.retain(|h| h.config.id != hid);
+                if self.dashboard_open {
+                    self.refresh_usage_dashboard(cx);
+                }
             }
             RemoteUpdate::SessionList { host_id, sessions } => {
                 self.state.set_sessions_for_host(&host_id, sessions);
@@ -1315,6 +1356,16 @@ impl TarmacAppView {
             }
             RemoteUpdate::RequestError(err) => {
                 self.state.last_error = Some(err);
+            }
+            RemoteUpdate::UsageResult {
+                host_id,
+                ticket,
+                result,
+            } => {
+                let result = result.map_err(|error| error.to_string());
+                self.dashboard
+                    .on_summary_result(host_id.clone(), ticket, result.clone());
+                self.dashboard.on_day_result(host_id, ticket, result);
             }
         }
         cx.notify();
@@ -1721,6 +1772,11 @@ impl TarmacAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dashboard_open && event.keystroke.key == "escape" {
+            self.toggle_usage_dashboard(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape"
             && self.state.host_dialog.is_none()
             && (self.state.files.showing.is_some() || self.state.project_menu.is_some())
@@ -1883,6 +1939,194 @@ impl TarmacAppView {
         self.state.files.hide();
         self.flush_files();
         cx.notify();
+    }
+
+    pub fn toggle_usage_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dashboard_open {
+            self.dashboard_open = false;
+            self.skip_file_refocus_once = self.state.files.showing.is_some();
+            if let Some(focus) = self.dashboard_previous_focus.take() {
+                window.focus(&focus, cx);
+            } else if let Some(session) = self.state.selected_session()
+                && let Some(pane) = self.pane_views.get(&session.session_id)
+            {
+                window.focus(&pane.read(cx).focus_handle(cx), cx);
+            }
+        } else {
+            self.dashboard_previous_focus = window.focused(cx);
+            self.dashboard_open = true;
+            window.focus(&self.focus, cx);
+            self.refresh_usage_dashboard(cx);
+        }
+        cx.notify();
+    }
+
+    fn dashboard_targets(&self) -> Vec<(String, HostAvailability)> {
+        let local = match &self.state.connection {
+            ConnectionState::Connected if self.state.local_usage_supported => {
+                HostAvailability::Ready
+            }
+            ConnectionState::Connected | ConnectionState::LegacyDaemon(_) => {
+                HostAvailability::Unsupported
+            }
+            ConnectionState::Connecting | ConnectionState::Reconnecting(_) => {
+                HostAvailability::Connecting
+            }
+            ConnectionState::ShuttingDown => HostAvailability::Offline,
+        };
+        let mut targets = vec![(LOCAL_HOST.to_owned(), local)];
+        for host in &self.state.hosts {
+            let availability = match &host.state {
+                HostState::Connected
+                    if host.usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION) =>
+                {
+                    HostAvailability::Ready
+                }
+                HostState::Connected
+                | HostState::LegacyDaemon
+                | HostState::VersionMismatch
+                | HostState::MissingBinary => HostAvailability::Unsupported,
+                HostState::Connecting | HostState::Waiting => HostAvailability::Connecting,
+                HostState::Stopped => HostAvailability::Offline,
+            };
+            targets.push((host.config.id.clone(), availability));
+        }
+        targets
+    }
+
+    fn send_usage_query(&self, query: UsageQuery) {
+        if query.host_id == LOCAL_HOST {
+            self.bridge.send(DaemonCommand::UsageRequest {
+                ticket: query.ticket,
+                request: query.request,
+            });
+        } else {
+            self.remote_mgr.send(RemoteCommand::UsageRequest {
+                host_id: query.host_id,
+                ticket: query.ticket,
+                request: query.request,
+            });
+        }
+    }
+
+    fn refresh_usage_dashboard(&mut self, cx: &mut Context<Self>) {
+        let targets = self.dashboard_targets();
+        let queries = self.dashboard.request_summary(&targets);
+        for query in queries {
+            self.send_usage_query(query);
+        }
+        cx.notify();
+    }
+
+    pub fn dashboard_refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_set_view(
+        &mut self,
+        view: DashboardView,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboard.view = view;
+        self.dashboard.open_filter = None;
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_select_date(
+        &mut self,
+        date: jiff::civil::Date,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboard.date = date;
+        self.dashboard.view = DashboardView::Day;
+        self.dashboard.open_filter = None;
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_shift_period(
+        &mut self,
+        direction: i64,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboard.shift_period(direction);
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_toggle_filter(&mut self, menu: FilterMenu, cx: &mut Context<Self>) {
+        self.dashboard.open_filter = (self.dashboard.open_filter != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    pub fn dashboard_set_host(
+        &mut self,
+        filter: HostFilter,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboard.host_filter = filter;
+        let project_host = match &self.dashboard.project_filter {
+            ProjectFilter::Project { host_id, .. } | ProjectFilter::UnknownHost(host_id) => {
+                Some(host_id.as_str())
+            }
+            ProjectFilter::All | ProjectFilter::Unknown => None,
+        };
+        if let Some(host_id) = project_host {
+            let same_host = match &self.dashboard.host_filter {
+                HostFilter::All => true,
+                HostFilter::Local => host_id == LOCAL_HOST,
+                HostFilter::Remote(selected) => host_id == selected,
+            };
+            if !same_host {
+                self.dashboard.project_filter = ProjectFilter::All;
+            }
+        }
+        self.dashboard.open_filter = None;
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_set_project(
+        &mut self,
+        filter: ProjectFilter,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_host = match &filter {
+            ProjectFilter::Project { host_id, .. } | ProjectFilter::UnknownHost(host_id) => {
+                Some(host_id)
+            }
+            ProjectFilter::All | ProjectFilter::Unknown => None,
+        };
+        if let Some(host_id) = project_host {
+            self.dashboard.host_filter = if host_id == LOCAL_HOST {
+                HostFilter::Local
+            } else {
+                HostFilter::Remote(host_id.clone())
+            };
+        }
+        self.dashboard.project_filter = filter;
+        self.dashboard.open_filter = None;
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_set_provider(
+        &mut self,
+        provider: Option<tarmac_proto::Provider>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboard.provider_filter = provider;
+        self.dashboard.open_filter = None;
+        self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_load_more(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        if let Some(query) = self.dashboard.load_more_day(host_id) {
+            self.send_usage_query(query);
+            cx.notify();
+        }
     }
 
     pub fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2077,21 +2321,25 @@ impl Render for TarmacAppView {
             }
             self.prepare_markdown(cx);
             self.flush_files();
-            // Keys such as Esc reach the file browser through the root view. Focus is taken
-            // back only when it is nowhere or on a terminal that is hidden now; an editor or
-            // input that just took it is not on screen yet and must keep it.
-            self.pending_focus = None;
-            let stray = match window.focused(cx) {
-                None => true,
-                Some(focused) => self
-                    .pane_views
-                    .values()
-                    .any(|pane| pane.read(cx).focus_handle(cx) == focused),
-            };
-            if stray || std::mem::take(&mut self.files_ui.refocus_root) {
-                window.focus(&self.focus, cx);
+            if !self.dashboard_open {
+                // Keys such as Esc reach the file browser through the root view. Focus is taken
+                // back only when it is nowhere or on a terminal that is hidden now; an editor or
+                // input that just took it is not on screen yet and must keep it.
+                self.pending_focus = None;
+                let restore_focus = std::mem::take(&mut self.skip_file_refocus_once);
+                let stray = match window.focused(cx) {
+                    None => true,
+                    Some(focused) => self
+                        .pane_views
+                        .values()
+                        .any(|pane| pane.read(cx).focus_handle(cx) == focused),
+                };
+                if !restore_focus && (stray || std::mem::take(&mut self.files_ui.refocus_root)) {
+                    window.focus(&self.focus, cx);
+                }
             }
-        } else if let Some(sid) = self.pending_focus.take()
+        } else if !self.dashboard_open
+            && let Some(sid) = self.pending_focus.take()
             && let Some(view) = self.pane_views.get(&sid)
         {
             let handle = view.read(cx).focus_handle(cx);
@@ -2191,8 +2439,15 @@ impl Render for TarmacAppView {
                     this.files_request_close_tab(index, cx);
                 }
             }))
-            .child(titlebar::render(&self.state, window, cx))
-            .child(
+            .child(titlebar::render(
+                &self.state,
+                self.dashboard_open,
+                window,
+                cx,
+            ))
+            .child(if self.dashboard_open {
+                crate::usage_dashboard::render(&self.dashboard, &self.state, window, cx)
+            } else {
                 div()
                     .flex()
                     .flex_row()
@@ -2209,8 +2464,9 @@ impl Render for TarmacAppView {
                     .when(
                         self.state.right_panel_open && self.state.files.showing.is_none(),
                         |el| el.child(panels::render(&self.state, window, cx)),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            })
             .when_some(toast, |el, msg| {
                 el.child(
                     div()

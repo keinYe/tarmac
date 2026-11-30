@@ -9,6 +9,9 @@ use serde_json::{Map, Value};
 use tarmac_proto::{HookEnvelope, Provider, RateLimits, RateWindow, TokenUsage, UsageScope};
 
 use super::time::{format_iso, parse_iso};
+use crate::usage::history::{
+    ConversationKey, HistorySource, RecordKey, RecordTime, UsageCounts, UsageRecord, project_path,
+};
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
 
 /// The largest integer a JavaScript number holds exactly (v3 `Number.isSafeInteger`).
@@ -26,6 +29,15 @@ struct Counts {
 }
 
 impl Counts {
+    fn normalized(self) -> UsageCounts {
+        UsageCounts {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+        }
+    }
+
     fn usage(self, session: &str, agent_run_id: &str) -> TokenUsage {
         TokenUsage {
             provider: Provider::Codex,
@@ -48,6 +60,48 @@ fn count_or_zero(value: Option<&Value>) -> Result<u64, UsageError> {
         None | Some(Value::Null) => Ok(0),
         value => count(value),
     }
+}
+
+fn token_counts(usage: &Map<String, Value>) -> Result<UsageCounts, UsageError> {
+    let input = count(usage.get("input_tokens"))?;
+    let output = count(usage.get("output_tokens"))?;
+    let cache_read = count_or_zero(usage.get("cached_input_tokens"))?;
+    let cache_write = count_or_zero(usage.get("cache_write_input_tokens"))?;
+    if cache_read + cache_write > input {
+        return Err(UsageError::Invalid("缓存 token 计数无效".into()));
+    }
+    Ok(UsageCounts {
+        input,
+        output,
+        cache_read,
+        cache_write,
+    })
+}
+
+fn rollout_counts(usage: &Map<String, Value>) -> Result<Counts, UsageError> {
+    let UsageCounts {
+        input,
+        output,
+        cache_read,
+        cache_write,
+    } = token_counts(usage)?;
+    let total = match usage.get("total_tokens") {
+        None | Some(Value::Null) => add(input, output)?,
+        total => count(total)?,
+    };
+    Ok(Counts {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        total,
+    })
+}
+
+pub(crate) fn rollout_usage_counts(usage: &Map<String, Value>) -> Result<UsageCounts, UsageError> {
+    let counts = rollout_counts(usage)?.normalized();
+    counts.total()?;
+    Ok(counts)
 }
 
 /// An integral JSON number within the JavaScript safe range, written as `10080` or `10080.0`.
@@ -185,24 +239,7 @@ impl State {
         else {
             return Ok(());
         };
-        let input = count(usage.get("input_tokens"))?;
-        let output = count(usage.get("output_tokens"))?;
-        let cache_read = count_or_zero(usage.get("cached_input_tokens"))?;
-        let cache_write = count_or_zero(usage.get("cache_write_input_tokens"))?;
-        if cache_read + cache_write > input {
-            return Err(UsageError::Invalid("缓存 token 计数无效".into()));
-        }
-        let total = match usage.get("total_tokens") {
-            None | Some(Value::Null) => add(input, output)?,
-            total => count(total)?,
-        };
-        self.totals = Some(Counts {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            total,
-        });
+        self.totals = Some(rollout_counts(usage)?);
         Ok(())
     }
 
@@ -274,6 +311,19 @@ impl UsageReader for RolloutUsage {
         usage.rate_limits = state.limits.as_ref().map(|(_, limits)| limits.clone());
         Ok(Some(usage))
     }
+
+    fn history_source(&self) -> Option<HistorySource> {
+        if self.state.failure.is_some() {
+            return None;
+        }
+        let session = self.state.session.as_deref()?;
+        let file = self.tail.file();
+        let sessions = file
+            .ancestors()
+            .skip(1)
+            .find(|path| path.file_name().is_some_and(|name| name == "sessions"))?;
+        HistorySource::new(Provider::Codex, sessions.parent()?, file, session)
+    }
 }
 
 /// The fallback count of delivered PostModelRequest hooks (scope `observed`). It counts only
@@ -302,24 +352,10 @@ impl HookUsage {
     /// Adds one delivered event's `token_usage`. Duplicates, other conversations or runs, and
     /// missing or invalid counts leave the view unchanged.
     pub fn apply(&mut self, event: &HookEnvelope, agent_run_id: &str) {
-        let payload = &event.payload;
-        if event.provider != Provider::Codex
-            || payload.get("hook_event_name").and_then(Value::as_str) != Some("PostModelRequest")
-            || self.events.contains(&event.event_id)
-        {
+        if self.events.contains(&event.event_id) {
             return;
         }
-        let Some(usage) = payload.get("token_usage").and_then(Value::as_object) else {
-            return;
-        };
-        let Some(session) = payload
-            .get("session_id")
-            .and_then(Value::as_str)
-            .filter(|session| !session.is_empty())
-        else {
-            return;
-        };
-        let Ok(next) = Self::counts(usage) else {
+        let Some((session, next)) = model_request(event) else {
             return;
         };
         let next = match &self.usage {
@@ -352,22 +388,76 @@ impl HookUsage {
         self.usage = Some(usage);
     }
 
-    fn counts(usage: &Map<String, Value>) -> Result<Counts, UsageError> {
-        let input = count(usage.get("input_tokens"))?;
-        let output = count(usage.get("output_tokens"))?;
-        let cache_read = count_or_zero(usage.get("cached_input_tokens"))?;
-        let cache_write = count_or_zero(usage.get("cache_write_input_tokens"))?;
-        if cache_read + cache_write > input {
-            return Err(UsageError::Invalid("缓存 token 计数无效".into()));
+    /// A partial statistics record from a main-agent hook the daemon has already verified.
+    /// The caller supplies the verified Codex data root shared with any subsequent rollout.
+    pub fn history_record(
+        event: &HookEnvelope,
+        session_id: &str,
+        data_root: &Path,
+        project: Option<&Path>,
+        observed_at: i64,
+    ) -> Option<(ConversationKey, UsageRecord)> {
+        let record = Self::history_entry(event, session_id, project, observed_at)?;
+        let conversation = ConversationKey::new(Provider::Codex, data_root, session_id)?;
+        Some((conversation, record))
+    }
+
+    /// The normalized hook record before resolving its data root on a background worker.
+    pub fn history_entry(
+        event: &HookEnvelope,
+        session_id: &str,
+        project: Option<&Path>,
+        observed_at: i64,
+    ) -> Option<UsageRecord> {
+        let (session, counts) = model_request(event)?;
+        if session != session_id
+            || event.event_id.is_empty()
+            || crate::state::is_subagent_event(&event.payload)
+        {
+            return None;
         }
-        Ok(Counts {
+        let time = event
+            .hook_started_at
+            .and_then(|at| i64::try_from(at).ok())
+            .filter(|&at| at <= observed_at)
+            .unwrap_or(observed_at);
+        Some(UsageRecord {
+            key: RecordKey::CodexHook(event.event_id.clone()),
+            counts: counts.normalized(),
+            time: RecordTime::Observed(time),
+            project_path: project.and_then(project_path),
+        })
+    }
+}
+
+fn model_request(event: &HookEnvelope) -> Option<(&str, Counts)> {
+    let payload = &event.payload;
+    if event.provider != Provider::Codex
+        || payload.get("hook_event_name").and_then(Value::as_str) != Some("PostModelRequest")
+    {
+        return None;
+    }
+    let usage = payload.get("token_usage")?.as_object()?;
+    let session = payload
+        .get("session_id")?
+        .as_str()
+        .filter(|session| !session.is_empty())?;
+    let UsageCounts {
+        input,
+        output,
+        cache_read,
+        cache_write,
+    } = token_counts(usage).ok()?;
+    Some((
+        session,
+        Counts {
             input,
             output,
             cache_read,
             cache_write,
-            total: add(input, output)?,
-        })
-    }
+            total: add(input, output).ok()?,
+        },
+    ))
 }
 
 #[cfg(test)]

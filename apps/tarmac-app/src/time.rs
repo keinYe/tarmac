@@ -1,4 +1,6 @@
-//! Pure UTC/offset timestamp parsing and formatting without extra date crates or platform `cfg`.
+//! Timestamp parsing plus historical local civil-day boundaries.
+
+use jiff::{civil::Date, tz::TimeZone};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,6 +8,39 @@ pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Build half-open UTC boundaries for consecutive local civil days.
+#[allow(dead_code)] // Consumed by the dashboard view in Goal A5.
+pub fn civil_day_boundaries(
+    start: Date,
+    days: usize,
+    zone: &TimeZone,
+) -> Result<Vec<i64>, jiff::Error> {
+    let mut boundaries = Vec::with_capacity(days.saturating_add(1));
+    for offset in 0..=days {
+        let date = start.checked_add(jiff::Span::new().days(offset as i64))?;
+        let midnight = date.at(0, 0, 0, 0);
+        let timestamp = zone.to_ambiguous_timestamp(midnight).compatible()?;
+        boundaries.push(timestamp.as_millisecond());
+    }
+    Ok(boundaries)
+}
+
+/// The dashboard's default year: the previous year's corresponding date plus one day.
+#[allow(dead_code)] // Consumed by the dashboard view in Goal A5.
+pub fn rolling_year_boundaries(today: Date, zone: &TimeZone) -> Result<Vec<i64>, jiff::Error> {
+    let prior_year = today.year() - 1;
+    let start = Date::new(prior_year, today.month(), today.day())
+        .or_else(|_| Date::new(prior_year, today.month(), today.day().min(28)))?
+        .tomorrow()?;
+    let days = start.until(today)?.get_days() as usize + 1;
+    civil_day_boundaries(start, days, zone)
+}
+
+#[allow(dead_code)] // Dashboard initialization needs to display UTC fallback in Goal A5.
+pub fn system_time_zone() -> (TimeZone, bool) {
+    TimeZone::try_system().map_or((TimeZone::UTC, false), |zone| (zone, true))
 }
 
 /// Parses RFC 3339 / ISO-8601 timestamps into Unix epoch milliseconds.
@@ -178,5 +213,42 @@ mod tests {
         assert_eq!(format_clock(ms, 600), "01:04");
         assert_eq!(format_clock(ms, -210), "11:34");
         assert_eq!(format_time_hhmm("bad-iso", 0), "????");
+    }
+
+    #[test]
+    fn civil_boundaries_follow_historical_timezone_and_leap_days() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        let spring = civil_day_boundaries(Date::new(2024, 3, 9).unwrap(), 3, &zone).unwrap();
+        assert_eq!(spring[1] - spring[0], 24 * 60 * 60 * 1000);
+        assert_eq!(spring[2] - spring[1], 23 * 60 * 60 * 1000);
+        assert_eq!(spring[3] - spring[2], 24 * 60 * 60 * 1000);
+
+        let fall = civil_day_boundaries(Date::new(2024, 11, 2).unwrap(), 3, &zone).unwrap();
+        assert_eq!(fall[2] - fall[1], 25 * 60 * 60 * 1000);
+
+        let leap =
+            civil_day_boundaries(Date::new(2024, 2, 28).unwrap(), 3, &TimeZone::UTC).unwrap();
+        assert_eq!(leap[3] - leap[0], 3 * 24 * 60 * 60 * 1000);
+    }
+
+    #[test]
+    fn rolling_year_has_today_as_last_boundary_and_monday_week_anchor() {
+        let today = Date::new(2026, 11, 29).unwrap();
+        let boundaries = rolling_year_boundaries(today, &TimeZone::UTC).unwrap();
+        assert_eq!(boundaries.len(), 366);
+        let leap_cutoff =
+            rolling_year_boundaries(Date::new(2025, 2, 28).unwrap(), &TimeZone::UTC).unwrap();
+        let leap_start =
+            civil_day_boundaries(Date::new(2024, 2, 29).unwrap(), 1, &TimeZone::UTC).unwrap()[0];
+        assert_eq!(leap_cutoff[0], leap_start);
+        assert_eq!(leap_cutoff.len(), 367);
+        assert_eq!(
+            Date::new(2025, 11, 30).unwrap().weekday(),
+            jiff::civil::Weekday::Sunday
+        );
+        assert_eq!(
+            Date::new(2026, 11, 23).unwrap().weekday(),
+            jiff::civil::Weekday::Monday
+        );
     }
 }

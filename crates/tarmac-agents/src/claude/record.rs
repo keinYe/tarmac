@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use tarmac_proto::{Provider, RateLimitSource, RateLimits, RateWindow, TokenUsage};
 
 use super::{config_dir, resolve};
+use crate::usage::history::{HistorySource, UsageCounts};
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
 use crate::{AgentEnv, Payload, UsageContext};
 
@@ -373,15 +374,6 @@ impl AccountQuota {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Counts {
-    input: u64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-    total: u64,
-}
-
 /// One main transcript of one conversation in one observed process: assistant responses (not
 /// sidechains) summed once per message ID, a later record of a message replacing its streamed
 /// usage.
@@ -396,7 +388,7 @@ pub(super) struct TranscriptReader {
 #[derive(Default)]
 struct State {
     session_id: Option<String>,
-    messages: HashMap<String, Counts>,
+    messages: HashMap<String, UsageCounts>,
     /// Sticky until the file is replaced or truncated.
     failure: Option<String>,
 }
@@ -438,35 +430,17 @@ impl State {
         let Value::Object(row) = row else {
             return Ok(());
         };
-        if row.get("type").and_then(Value::as_str) != Some("assistant")
-            || row.get("isSidechain") == Some(&Value::Bool(true))
-        {
-            return Ok(());
-        }
-        let message = row.get("message").and_then(Value::as_object);
-        let Some(usage) = message
-            .and_then(|message| message.get("usage"))
-            .and_then(Value::as_object)
+        let Some((session, id, counts)) =
+            transcript_usage(&row).map_err(|error| error.to_string())?
         else {
             return Ok(());
         };
-        self.identify(row.get("sessionId"))?;
-        let Some(id) = message
-            .and_then(|message| message.get("id"))
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        else {
-            return Err("token 记录缺少消息 ID".into());
-        };
-        let counts = message_counts(usage).map_err(|error| error.to_string())?;
+        self.identify(session)?;
         self.messages.insert(id.to_owned(), counts);
         Ok(())
     }
 
-    fn identify(&mut self, id: Option<&Value>) -> Result<(), String> {
-        let Some(id) = id.and_then(Value::as_str).filter(|id| !id.is_empty()) else {
-            return Err("会话记录缺少 ID".into());
-        };
+    fn identify(&mut self, id: &str) -> Result<(), String> {
         if self.session_id.as_deref().is_some_and(|known| known != id) {
             return Err("token 记录与当前会话不匹配".into());
         }
@@ -476,7 +450,7 @@ impl State {
 }
 
 /// Input includes cache reads and writes, as Claude reports them separately.
-fn message_counts(usage: &Map<String, Value>) -> Result<Counts, UsageError> {
+fn message_counts(usage: &Map<String, Value>) -> Result<UsageCounts, UsageError> {
     let optional = |key: &str| match usage.get(key) {
         None | Some(Value::Null) => Ok(0),
         value => count(value),
@@ -488,13 +462,43 @@ fn message_counts(usage: &Map<String, Value>) -> Result<Counts, UsageError> {
         cache_write,
     )?;
     let output = count(usage.get("output_tokens"))?;
-    Ok(Counts {
+    add(input, output)?;
+    Ok(UsageCounts {
         input,
         output,
         cache_read,
         cache_write,
-        total: add(input, output)?,
     })
+}
+
+type TranscriptUsage<'a> = (&'a str, &'a str, UsageCounts);
+
+pub(crate) fn transcript_usage(
+    row: &Map<String, Value>,
+) -> Result<Option<TranscriptUsage<'_>>, UsageError> {
+    if row.get("type").and_then(Value::as_str) != Some("assistant")
+        || row.get("isSidechain") == Some(&Value::Bool(true))
+    {
+        return Ok(None);
+    }
+    let message = row.get("message").and_then(Value::as_object);
+    let Some(usage) = message
+        .and_then(|message| message.get("usage"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+    let session = row
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| UsageError::Invalid("会话记录缺少 ID".into()))?;
+    let id = message
+        .and_then(|message| message.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| UsageError::Invalid("token 记录缺少消息 ID".into()))?;
+    Ok(Some((session, id, message_counts(usage)?)))
 }
 
 impl UsageReader for TranscriptReader {
@@ -527,14 +531,13 @@ impl UsageReader for TranscriptReader {
         if state.messages.is_empty() {
             return Ok(None);
         }
-        let mut totals = Counts::default();
+        let mut totals = UsageCounts::default();
         for counts in state.messages.values() {
-            totals = Counts {
+            totals = UsageCounts {
                 input: add(totals.input, counts.input)?,
                 output: add(totals.output, counts.output)?,
                 cache_read: add(totals.cache_read, counts.cache_read)?,
                 cache_write: add(totals.cache_write, counts.cache_write)?,
-                total: add(totals.total, counts.total)?,
             };
         }
         let rate_limits = self
@@ -549,10 +552,20 @@ impl UsageReader for TranscriptReader {
             output_tokens: totals.output,
             cache_read_tokens: totals.cache_read,
             cache_write_tokens: totals.cache_write,
-            total_tokens: totals.total,
+            total_tokens: totals.total()?,
             scope: None,
             rate_limits,
         }))
+    }
+
+    fn history_source(&self) -> Option<HistorySource> {
+        let session = self.state.session_id.as_deref()?;
+        let file = self.tail.file();
+        if file.file_stem()?.to_str()? != session || self.state.failure.is_some() {
+            return None;
+        }
+        let root = account_of(file)?;
+        HistorySource::new(Provider::Claude, Path::new(&root), file, session)
     }
 }
 

@@ -339,9 +339,159 @@ pub struct DirectoryFacts {
 
 /// `desktop-register` result: registered desktop connections, this one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopRegistered {
     pub desktops: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_stats_version: Option<u32>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummaryRequest {
+    pub boundaries_utc_ms: Vec<i64>,
+    #[serde(default, skip_serializing_if = "UsageProjectFilter::is_all")]
+    pub project_path: UsageProjectFilter,
+    pub provider: Option<Provider>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDayRequest {
+    pub start_utc_ms: i64,
+    pub end_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "UsageProjectFilter::is_all")]
+    pub project_path: UsageProjectFilter,
+    pub provider: Option<Provider>,
+    pub after: Option<UsageGroupCursor>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UsageProjectFilter {
+    #[default]
+    All,
+    Unknown,
+    Path(String),
+    Invalid,
+}
+
+impl UsageProjectFilter {
+    pub fn is_all(&self) -> bool {
+        matches!(self, Self::All)
+    }
+}
+
+impl Serialize for UsageProjectFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::All | Self::Unknown => serializer.serialize_none(),
+            Self::Path(path) => serializer.serialize_str(path),
+            Self::Invalid => Err(serde::ser::Error::custom("invalid usage project filter")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UsageProjectFilter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Value::deserialize(deserializer).map(|value| match value {
+            Value::Null => Self::Unknown,
+            Value::String(path) => Self::Path(path),
+            _ => Self::Invalid,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageGroupCursor {
+    pub project_path: Option<String>,
+    pub provider: Provider,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSummaryResult {
+    pub totals: UsageTotals,
+    pub days: Vec<UsageTotals>,
+    pub by_agent: Vec<UsageAgentTotal>,
+    pub by_project: Vec<UsageProjectTotal>,
+    pub unknown_date: UsageTotals,
+    pub other_projects: UsageTotals,
+    pub collection_state: UsageCollectionState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsageCollectionState {
+    Ready,
+    Backfilling,
+    Degraded,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTotals {
+    pub usage: UsageAmounts,
+    pub record_count: u64,
+    pub observed_date: UsageAmounts,
+    pub partial: UsageAmounts,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAmounts {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAgentTotal {
+    pub provider: Provider,
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageProjectTotal {
+    pub project_path: Option<String>,
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageProjectPage {
+    pub items: Vec<String>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDayItem {
+    pub project_path: Option<String>,
+    pub provider: Provider,
+    pub totals: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDayPage {
+    pub items: Vec<UsageDayItem>,
+    pub next_after: Option<UsageGroupCursor>,
+}
+
+pub const USAGE_STATS_VERSION: u32 = 1;
+pub const USAGE_BAD_REQUEST: &str = "USAGE_BAD_REQUEST";
+pub const USAGE_STORE_UNAVAILABLE: &str = "USAGE_STORE_UNAVAILABLE";
 
 /// `desktop-exit` result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,6 +633,15 @@ pub enum Request {
     },
     /// Read-only: CPU, memory and network counters of the daemon's machine.
     System,
+    UsageProjects {
+        after: Option<String>,
+    },
+    UsageSummary {
+        request: UsageSummaryRequest,
+    },
+    UsageDay {
+        request: UsageDayRequest,
+    },
     /// One part of an image; parts arrive in order starting at 0.
     Upload {
         session_id: String,
@@ -590,7 +749,7 @@ impl Request {
     }
 
     /// Every request `type`; any other value is [`crate::DecodeError::UnknownType`].
-    pub const TYPES: [&'static str; 37] = [
+    pub const TYPES: [&'static str; 40] = [
         "auth",
         "list",
         "desktop-register",
@@ -613,6 +772,9 @@ impl Request {
         "remote-create",
         "workspace",
         "system",
+        "usage-projects",
+        "usage-summary",
+        "usage-day",
         "upload",
         "fs-project",
         "fs-list",

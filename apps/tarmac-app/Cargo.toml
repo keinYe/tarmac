@@ -33,6 +33,7 @@ gpui-component = { version = "=0.11.0", features = [
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "io-util", "process"] }
 serde.workspace = true
 serde_json.workspace = true
+jiff = "=1.0.3"
 base64.workspace = true
 sha2.workspace = true
 getrandom.workspace = true

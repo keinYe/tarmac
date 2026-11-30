@@ -19,6 +19,7 @@ use crate::{Agent, AgentEnv, Identity, Payload, UsageContext, config::HookConfig
 
 pub use hooks::{KimiHooks, config_snippet};
 pub use quota::{KimiQuota, QUOTA_BASES, QUOTA_MAX_AGE_MS, QUOTA_REFRESH_MS, parse_quota};
+pub(crate) use wire::wire_usage;
 pub use wire::{WireReader, transcript};
 
 #[derive(Debug, Clone, Copy, Default)]

@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use tarmac_proto::TokenUsage;
 
+pub mod history;
+
 /// Each poll reads at most this much, so a large first load catches up over later polls.
 pub const POLL_BYTES: u64 = 4 * 1024 * 1024;
 /// A record line longer than this fails the reader.
@@ -43,6 +45,11 @@ pub trait UsageReader: Send {
     /// Reads what was appended since the last poll; `Ok(None)` until the totals are known.
     fn poll(&mut self) -> Result<Option<TokenUsage>, UsageError>;
 
+    /// The exact record selected by this reader, once its conversation is known.
+    fn history_source(&self) -> Option<history::HistorySource> {
+        None
+    }
+
     /// A turn end the record reported for `turn` (Kimi only).
     fn turn_end(&self, _turn: u64) -> Option<TurnEnd> {
         None
@@ -76,6 +83,44 @@ pub struct JsonlTail {
     identity: Option<(u64, u64)>,
     modified: Option<SystemTime>,
     pending: Vec<u8>,
+    anchors: Option<Anchors>,
+}
+
+#[derive(Debug, Default)]
+struct Anchors {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+const ANCHOR_BYTES: usize = 4096;
+
+impl Anchors {
+    fn unchanged(&self, file: &mut File, offset: u64) -> io::Result<bool> {
+        let mut bytes = [0; ANCHOR_BYTES];
+        file.seek(SeekFrom::Start(0))?;
+        file.read_exact(&mut bytes[..self.head.len()])?;
+        if bytes[..self.head.len()] != self.head {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(offset - self.tail.len() as u64))?;
+        file.read_exact(&mut bytes[..self.tail.len()])?;
+        Ok(bytes[..self.tail.len()] == self.tail)
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        let remaining = ANCHOR_BYTES - self.head.len();
+        self.head
+            .extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+        if bytes.len() >= ANCHOR_BYTES {
+            self.tail.clear();
+            self.tail
+                .extend_from_slice(&bytes[bytes.len() - ANCHOR_BYTES..]);
+        } else {
+            let excess = (self.tail.len() + bytes.len()).saturating_sub(ANCHOR_BYTES);
+            self.tail.drain(..excess);
+            self.tail.extend_from_slice(bytes);
+        }
+    }
 }
 
 /// What one [`JsonlTail::poll`] did.
@@ -99,11 +144,16 @@ impl JsonlTail {
             identity: None,
             modified: None,
             pending: Vec::new(),
+            anchors: None,
         })
     }
 
     pub fn file(&self) -> &Path {
         &self.file
+    }
+
+    fn track_append_anchors(&mut self) {
+        self.anchors = Some(Anchors::default());
     }
 
     /// Reads appended bytes (at most [`POLL_BYTES`]) and hands each complete line to `line`.
@@ -112,6 +162,21 @@ impl JsonlTail {
         &mut self,
         mut restart: impl FnMut(),
         mut line: impl FnMut(&[u8]),
+    ) -> Result<Polled, UsageError> {
+        self.poll_positioned(
+            |restarted, _| {
+                if restarted {
+                    restart();
+                }
+            },
+            |_, bytes| line(bytes),
+        )
+    }
+
+    fn poll_positioned(
+        &mut self,
+        mut opened: impl FnMut(bool, u64),
+        mut line: impl FnMut(u64, &[u8]),
     ) -> Result<Polled, UsageError> {
         let mut file = File::open(&self.file)?;
         let info = file.metadata()?;
@@ -123,12 +188,20 @@ impl JsonlTail {
         let size = info.len();
         let restarted = identity != self.identity
             || size < self.offset
-            || (size == self.offset && modified != self.modified);
+            || (size == self.offset && modified != self.modified)
+            || (self.offset > 0
+                && size > self.offset
+                && !self.anchors.as_ref().map_or(Ok(true), |anchors| {
+                    anchors.unchanged(&mut file, self.offset)
+                })?);
         if restarted {
             self.offset = 0;
             self.pending.clear();
-            restart();
+            if let Some(anchors) = &mut self.anchors {
+                *anchors = Anchors::default();
+            }
         }
+        opened(restarted, size);
         self.identity = identity;
         self.modified = modified;
         file.seek(SeekFrom::Start(self.offset))?;
@@ -140,12 +213,19 @@ impl JsonlTail {
             if read == 0 {
                 break;
             }
+            let line_start = self.offset - self.pending.len() as u64;
             self.offset += read as u64;
             budget -= read as u64;
+            if let Some(anchors) = &mut self.anchors {
+                anchors.append(&buffer[..read]);
+            }
             self.pending.extend_from_slice(&buffer[..read]);
             let mut start = 0;
             while let Some(end) = self.pending[start..].iter().position(|&b| b == b'\n') {
-                line(&self.pending[start..start + end]);
+                if end > LINE_BYTES && self.anchors.is_some() {
+                    return Err(UsageError::LineTooLong);
+                }
+                line(line_start + start as u64, &self.pending[start..start + end]);
                 start += end + 1;
             }
             self.pending.drain(..start);

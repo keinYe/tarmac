@@ -11,6 +11,7 @@ use tarmac_proto::{Provider, TokenUsage};
 
 use super::{SAFE_INTEGER, kimi_home};
 use crate::AgentEnv;
+use crate::usage::history::{HistorySource, UsageCounts};
 use crate::usage::{JsonlTail, TurnEnd, UsageError, UsageReader, add, count};
 
 /// At most this many turn ends are remembered; the oldest is dropped first.
@@ -54,19 +55,10 @@ pub fn transcript(session_id: &str, env: &AgentEnv) -> Option<PathBuf> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Counts {
-    input: u64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-    total: u64,
-}
-
 /// What the lines read so far say; dropped whenever the file is replaced or truncated.
 #[derive(Debug, Default)]
 struct State {
-    totals: Option<Counts>,
+    totals: Option<UsageCounts>,
     turn_ends: VecDeque<(u64, TurnEnd)>,
     /// A failure stays until the file is replaced (v3 `failure`).
     failure: Option<Failure>,
@@ -154,38 +146,54 @@ impl State {
     /// One model request's increment; non-cached input, cache reads and cache writes add up to
     /// the input total.
     fn usage(&mut self, row: &Map<String, Value>) -> Result<(), UsageError> {
-        let Some(Value::Object(usage)) = row.get("usage") else {
+        let Some(counts) = wire_usage(row)? else {
             return Ok(());
         };
-        if ![
-            "inputOther",
-            "output",
-            "inputCacheRead",
-            "inputCacheCreation",
-        ]
-        .iter()
-        .any(|key| usage.contains_key(*key))
-        {
-            return Ok(());
-        }
-        let cache_read = optional_count(usage, "inputCacheRead")?;
-        let cache_write = optional_count(usage, "inputCacheCreation")?;
-        let input = add(
-            add(optional_count(usage, "inputOther")?, cache_read)?,
-            cache_write,
-        )?;
-        let output = optional_count(usage, "output")?;
-        let total = add(input, output)?;
         let sum = self.totals.unwrap_or_default();
-        self.totals = Some(Counts {
-            input: add(sum.input, input)?,
-            output: add(sum.output, output)?,
-            cache_read: add(sum.cache_read, cache_read)?,
-            cache_write: add(sum.cache_write, cache_write)?,
-            total: add(sum.total, total)?,
-        });
+        let sum = UsageCounts {
+            input: add(sum.input, counts.input)?,
+            output: add(sum.output, counts.output)?,
+            cache_read: add(sum.cache_read, counts.cache_read)?,
+            cache_write: add(sum.cache_write, counts.cache_write)?,
+        };
+        sum.total()?;
+        self.totals = Some(sum);
         Ok(())
     }
+}
+
+pub(crate) fn wire_usage(row: &Map<String, Value>) -> Result<Option<UsageCounts>, UsageError> {
+    if row.get("type").and_then(Value::as_str) != Some("usage.record") {
+        return Ok(None);
+    }
+    let Some(Value::Object(usage)) = row.get("usage") else {
+        return Ok(None);
+    };
+    if ![
+        "inputOther",
+        "output",
+        "inputCacheRead",
+        "inputCacheCreation",
+    ]
+    .iter()
+    .any(|key| usage.contains_key(*key))
+    {
+        return Ok(None);
+    }
+    let cache_read = optional_count(usage, "inputCacheRead")?;
+    let cache_write = optional_count(usage, "inputCacheCreation")?;
+    let input = add(
+        add(optional_count(usage, "inputOther")?, cache_read)?,
+        cache_write,
+    )?;
+    let output = optional_count(usage, "output")?;
+    add(input, output)?;
+    Ok(Some(UsageCounts {
+        input,
+        output,
+        cache_read,
+        cache_write,
+    }))
 }
 
 /// Reads one Kimi conversation's wire log: the sum of its `usage.record` increments, and the
@@ -268,10 +276,19 @@ impl UsageReader for WireReader {
             output_tokens: totals.output,
             cache_read_tokens: totals.cache_read,
             cache_write_tokens: totals.cache_write,
-            total_tokens: totals.total,
+            total_tokens: totals.total()?,
             scope: None,
             rate_limits: None,
         }))
+    }
+
+    fn history_source(&self) -> Option<HistorySource> {
+        let file = self.tail.file();
+        let sessions = file.ancestors().nth(5)?;
+        if sessions.file_name()?.to_str()? != "sessions" || self.state.failure.is_some() {
+            return None;
+        }
+        HistorySource::new(Provider::Kimi, sessions.parent()?, file, &self.session_id)
     }
 
     fn turn_end(&self, turn: u64) -> Option<TurnEnd> {

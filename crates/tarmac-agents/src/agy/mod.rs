@@ -14,6 +14,7 @@ use crate::{Agent, Identity, Payload, UsageContext, config::HookConfig, hook, us
 
 use hooks::AgyHooks;
 use quota::{account_of, snapshot_limits};
+pub(crate) use transcript::planner_usage;
 use transcript::{TranscriptReader, transcript_for};
 
 #[derive(Debug, Clone, Copy, Default)]

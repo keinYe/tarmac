@@ -43,6 +43,7 @@ use crate::registry::{RestoredEntry, SelectedHistory};
 use crate::remote::{key_bytes, paste_bytes};
 use crate::time::{format_iso, new_uuid_v4, parse_iso};
 use crate::uploads::UploadStore;
+use crate::usage::UsageCollector;
 
 pub const USAGE_RETRY_MS: u64 = 10_000;
 const MAX_OUTPUT_FRAME_BYTES: usize = 1024 * 1024;
@@ -58,6 +59,7 @@ pub struct DaemonServices {
     pub log: Arc<DaemonLog>,
     pub history: Arc<HistoryStore>,
     pub uploads: Arc<UploadStore>,
+    pub(crate) usage_collector: UsageCollector,
     pub codex_rollouts: StdMutex<CodexRolloutTracker>,
     pub kimi_quota: Arc<KimiQuota>,
     pub claude_quota: StdMutex<AccountQuota>,
@@ -841,6 +843,9 @@ impl SessionContext {
         {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta.info.alive = false;
+            if let Some(services) = &services {
+                services.usage_collector.leave(&self.instance_id);
+            }
             meta.info.exit_code = exit_code;
             meta.info.usage = None;
             meta.info.usage_error = None;
@@ -1521,6 +1526,7 @@ impl SessionContext {
                     .as_ref()
                     .map(|a| (a.provider, a.agent_session_id.as_str()));
             if switched {
+                services.usage_collector.leave(&self.instance_id);
                 meta.hook_transcript = None;
                 meta.usage_conversation = None;
                 meta.next_usage_poll = 0;
@@ -1562,6 +1568,23 @@ impl SessionContext {
                 && agent_view.provider == event.provider
                 && Some(agent_view.agent_session_id.as_str()) == payload_sid
             {
+                if agent_view.agent_run_id == agent_run_id
+                    && let Ok(observed_at) = i64::try_from(now)
+                    && let Some(record) = HookUsage::history_entry(
+                        &event,
+                        &agent_view.agent_session_id,
+                        Some(Path::new(&current.cwd)),
+                        observed_at,
+                    )
+                {
+                    let mut env = meta.launch_env.clone();
+                    env.cwd = PathBuf::from(&current.cwd);
+                    services.usage_collector.hook(
+                        rollout_home(&env),
+                        agent_view.agent_session_id.clone(),
+                        record,
+                    );
+                }
                 meta.hook_usage.apply(&event, &agent_run_id);
                 meta.next_usage_poll = 0;
             }
@@ -1686,6 +1709,13 @@ impl SessionContext {
                     }
                 }
                 if !id.is_empty() && meta.hook_transcript.is_none() {
+                    if meta
+                        .usage_conversation
+                        .as_ref()
+                        .is_some_and(|(_, sid)| sid != id)
+                    {
+                        services.usage_collector.leave(&self.instance_id);
+                    }
                     meta.usage_conversation = Some((Provider::Agy, id.to_owned()));
                 }
                 meta.next_usage_poll = 0;
@@ -1721,6 +1751,7 @@ impl SessionContext {
                 .as_ref()
                 .is_some_and(|ht| ht.agent_session_id != id);
             if changed {
+                services.usage_collector.leave(&self.instance_id);
                 meta.status_limits = None;
                 meta.info.usage = None;
             }
@@ -1785,10 +1816,9 @@ impl SessionContext {
         }
         let Some(found) = found else {
             {
-                self.meta
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .probe_known = false;
+                let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+                meta.probe_known = false;
+                services.usage_collector.leave(&self.instance_id);
             }
             self.announce_idle();
             return;
@@ -1818,6 +1848,9 @@ impl SessionContext {
             );
             let fg_changed = before_fg.as_ref().map(|fg| (fg.pid, fg.provider))
                 != Some((found.pid, found.provider));
+            if fg_changed || before_fg.as_ref().is_some_and(|fg| fg.cwd != found.cwd) {
+                services.usage_collector.leave(&self.instance_id);
+            }
             meta.info.foreground = Some(found.clone());
             meta.info.shell_takeover = (found.pid == meta.info.pid
                 && found.provider.is_none()
@@ -2165,11 +2198,15 @@ impl SessionContext {
                 None
             };
             let _ = kimi_turn_end;
-            (Some(active), res, None::<tarmac_agents::usage::TurnEnd>)
+            let history = res
+                .is_ok()
+                .then(|| active.reader.history_source())
+                .flatten();
+            (Some(active), res, history)
         })
         .await;
 
-        let Ok((mut active_opt, poll_res, _)) = poll_outcome else {
+        let Ok((mut active_opt, poll_res, history)) = poll_outcome else {
             return;
         };
 
@@ -2203,6 +2240,23 @@ impl SessionContext {
             if meta.disposed || !meta.info.alive || meta.info.foreground.as_ref() != Some(&current)
             {
                 return;
+            }
+            if meta.probe_known
+                && let Some(source) = history
+                && source.conversation.provider == provider
+                && expected_id
+                    .as_ref()
+                    .is_none_or(|id| id == &source.conversation.native_id)
+                && meta.info.agent.as_ref().is_none_or(|agent| {
+                    agent.provider == provider
+                        && agent.agent_session_id == source.conversation.native_id
+                })
+            {
+                services.usage_collector.watch(
+                    &self.instance_id,
+                    source,
+                    PathBuf::from(&current.cwd),
+                );
             }
         }
 

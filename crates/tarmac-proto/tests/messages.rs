@@ -43,6 +43,33 @@ fn ids() -> (String, String) {
     ("S".to_owned(), "I".to_owned())
 }
 
+#[test]
+fn usage_project_filter_distinguishes_all_unknown_and_invalid() {
+    let all: UsageSummaryRequest =
+        serde_json::from_value(json!({"boundariesUtcMs": [0, 86400000]})).unwrap();
+    assert_eq!(all.project_path, UsageProjectFilter::All);
+    let unknown: UsageSummaryRequest =
+        serde_json::from_value(json!({"boundariesUtcMs": [0, 86400000], "projectPath": null}))
+            .unwrap();
+    assert_eq!(unknown.project_path, UsageProjectFilter::Unknown);
+    let invalid: UsageSummaryRequest =
+        serde_json::from_value(json!({"boundariesUtcMs": [0, 86400000], "projectPath": 7}))
+            .unwrap();
+    assert_eq!(invalid.project_path, UsageProjectFilter::Invalid);
+}
+
+#[test]
+fn desktop_registered_advertises_camel_case_capability_and_reads_legacy_shape() {
+    let current = serde_json::to_value(DesktopRegistered {
+        desktops: 1,
+        usage_stats_version: Some(USAGE_STATS_VERSION),
+    })
+    .unwrap();
+    assert_eq!(current, json!({"desktops": 1, "usageStatsVersion": 1}));
+    let legacy: DesktopRegistered = serde_json::from_value(json!({"desktops": 1})).unwrap();
+    assert_eq!(legacy.usage_stats_version, None);
+}
+
 fn session_info() -> SessionInfo {
     SessionInfo {
         session_id: "S".to_owned(),
@@ -314,6 +341,42 @@ fn every_request_round_trips_with_v3_field_names() {
         ),
         (Request::System, json!({"type": "system"})),
         (
+            Request::UsageProjects { after: None },
+            json!({"type": "usage-projects", "after": null}),
+        ),
+        (
+            Request::UsageSummary {
+                request: UsageSummaryRequest {
+                    boundaries_utc_ms: vec![0, 86_400_000],
+                    project_path: UsageProjectFilter::All,
+                    provider: Some(Provider::Claude),
+                },
+            },
+            json!({"type": "usage-summary", "request": {"boundariesUtcMs": [0, 86400000], "provider": "claude"}}),
+        ),
+        (
+            Request::UsageDay {
+                request: UsageDayRequest {
+                    start_utc_ms: 0,
+                    end_utc_ms: 86_400_000,
+                    project_path: UsageProjectFilter::All,
+                    provider: None,
+                    after: None,
+                },
+            },
+            json!({"type": "usage-day", "request": {"startUtcMs": 0, "endUtcMs": 86400000, "provider": null, "after": null}}),
+        ),
+        (
+            Request::UsageSummary {
+                request: UsageSummaryRequest {
+                    boundaries_utc_ms: vec![0, 86_400_000],
+                    project_path: UsageProjectFilter::Unknown,
+                    provider: None,
+                },
+            },
+            json!({"type": "usage-summary", "request": {"boundariesUtcMs": [0, 86400000], "projectPath": null, "provider": null}}),
+        ),
+        (
             Request::Upload {
                 session_id: s,
                 instance_id: i,
@@ -538,7 +601,11 @@ fn result_values_keep_their_v3_shapes() {
         json!("shutdown")
     );
     assert_eq!(
-        serde_json::to_value(DesktopRegistered { desktops: 2 }).unwrap(),
+        serde_json::to_value(DesktopRegistered {
+            desktops: 2,
+            usage_stats_version: None
+        })
+        .unwrap(),
         json!({"desktops": 2})
     );
     let facts = DirectoryFacts {

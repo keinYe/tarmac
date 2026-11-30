@@ -62,6 +62,11 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 - 断线：未保存内容保留在内存，禁止保存并提示，可「另存到本机」；重连后照常保存，写入前的版本校验照常生效。
 - 插入引用只能插入同一主机上的会话。
 
+## Agent Token 用量统计
+
+- 远程 daemon 负责从该主机的 agent 会话记录采集，并在自己的数据目录保存 `usage.sqlite3`。App 经已有 SSH bridge 发送只读统计请求，项目身份以当前连接的主机 ID 和项目路径区分。各主机使用 App 下发的同一组 UTC 日期边界，详见 [Rust 规格](app-rust-spec.md#16-agent-token-用量统计) 。
+- `desktop-register` 成功时识别可选的 `usageStatsVersion`，只向已声明支持的连接发统计请求。现有 App 版本与协议检查照常进行。主机断线、超时或不支持时，Dashboard 标出该主机及汇总覆盖范围。重连后重新获取能力和统计。统计沿当前连接只读查询。
+
 ## 验证
 
 - `apps/tarmac-app/src/remote/` 的测试用本机 `russh` 服务端与系统 `ssh` 检查指纹、密码授权、密钥部署和撤销、SSH 别名、远端推送、连接状态和图片分片。

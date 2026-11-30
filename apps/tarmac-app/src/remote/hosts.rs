@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use tarmac_proto::{
     AsyncClient, ClientError, CreateOptions, DirectoryFacts, Platform, Request, SESSION_BUSY,
     ServerEvent, SessionInfo, SystemSample, result_as,
@@ -54,6 +55,7 @@ pub struct HostView {
     pub shell_command: Option<String>,
     pub shell_args: Vec<String>,
     pub remote_home: Option<String>,
+    pub usage_stats_version: Option<u32>,
 }
 
 impl HostView {
@@ -67,6 +69,7 @@ impl HostView {
             shell_command: None,
             shell_args: Vec::new(),
             remote_home: None,
+            usage_stats_version: None,
         }
     }
 }
@@ -312,6 +315,12 @@ pub enum RemoteCommand {
     System {
         host_id: String,
     },
+    #[allow(dead_code)] // Consumed by the dashboard view in Goal A5.
+    UsageRequest {
+        host_id: String,
+        ticket: u64,
+        request: Request,
+    },
     /// A project file request (spec section 14); answered with `RemoteUpdate::FileResult`.
     File {
         host_id: String,
@@ -370,6 +379,11 @@ pub enum RemoteUpdate {
     SystemSample {
         host_id: String,
         sample: SystemSample,
+    },
+    UsageResult {
+        host_id: String,
+        ticket: u64,
+        result: Result<Value, ClientError>,
     },
     FileResult {
         ticket: u64,
@@ -458,6 +472,10 @@ enum HostRpc {
         request: Request,
     },
     System,
+    UsageRequest {
+        ticket: u64,
+        request: Request,
+    },
     UploadImage {
         session_id: String,
         instance_id: String,
@@ -672,6 +690,25 @@ async fn run_manager(
             RemoteCommand::System { host_id } => {
                 forward_rpc(&workers, &host_id, HostRpc::System);
             }
+            RemoteCommand::UsageRequest {
+                host_id,
+                ticket,
+                request,
+            } => {
+                if workers.contains_key(&host_id) {
+                    forward_rpc(
+                        &workers,
+                        &host_id,
+                        HostRpc::UsageRequest { ticket, request },
+                    );
+                } else {
+                    let _ = upd_tx.send(RemoteUpdate::UsageResult {
+                        host_id,
+                        ticket,
+                        result: Err(ClientError::Disconnected),
+                    });
+                }
+            }
             RemoteCommand::File {
                 host_id,
                 ticket,
@@ -823,13 +860,14 @@ async fn run_host_worker(
 ) {
     let mut attempt: usize = 0;
     let mut manual_stop = false;
+    let host_id = config.id.clone();
 
     loop {
         if manual_stop {
             let mut stopped = HostView::from_config(config.clone());
             stopped.state = HostState::Stopped;
             let _ = upd_tx.send(RemoteUpdate::HostChanged(stopped));
-            match wait_while_idle(&mut rx, &mut config).await {
+            match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                 IdleAction::Reconnect => {
                     manual_stop = false;
                     attempt = 0;
@@ -851,7 +889,7 @@ async fn run_host_worker(
                     view.error = Some(err.message);
                     view.remote_version = err.remote_version;
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&mut rx, &mut config).await {
+                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -864,7 +902,7 @@ async fn run_host_worker(
                     view.error = Some(err.message);
                     view.remote_version = err.remote_version;
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&mut rx, &mut config).await {
+                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -876,7 +914,7 @@ async fn run_host_worker(
                     view.state = HostState::MissingBinary;
                     view.error = Some(err.message);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&mut rx, &mut config).await {
+                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -891,7 +929,7 @@ async fn run_host_worker(
                     view.error = Some(err.message);
                     view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_backoff(delay_ms, &mut rx, &mut config).await {
+                    match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
                         BackoffAction::RetryNow => attempt = 0,
                         BackoffAction::TimerElapsed => {}
                         BackoffAction::Disconnect(reason) => {
@@ -899,7 +937,7 @@ async fn run_host_worker(
                             v.state = HostState::Stopped;
                             v.error = reason;
                             let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
-                            match wait_while_idle(&mut rx, &mut config).await {
+                            match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                                 IdleAction::Reconnect => {
                                     attempt = 0;
                                 }
@@ -921,7 +959,7 @@ async fn run_host_worker(
                     view.state = HostState::LegacyDaemon;
                     view.error = Some(err.message);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&mut rx, &mut config).await {
+                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -935,7 +973,7 @@ async fn run_host_worker(
                 view.error = Some(err.message);
                 view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                match wait_backoff(delay_ms, &mut rx, &mut config).await {
+                match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
                     BackoffAction::RetryNow => attempt = 0,
                     BackoffAction::TimerElapsed => {}
                     BackoffAction::Disconnect(_) => manual_stop = true,
@@ -945,7 +983,7 @@ async fn run_host_worker(
             }
         };
 
-        if let Err(err) = conn
+        let registered_value = match conn
             .client
             .request(
                 Request::DesktopRegister {
@@ -955,21 +993,27 @@ async fn run_host_worker(
             )
             .await
         {
-            conn.close().await;
-            let delay_ms = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
-            attempt += 1;
-            view.state = HostState::Waiting;
-            view.error = Some(err.to_string());
-            view.retry_at_ms = Some(now_ms() + delay_ms as i64);
-            let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-            match wait_backoff(delay_ms, &mut rx, &mut config).await {
-                BackoffAction::RetryNow => attempt = 0,
-                BackoffAction::TimerElapsed => {}
-                BackoffAction::Disconnect(_) => manual_stop = true,
-                BackoffAction::Stop => break,
+            Ok(value) => value,
+            Err(err) => {
+                conn.close().await;
+                let delay_ms = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+                attempt += 1;
+                view.state = HostState::Waiting;
+                view.error = Some(err.to_string());
+                view.retry_at_ms = Some(now_ms() + delay_ms as i64);
+                let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
+                match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
+                    BackoffAction::RetryNow => attempt = 0,
+                    BackoffAction::TimerElapsed => {}
+                    BackoffAction::Disconnect(_) => manual_stop = true,
+                    BackoffAction::Stop => break,
+                }
+                continue;
             }
-            continue;
-        }
+        };
+        let usage_stats_version = result_as::<tarmac_proto::DesktopRegistered>(registered_value)
+            .ok()
+            .and_then(|registered| registered.usage_stats_version);
 
         attempt = 0;
         view.state = HostState::Connected;
@@ -979,6 +1023,7 @@ async fn run_host_worker(
         view.shell_command = Some(conn.header.shell.command.clone());
         view.shell_args = conn.header.shell.args.clone();
         view.remote_home = Some(conn.header.home.clone());
+        view.usage_stats_version = usage_stats_version;
         let _ = upd_tx.send(RemoteUpdate::HostChanged(view.clone()));
 
         let prefixed: Vec<SessionInfo> = sessions
@@ -992,6 +1037,7 @@ async fn run_host_worker(
 
         let session_end = drive_connected_host(
             &config.id,
+            usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION),
             &conn.client,
             &conn.header.shell,
             &mut conn.events,
@@ -1009,7 +1055,7 @@ async fn run_host_worker(
                 v.state = HostState::Stopped;
                 v.error = reason;
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
-                match wait_while_idle(&mut rx, &mut config).await {
+                match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                     IdleAction::Reconnect => attempt = 0,
                     IdleAction::Stop => break,
                 }
@@ -1028,7 +1074,7 @@ async fn run_host_worker(
                 v.error = Some(reason);
                 v.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
-                match wait_backoff(delay_ms, &mut rx, &mut config).await {
+                match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
                     BackoffAction::RetryNow => attempt = 0,
                     BackoffAction::TimerElapsed => {}
                     BackoffAction::Disconnect(_) => manual_stop = true,
@@ -1067,6 +1113,7 @@ fn remote_create_options(shell: &BridgeShell, cwd: String) -> CreateOptions {
 
 async fn drive_connected_host(
     host_id: &str,
+    usage_supported: bool,
     client: &AsyncClient,
     shell: &BridgeShell,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
@@ -1098,7 +1145,7 @@ async fn drive_connected_host(
                     HostWorkerMsg::Disconnect(reason) => return ConnectedEnd::ManualDisconnect(reason),
                     HostWorkerMsg::Reconnect => return ConnectedEnd::ReconnectNow(None),
                     HostWorkerMsg::UpdateConfig(cfg) => return ConnectedEnd::ReconnectNow(Some(cfg)),
-                    HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, client, shell, rpc, upd_tx).await,
+                    HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, usage_supported, client, shell, rpc, upd_tx).await,
                 }
             }
         }
@@ -1136,6 +1183,7 @@ async fn remote_create_rpc(
 
 async fn handle_host_rpc(
     host_id: &str,
+    usage_supported: bool,
     client: &AsyncClient,
     shell: &BridgeShell,
     rpc: HostRpc,
@@ -1317,6 +1365,23 @@ async fn handle_host_rpc(
                 });
             }
         }
+        HostRpc::UsageRequest { ticket, request } => {
+            let host_id = host_id.to_owned();
+            let client = client.clone();
+            let tx = upd_tx.clone();
+            tokio::spawn(async move {
+                let result = if usage_supported {
+                    client.request(request, CALL_TIMEOUT).await
+                } else {
+                    Err(ClientError::Daemon("不支持用量统计".to_owned()))
+                };
+                let _ = tx.send(RemoteUpdate::UsageResult {
+                    host_id,
+                    ticket,
+                    result,
+                });
+            });
+        }
         HostRpc::UploadImage {
             session_id,
             instance_id,
@@ -1353,8 +1418,10 @@ enum IdleAction {
 }
 
 async fn wait_while_idle(
+    host_id: &str,
     rx: &mut mpsc::UnboundedReceiver<HostWorkerMsg>,
     config: &mut HostConfig,
+    upd_tx: &mpsc::UnboundedSender<RemoteUpdate>,
 ) -> IdleAction {
     while let Some(msg) = rx.recv().await {
         match msg {
@@ -1364,7 +1431,15 @@ async fn wait_while_idle(
                 *config = cfg;
                 return IdleAction::Reconnect;
             }
-            HostWorkerMsg::Disconnect(_) | HostWorkerMsg::Rpc(_) => {}
+            HostWorkerMsg::Disconnect(_) => {}
+            HostWorkerMsg::Rpc(HostRpc::UsageRequest { ticket, .. }) => {
+                let _ = upd_tx.send(RemoteUpdate::UsageResult {
+                    host_id: host_id.to_owned(),
+                    ticket,
+                    result: Err(ClientError::Disconnected),
+                });
+            }
+            HostWorkerMsg::Rpc(_) => {}
         }
     }
     IdleAction::Stop
@@ -1379,8 +1454,10 @@ enum BackoffAction {
 
 async fn wait_backoff(
     delay_ms: u64,
+    host_id: &str,
     rx: &mut mpsc::UnboundedReceiver<HostWorkerMsg>,
     config: &mut HostConfig,
+    upd_tx: &mpsc::UnboundedSender<RemoteUpdate>,
 ) -> BackoffAction {
     let timer = tokio::time::sleep(Duration::from_millis(delay_ms));
     tokio::pin!(timer);
@@ -1396,6 +1473,13 @@ async fn wait_backoff(
                         return BackoffAction::RetryNow;
                     }
                     Some(HostWorkerMsg::Disconnect(reason)) => return BackoffAction::Disconnect(reason),
+                    Some(HostWorkerMsg::Rpc(HostRpc::UsageRequest { ticket, .. })) => {
+                        let _ = upd_tx.send(RemoteUpdate::UsageResult {
+                            host_id: host_id.to_owned(),
+                            ticket,
+                            result: Err(ClientError::Disconnected),
+                        });
+                    }
                     Some(HostWorkerMsg::Rpc(_)) => {}
                 }
             }
@@ -1406,6 +1490,7 @@ async fn wait_backoff(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::fs;
     use std::path::Path;
     use tarmac_proto::PROTOCOL_VERSION;
@@ -1414,6 +1499,118 @@ mod tests {
     use crate::remote::config::split_id;
     use crate::remote::first_connect::{deploy_key, known_name, probe_host, trust_host};
     use crate::remote::test_server::{TestSshServer, TestSshServerOptions};
+
+    #[tokio::test]
+    async fn unsupported_remote_host_returns_usage_error_without_sending_request() {
+        let (stream, _peer) = tokio::io::duplex(1024);
+        let (read, write) = tokio::io::split(stream);
+        let (client, driver, _) = AsyncClient::new(read, write);
+        tokio::spawn(async move {
+            let _ = driver.run().await;
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_host_rpc(
+            "host-a",
+            false,
+            &client,
+            &BridgeShell {
+                command: "/bin/sh".to_owned(),
+                args: Vec::new(),
+            },
+            HostRpc::UsageRequest {
+                ticket: 7,
+                request: Request::UsageProjects { after: None },
+            },
+            &tx,
+        )
+        .await;
+        let RemoteUpdate::UsageResult {
+            host_id,
+            ticket,
+            result,
+        } = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected usage result");
+        };
+        assert_eq!(host_id, "host-a");
+        assert_eq!(ticket, 7);
+        assert!(matches!(result, Err(ClientError::Daemon(message)) if message == "不支持用量统计"));
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn remote_usage_request_reports_timeout() {
+        let (stream, _peer) = tokio::io::duplex(1024);
+        let (read, write) = tokio::io::split(stream);
+        let (client, driver, _) = AsyncClient::new(read, write);
+        tokio::spawn(async move {
+            let _ = driver.run().await;
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_host_rpc(
+            "host-timeout",
+            true,
+            &client,
+            &BridgeShell {
+                command: "/bin/sh".to_owned(),
+                args: Vec::new(),
+            },
+            HostRpc::UsageRequest {
+                ticket: 9,
+                request: Request::UsageProjects { after: None },
+            },
+            &tx,
+        )
+        .await;
+        let RemoteUpdate::UsageResult { result, .. } =
+            tokio::time::timeout(CALL_TIMEOUT + Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected usage result");
+        };
+        assert_eq!(result, Err(ClientError::Timeout));
+        client.close();
+    }
+
+    #[tokio::test]
+    async fn usage_request_to_offline_remote_worker_returns_disconnected() {
+        let mut config = HostConfig {
+            id: "host-b".to_owned(),
+            name: "offline".to_owned(),
+            address: "example.invalid".to_owned(),
+            user: None,
+            port: None,
+            command: None,
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(HostWorkerMsg::Rpc(HostRpc::UsageRequest {
+            ticket: 8,
+            request: Request::UsageProjects { after: None },
+        }))
+        .unwrap();
+        tx.send(HostWorkerMsg::Stop).unwrap();
+        let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        assert!(matches!(
+            wait_while_idle("host-b", &mut rx, &mut config, &updates_tx).await,
+            IdleAction::Stop
+        ));
+        let RemoteUpdate::UsageResult {
+            host_id,
+            ticket,
+            result,
+        } = updates_rx.recv().await.unwrap()
+        else {
+            panic!("expected usage result");
+        };
+        assert_eq!(host_id, "host-b");
+        assert_eq!(ticket, 8);
+        assert_eq!(result, Err(ClientError::Disconnected));
+    }
 
     fn write_exec_script(path: &Path, body: &str) {
         fs::write(path, body).unwrap();
@@ -1560,6 +1757,7 @@ mod tests {
         .await;
         let files = SshFiles::in_dir(&tmp.path().join("local-ssh"));
         let data_dir = tmp.path().join("data");
+        let second_data_dir = tmp.path().join("data-second-host");
         let cfg = HostConfig {
             id: "h0000beef".into(),
             name: "ws".into(),
@@ -1572,6 +1770,16 @@ mod tests {
                 tarmac_cli.display()
             )),
         };
+        let second_cfg = HostConfig {
+            id: "h0000cafe".into(),
+            name: "ws-second".into(),
+            command: Some(format!(
+                "TZ='Pacific/Honolulu' TARMAC_DATA_DIR='{}' '{}' bridge",
+                second_data_dir.display(),
+                tarmac_cli.display()
+            )),
+            ..cfg.clone()
+        };
         let draft = HostDraft::from_config(&cfg);
         let lookup = known_name(&draft.address, draft.port);
         let probe = probe_host(&draft, &files, None, None).await.unwrap();
@@ -1582,7 +1790,7 @@ mod tests {
 
         let (mgr, mut upd_rx) = RemoteHostManager::start(
             "test-app-id".into(),
-            vec![cfg.clone()],
+            vec![cfg.clone(), second_cfg],
             ConnectOptions {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 ssh: "ssh".into(),
@@ -1592,17 +1800,23 @@ mod tests {
         );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut connected = false;
+        let mut connected_hosts = HashSet::new();
         while tokio::time::Instant::now() < deadline {
             if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
                 && let RemoteUpdate::HostChanged(v) = ev
                 && v.state == HostState::Connected
             {
-                connected = true;
-                break;
+                assert_eq!(
+                    v.usage_stats_version,
+                    Some(tarmac_proto::USAGE_STATS_VERSION)
+                );
+                connected_hosts.insert(v.config.id);
+                if connected_hosts.len() == 2 {
+                    break;
+                }
             }
         }
-        assert!(connected);
+        assert_eq!(connected_hosts.len(), 2);
 
         mgr.send(RemoteCommand::CreateSession {
             host_id: "h0000beef".into(),
@@ -1624,6 +1838,130 @@ mod tests {
             }
         }
         assert!(created_sid.is_some());
+
+        let end = now_ms();
+        let usage_request = Request::UsageSummary {
+            request: tarmac_proto::UsageSummaryRequest {
+                boundaries_utc_ms: vec![end - 86_400_000, end],
+                project_path: tarmac_proto::UsageProjectFilter::All,
+                provider: None,
+            },
+        };
+        let host_ids = ["h0000beef", "h0000cafe"];
+        for host_id in host_ids {
+            mgr.send(RemoteCommand::UsageRequest {
+                host_id: host_id.to_owned(),
+                ticket: 92,
+                request: usage_request.clone(),
+            });
+        }
+        let mut query_results = HashSet::new();
+        let mut query_attempts = HashMap::<String, u64>::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(RemoteUpdate::UsageResult {
+                host_id,
+                ticket,
+                result,
+            })) = tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
+            {
+                assert!(host_ids.contains(&host_id.as_str()));
+                assert_eq!(
+                    ticket,
+                    92 + query_attempts.get(&host_id).copied().unwrap_or(0)
+                );
+                match result {
+                    Ok(value) => {
+                        assert!(value["days"].as_array().is_some_and(|v| v.len() == 1));
+                        query_results.insert(host_id);
+                        if query_results.len() == 2 {
+                            break;
+                        }
+                    }
+                    Err(ClientError::Daemon(code))
+                        if code == tarmac_proto::USAGE_STORE_UNAVAILABLE =>
+                    {
+                        let attempts = query_attempts.entry(host_id.clone()).or_default();
+                        *attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        mgr.send(RemoteCommand::UsageRequest {
+                            host_id,
+                            ticket: 92 + *attempts,
+                            request: usage_request.clone(),
+                        });
+                    }
+                    Err(error) => panic!("remote usage query failed: {error}"),
+                }
+            }
+        }
+        assert_eq!(query_results.len(), 2);
+
+        mgr.send(RemoteCommand::DisconnectHost("h0000beef".into()));
+        let mut stopped = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
+                && let RemoteUpdate::HostChanged(v) = ev
+                && v.state == HostState::Stopped
+            {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped);
+        mgr.send(RemoteCommand::UsageRequest {
+            host_id: "h0000beef".into(),
+            ticket: 99,
+            request: usage_request.clone(),
+        });
+        let mut offline_reported = false;
+        if let Ok(Some(RemoteUpdate::UsageResult {
+            host_id,
+            ticket: 99,
+            result,
+        })) = tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
+        {
+            offline_reported = host_id == "h0000beef" && result == Err(ClientError::Disconnected);
+        }
+        assert!(offline_reported);
+
+        mgr.send(RemoteCommand::ReconnectHost("h0000beef".into()));
+        let mut reconnected = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(RemoteUpdate::HostChanged(view))) =
+                tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
+                && view.state == HostState::Connected
+            {
+                assert_eq!(
+                    view.usage_stats_version,
+                    Some(tarmac_proto::USAGE_STATS_VERSION)
+                );
+                reconnected = true;
+                break;
+            }
+        }
+        assert!(reconnected);
+        mgr.send(RemoteCommand::UsageRequest {
+            host_id: "h0000beef".into(),
+            ticket: 101,
+            request: usage_request,
+        });
+        let mut history_available = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(RemoteUpdate::UsageResult {
+                host_id,
+                ticket: 101,
+                result,
+            })) = tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
+            {
+                assert_eq!(host_id, "h0000beef");
+                history_available = result.is_ok();
+                break;
+            }
+        }
+        assert!(history_available);
 
         mgr.send(RemoteCommand::DisconnectHost("h0000beef".into()));
         let mut stopped = false;
