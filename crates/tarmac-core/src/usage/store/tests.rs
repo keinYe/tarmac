@@ -2,7 +2,9 @@ use super::*;
 
 fn database() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(FILE_NAME);
+    // The store opens databases with SQLITE_OPEN_NOFOLLOW. Canonicalize the temporary
+    // directory so tests exercise the database file rather than a platform temp-path alias.
+    let path = std::fs::canonicalize(dir.path()).unwrap().join(FILE_NAME);
     (dir, path)
 }
 
