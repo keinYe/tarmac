@@ -15,8 +15,14 @@ use crate::remote::config::LOCAL_HOST;
 use crate::state::AppState;
 use crate::{theme, time};
 
-const CELL: f32 = 11.0;
-const GAP: f32 = 3.0;
+/// Minimum heatmap cell size; cells grow so the year fills the card width.
+const CELL: f32 = 10.0;
+/// Heatmap card padding plus its 1px border, on each side.
+const HEAT_CARD_INSET: f32 = 15.0;
+const HEAT_LABEL_WIDTH: f32 = 25.0;
+const HEAT_LABEL_GAP: f32 = 5.0;
+/// Heat levels from empty (visibly lighter than the `RAISE` card) to the busiest day.
+const HEAT_LEVELS: [u32; 5] = [0x2d333b, 0x19463f, 0x23776a, 0x34a99a, theme::ACCENT];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DashboardView {
@@ -589,7 +595,9 @@ pub fn render(
     window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
-    let narrow = window.viewport_size().width.as_f32() < 1_200.0;
+    let viewport_width = window.viewport_size().width.as_f32();
+    let narrow = viewport_width < 1_200.0;
+    let page_padding = if narrow { 14.0 } else { 24.0 };
     let totals = dashboard.visible_total();
     let daily = dashboard.day_totals();
     let range_label = dashboard.date_label();
@@ -682,7 +690,13 @@ pub fn render(
     let primary = if dashboard.view == DashboardView::Day {
         render_day_details(dashboard, state, cx)
     } else {
-        let main_chart = render_calendar(dashboard, &daily, narrow, cx);
+        let main_chart = render_calendar(
+            dashboard,
+            &daily,
+            narrow,
+            viewport_width - 2.0 * page_padding,
+            cx,
+        );
         let selected_summary = render_selected_summary(dashboard, &daily, stacked, cx);
         if stacked {
             div()
@@ -713,7 +727,7 @@ pub fn render(
         .min_w_0()
         .overflow_y_scroll()
         .gap(px(16.0))
-        .p(px(if narrow { 14.0 } else { 24.0 }))
+        .p(px(page_padding))
         .bg(theme::color(theme::BG))
         .child(
             div()
@@ -1096,6 +1110,7 @@ fn render_calendar(
     dashboard: &DashboardState,
     daily: &[UsageTotals],
     narrow: bool,
+    width: f32,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let (first, dates, _) =
@@ -1103,11 +1118,21 @@ fn render_calendar(
             .date_range()
             .unwrap_or((dashboard.date, vec![dashboard.date], vec![0, 1]));
     match dashboard.view {
-        DashboardView::Year => render_heatmap(first, &dates, daily, dashboard, narrow, cx),
+        DashboardView::Year => render_heatmap(first, &dates, daily, dashboard, narrow, width, cx),
         DashboardView::Month => render_month(first, &dates, daily, dashboard, narrow, cx),
         DashboardView::Week => render_week(first, &dates, daily, dashboard, narrow, cx),
         DashboardView::Day => render_month(first, &dates, daily, dashboard, narrow, cx),
     }
+}
+
+/// Cell size and gap that spread `columns` week columns across a dashboard
+/// content area `width` px wide, never smaller than `CELL`.
+fn heatmap_cell_size(width: f32, columns: usize) -> (f32, f32) {
+    let available = width - 2.0 * HEAT_CARD_INSET - HEAT_LABEL_WIDTH - HEAT_LABEL_GAP;
+    let pitch = available / columns.max(1) as f32;
+    let gap = (pitch * 0.18).round().clamp(2.0, 6.0);
+    let cell = (pitch - gap).floor().max(CELL);
+    (cell, gap)
 }
 
 fn render_heatmap(
@@ -1116,22 +1141,27 @@ fn render_heatmap(
     daily: &[UsageTotals],
     dashboard: &DashboardState,
     narrow: bool,
+    width: f32,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
-    let cell = if narrow { 10.0 } else { CELL };
-    let gap = if narrow { 2.0 } else { GAP };
     let offset = usize::from(first.weekday().to_monday_zero_offset() as u8);
     let count = (offset + dates.len()).div_ceil(7);
+    let (cell, gap) = heatmap_cell_size(width, count);
     let max = daily
         .iter()
         .map(|day| day.usage.total_tokens)
         .max()
         .unwrap_or(0);
+    // `daily` is index-aligned with `dates`.
+    let day_at = |column: usize, row: usize| {
+        let index = (column * 7 + row).checked_sub(offset)?;
+        dates.get(index).map(|date| (index, *date))
+    };
     let mut grid = div()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .p(px(14.0))
+        .p(px(HEAT_CARD_INSET - 1.0))
         .rounded(px(8.0))
         .bg(theme::color(theme::RAISE))
         .border_1()
@@ -1140,70 +1170,80 @@ fn render_heatmap(
         div()
             .flex()
             .flex_row()
-            .gap(px(gap))
-            .text_size(px(10.0))
+            .gap(px(HEAT_LABEL_GAP))
+            .text_size(px(if narrow { 8.0 } else { 9.0 }))
             .text_color(theme::color(theme::DIM))
-            .child(div().w(px(28.0)))
-            .children((0..count).map(|column| {
-                let first_date = (0..7).find_map(|row| {
-                    let index = column * 7 + row;
-                    (index >= offset)
-                        .then(|| dates.get(index - offset))
-                        .flatten()
-                });
-                div().w(px(cell)).flex_shrink_0().child(
-                    div()
-                        .w(px(26.0))
-                        .text_size(px(if narrow { 8.0 } else { 9.0 }))
-                        .child(
-                            first_date
-                                .filter(|date| date.day() == 1)
-                                .map_or_else(String::new, |date| format!("{}月", date.month())),
-                        ),
-                )
-            })),
+            .child(div().w(px(HEAT_LABEL_WIDTH)).flex_shrink_0())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(gap))
+                    .children((0..count).map(|column| {
+                        // Label the column that holds the 1st of a month.
+                        let month = (0..7)
+                            .filter_map(|row| day_at(column, row))
+                            .find(|(_, date)| date.day() == 1)
+                            .map_or_else(String::new, |(_, date)| format!("{}月", date.month()));
+                        div()
+                            .w(px(cell))
+                            .flex_shrink_0()
+                            .child(div().w(px(26.0)).child(month))
+                    })),
+            ),
     );
     let mut columns = div().flex().flex_row().gap(px(gap));
     for column in 0..count {
-        let mut cells = div().flex().flex_col().gap(px(gap));
+        let mut cells = div().flex().flex_col().flex_shrink_0().gap(px(gap));
         for row in 0..7 {
-            let linear = column * 7 + row;
-            if linear < offset || linear >= offset + dates.len() {
-                cells = cells.child(div().w(px(cell)).h(px(cell)));
-                continue;
-            }
-            let index = linear - offset;
-            if let Some(date) = dates.get(index).copied() {
-                let amount = daily.get(index).map_or(0, |item| item.usage.total_tokens);
-                cells = cells.child(day_cell(
-                    date,
-                    amount,
-                    max,
-                    dashboard.date == date,
-                    cell,
-                    cx,
-                ));
-            }
+            cells = cells.child(match day_at(column, row) {
+                Some((index, date)) => {
+                    let amount = daily.get(index).map_or(0, |item| item.usage.total_tokens);
+                    day_cell(date, amount, max, dashboard.date == date, cell, cx).into_any_element()
+                }
+                None => div().w(px(cell)).h(px(cell)).into_any_element(),
+            });
         }
         columns = columns.child(cells);
     }
     let row_labels = div()
         .flex()
         .flex_col()
-        .justify_between()
-        .w(px(25.0))
-        .pr(px(2.0))
+        .flex_shrink_0()
+        .gap(px(gap))
+        .w(px(HEAT_LABEL_WIDTH))
         .text_size(px(9.0))
         .text_color(theme::color(theme::DIM))
-        .children(["周一", "", "周三", "", "周五", "", "周日"]);
+        .children(
+            ["周一", "", "周三", "", "周五", "", "周日"]
+                .map(|label| div().h(px(cell)).flex().items_center().child(label)),
+        );
     grid = grid.child(
         div()
             .flex()
             .flex_row()
-            .items_start()
-            .gap(px(5.0))
+            .gap(px(HEAT_LABEL_GAP))
             .child(row_labels)
             .child(columns),
+    );
+    grid = grid.child(
+        div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .items_center()
+            .gap(px(4.0))
+            .text_size(px(9.0))
+            .text_color(theme::color(theme::DIM))
+            .child("少")
+            .children(HEAT_LEVELS.map(|level| {
+                div()
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .rounded(px(2.0))
+                    .bg(theme::color(level))
+            }))
+            .child("多"),
     );
     div()
         .flex_1()
@@ -1424,17 +1464,17 @@ fn day_cell(
 
 fn heat_color(amount: u64, max: u64) -> u32 {
     if amount == 0 || max == 0 {
-        return theme::EDGE;
+        return HEAT_LEVELS[0];
     }
     let ratio = amount as f64 / max as f64;
     if ratio < 0.2 {
-        0x19463f
+        HEAT_LEVELS[1]
     } else if ratio < 0.45 {
-        0x23776a
+        HEAT_LEVELS[2]
     } else if ratio < 0.75 {
-        0x34a99a
+        HEAT_LEVELS[3]
     } else {
-        theme::ACCENT
+        HEAT_LEVELS[4]
     }
 }
 
@@ -1971,6 +2011,27 @@ mod tests {
             other_projects: UsageTotals::default(),
             collection_state: UsageCollectionState::Ready,
         }
+    }
+
+    #[test]
+    fn heatmap_fills_the_card_without_overflowing() {
+        let grid_width = |width: f32, columns: usize| {
+            let (cell, gap) = heatmap_cell_size(width, columns);
+            columns as f32 * cell + (columns - 1) as f32 * gap
+        };
+        for width in [952.0, 1_232.0, 1_872.0, 2_512.0] {
+            let available = width - 2.0 * HEAT_CARD_INSET - HEAT_LABEL_WIDTH - HEAT_LABEL_GAP;
+            for columns in [53, 54] {
+                let used = grid_width(width, columns);
+                assert!(used <= available, "{width}/{columns}: {used} > {available}");
+                assert!(
+                    used > available - columns as f32,
+                    "{width}/{columns}: {used}"
+                );
+            }
+        }
+        // Too narrow to fit: keep readable cells and let the card scroll.
+        assert_eq!(heatmap_cell_size(300.0, 53).0, CELL);
     }
 
     #[test]
