@@ -57,7 +57,15 @@ actions!(
 );
 
 pub fn bind_global_keys(cx: &mut gpui::App) {
-    cx.bind_keys([
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        // The component Root binds Tab/Shift+Tab to focus traversal, and bindings run before the
+        // terminal's key handler. Agents use them to accept suggestions and switch modes.
+        KeyBinding::new("tab", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("shift-tab", gpui::NoAction, Some("Terminal")),
         KeyBinding::new("ctrl-shift-n", NewShell, None),
         KeyBinding::new("ctrl-shift-h", ToggleHistory, None),
         KeyBinding::new("ctrl-shift-e", ToggleFiles, None),
@@ -69,7 +77,7 @@ pub fn bind_global_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-shift-f", FindInFiles, Some("FileBrowser")),
         KeyBinding::new("f2", RenameSelected, Some("FileTree")),
         KeyBinding::new("delete", DeleteSelected, Some("FileTree")),
-    ]);
+    ]
 }
 
 pub struct TarmacAppView {
@@ -3946,6 +3954,26 @@ fn hook_provider_for_session(session: &SessionInfo) -> Option<HookProvider> {
 mod tests {
     use super::*;
     use tarmac_proto::{Foreground, HistoryView, HookHealth, Provider};
+
+    #[test]
+    fn terminal_keeps_tab_from_root_focus_traversal() {
+        // Stand-in for the component Root's focus-traversal bindings.
+        let mut bindings = vec![
+            KeyBinding::new("tab", NewShell, Some("Root")),
+            KeyBinding::new("shift-tab", NewShell, Some("Root")),
+        ];
+        bindings.extend(key_bindings());
+        let keymap = gpui::Keymap::new(bindings);
+        let root = gpui::KeyContext::parse("Root").unwrap();
+        let terminal = gpui::KeyContext::parse("Terminal").unwrap();
+        for key in ["tab", "shift-tab"] {
+            let input = [gpui::Keystroke::parse(key).unwrap()];
+            let (outside, _) = keymap.bindings_for_input(&input, std::slice::from_ref(&root));
+            assert_eq!(outside.len(), 1, "{key} outside the terminal");
+            let (inside, _) = keymap.bindings_for_input(&input, &[root.clone(), terminal.clone()]);
+            assert!(inside.is_empty(), "{key} inside the terminal");
+        }
+    }
 
     fn sample_session(session_id: &str, alive: bool, provider: Option<Provider>) -> SessionInfo {
         SessionInfo {
