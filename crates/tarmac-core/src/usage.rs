@@ -92,13 +92,18 @@ impl UsageStats {
         filter: UsageFilter<'_>,
         emit: impl FnMut(StoredUsage),
     ) -> Result<(), String> {
+        self.ensure_store_available()?;
+        store::visit(&self.path, filter, emit)
+    }
+
+    fn ensure_store_available(&self) -> Result<(), String> {
         let status = self.status();
         if !status.store_available {
             return Err(status
                 .error
                 .unwrap_or_else(|| "用量数据库尚未就绪".to_owned()));
         }
-        store::visit(&self.path, filter, emit)
+        Ok(())
     }
 
     pub fn summary(
@@ -238,17 +243,8 @@ impl UsageStats {
     }
 
     pub fn projects(&self, after: Option<&str>) -> Result<tarmac_proto::UsageProjectPage, String> {
-        let mut projects = std::collections::BTreeSet::new();
-        self.visit(UsageFilter::default(), |row| {
-            if let Some(path) = row.project_path {
-                projects.insert(path);
-            }
-        })?;
-        let candidates: Vec<_> = projects
-            .into_iter()
-            .filter(|path| after.is_none_or(|cursor| path.as_str() > cursor))
-            .take(101)
-            .collect();
+        self.ensure_store_available()?;
+        let candidates = store::project_paths(&self.path, after)?;
         let mut count = candidates.len().min(100);
         loop {
             if count == 0 && !candidates.is_empty() {

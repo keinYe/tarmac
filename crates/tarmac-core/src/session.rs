@@ -2198,10 +2198,7 @@ impl SessionContext {
                 None
             };
             let _ = kimi_turn_end;
-            let history = res
-                .is_ok()
-                .then(|| active.reader.history_source())
-                .flatten();
+            let history = active.reader.history_source();
             (Some(active), res, history)
         })
         .await;

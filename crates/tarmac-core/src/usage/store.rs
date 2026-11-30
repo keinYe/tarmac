@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
@@ -59,6 +59,8 @@ pub(super) struct UsageStore(Connection);
 
 impl UsageStore {
     pub(super) fn open(path: &Path) -> Result<Self, String> {
+        let resolved = resolve_database_path(path)?;
+        let path = resolved.as_path();
         let has_sidecars = check_sidecars(path)?;
         let empty = match check_file(path)? {
             Some(0) | None if has_sidecars => {
@@ -160,6 +162,17 @@ impl UsageStore {
             sources.push(source);
         }
         Ok(sources)
+    }
+
+    pub(super) fn has_gaps(&self) -> Result<bool, String> {
+        self.0
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM progress
+                 WHERE json_extract(checkpoint, '$.has_gap') = 1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)
     }
 
     pub(super) fn register(&mut self, source: &HistorySource) -> Result<(), String> {
@@ -327,10 +340,7 @@ pub(super) fn visit(
     filter: UsageFilter<'_>,
     mut emit: impl FnMut(StoredUsage),
 ) -> Result<(), String> {
-    check_sidecars(path)?;
-    check_file(path)?.ok_or_else(|| "用量数据库尚未创建".to_owned())?;
-    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    validate(&connection)?;
+    let connection = open_snapshot(path)?;
 
     let index_hint = match (&filter.date, &filter.project) {
         (UsageDate::Range { .. }, ProjectFilter::Path(_)) => " INDEXED BY records_project_date",
@@ -405,6 +415,34 @@ pub(super) fn visit(
     Ok(())
 }
 
+pub(super) fn project_paths(path: &Path, after: Option<&str>) -> Result<Vec<String>, String> {
+    let connection = open_snapshot(path)?;
+    // Stored project paths are nonempty. Ask the index for only the next page and a lookahead.
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT r.project_path
+             FROM records r JOIN conversations c ON c.id = r.conversation_id
+             WHERE r.project_path > ?1 AND (r.partial = 0 OR c.has_rollout = 0)
+             ORDER BY r.project_path LIMIT 101",
+        )
+        .map_err(db_error)?;
+    statement
+        .query_map([after.unwrap_or_default()], |row| row.get(0))
+        .map_err(db_error)?
+        .collect::<Result<_, _>>()
+        .map_err(db_error)
+}
+
+fn open_snapshot(path: &Path) -> Result<Connection, String> {
+    let resolved = resolve_database_path(path)?;
+    let path = resolved.as_path();
+    check_sidecars(path)?;
+    check_file(path)?.ok_or_else(|| "用量数据库尚未创建".to_owned())?;
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    validate(&connection)?;
+    Ok(connection)
+}
+
 fn read_count(row: &rusqlite::Row<'_>, column: usize) -> Result<u64, String> {
     u64::try_from(row.get::<_, i64>(column).map_err(db_error)?).map_err(|_| bad_metadata())
 }
@@ -424,6 +462,18 @@ fn provider_name(provider: Provider) -> &'static str {
         Provider::Kimi => "kimi",
         Provider::Agy => "agy",
     }
+}
+
+fn resolve_database_path(path: &Path) -> Result<PathBuf, String> {
+    let dir = path.parent().expect("database is in the data directory");
+    if !files::is_private_owned_dir(dir) {
+        return Err("用量数据库目录的类型或权限不安全".to_owned());
+    }
+    // SQLite's NOFOLLOW also rejects symlinks in ancestors. Resolve the validated
+    // directory, then check the database and sidecars at their original leaf names.
+    Ok(fs::canonicalize(dir)
+        .map_err(file_error)?
+        .join(path.file_name().expect("database has a filename")))
 }
 
 fn open(path: &Path, access: OpenFlags) -> Result<Connection, String> {

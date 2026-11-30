@@ -2,10 +2,70 @@ use super::*;
 
 fn database() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    // The store opens databases with SQLITE_OPEN_NOFOLLOW. Canonicalize the temporary
-    // directory so tests exercise the database file rather than a platform temp-path alias.
+    files::ensure_private_data_dir(dir.path()).unwrap();
     let path = std::fs::canonicalize(dir.path()).unwrap().join(FILE_NAME);
     (dir, path)
+}
+
+#[cfg(unix)]
+#[test]
+fn accepts_a_symlinked_ancestor_but_rejects_database_and_sidecar_links() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let alias = dir.path().join("alias");
+    files::create_private_dir_all(&real.join("data")).unwrap();
+    symlink(&real, &alias).unwrap();
+    let path = alias.join("data").join(FILE_NAME);
+    drop(UsageStore::open(&path).unwrap());
+    assert!(rows(&path, UsageFilter::default()).is_empty());
+
+    let journal = path.with_file_name("usage.sqlite3-journal");
+    symlink(&path, &journal).unwrap();
+    assert!(UsageStore::open(&path).is_err());
+    assert!(visit(&path, UsageFilter::default(), |_| {}).is_err());
+    fs::remove_file(journal).unwrap();
+
+    let other = path.with_file_name("other.sqlite3");
+    fs::rename(&path, &other).unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(UsageStore::open(&path).is_err());
+    assert!(visit(&path, UsageFilter::default(), |_| {}).is_err());
+}
+
+#[test]
+fn project_pages_use_exclusive_cursors_and_persist_collection_gaps() {
+    let (_dir, path) = database();
+    let mut db = UsageStore::open(&path).unwrap();
+    let source = source(path.parent().unwrap(), Provider::Kimi, 1);
+    db.register(&source).unwrap();
+    let records = (0..105)
+        .map(|i| {
+            record(
+                RecordKey::StreamOffset(i),
+                8,
+                RecordTime::Unknown,
+                Some(&format!("/project-{i:03}")),
+            )
+        })
+        .collect();
+    let mut batch = batch(&source, 200, records);
+    batch.checkpoint.as_mut().unwrap().has_gap = true;
+    db.commit_batch(&source.conversation, &batch, true).unwrap();
+    assert_eq!(project_paths(&path, None).unwrap().len(), 101);
+    assert_eq!(
+        project_paths(&path, Some("/project-099")).unwrap(),
+        [
+            "/project-100",
+            "/project-101",
+            "/project-102",
+            "/project-103",
+            "/project-104"
+        ]
+    );
+    drop(db);
+    assert!(UsageStore::open(&path).unwrap().has_gaps().unwrap());
 }
 
 fn source(path: &Path, provider: Provider, namespace: u8) -> HistorySource {
@@ -47,6 +107,7 @@ fn batch(source: &HistorySource, end: u64, records: Vec<UsageRecord>) -> History
             prefix_hash: [12; 32],
             file_identity: Some((1, 17)),
             codex_baseline: None,
+            has_gap: false,
         }),
         caught_up: true,
     }

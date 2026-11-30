@@ -283,6 +283,58 @@ fn append_kimi(file: &Path, input: u64) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damaged_history_does_not_block_live_collection_or_hide_the_gap_after_restart() {
+    let td = TestDaemon::start().await;
+    let (client, _) = td.connect().await;
+    let kimi = td._dir.path().join("home/.kimi-code");
+    let wire = kimi.join("sessions/workspace/dialogue/agents/main/wire.jsonl");
+    fs::create_dir_all(wire.parent().unwrap()).unwrap();
+    append_kimi(&wire, 10);
+    writeln!(
+        OpenOptions::new().append(true).open(&wire).unwrap(),
+        "not-json\n{}",
+        json!({"type":"usage.record","usage":{"inputOther":-1,"output":20}})
+    )
+    .unwrap();
+    append_kimi(&wire, 15);
+    let session = fake_agent(
+        &client,
+        &td.work_dir,
+        Provider::Kimi,
+        "KIMI_CODE_HOME",
+        &kimi,
+    )
+    .await;
+    hook(
+        &client,
+        &session,
+        "start-kimi",
+        Provider::Kimi,
+        "SessionStart",
+        json!({"session_id":"dialogue"}),
+    )
+    .await;
+    wait_for_count(&td.daemon, 2).await;
+    append_kimi(&wire, 20);
+    wait_for_count(&td.daemon, 3).await;
+    wait_until(WAIT, || async {
+        td.daemon.usage_stats().status().state == CollectionState::Degraded
+    })
+    .await;
+    assert!(session_of(&client, &session.session_id).await.alive);
+    td.stop().await;
+
+    let restarted = Daemon::new(&td.data_dir, DaemonOptions::default()).unwrap();
+    restarted.start().await.unwrap();
+    wait_for_count(&restarted, 3).await;
+    wait_until(WAIT, || async {
+        restarted.usage_stats().status().state == CollectionState::Degraded
+    })
+    .await;
+    restarted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pending_source_restarts_from_its_commit_and_outlives_the_log() {
     let td = TestDaemon::start().await;
     let other = TestDaemon::start().await;

@@ -285,7 +285,7 @@ impl UsageReader for WireReader {
     fn history_source(&self) -> Option<HistorySource> {
         let file = self.tail.file();
         let sessions = file.ancestors().nth(5)?;
-        if sessions.file_name()?.to_str()? != "sessions" || self.state.failure.is_some() {
+        if sessions.file_name()?.to_str()? != "sessions" {
             return None;
         }
         HistorySource::new(Provider::Kimi, sessions.parent()?, file, &self.session_id)

@@ -399,7 +399,7 @@ fn a_resumed_and_a_concurrent_reader_use_the_same_keys_but_other_roots_stay_dist
 }
 
 #[test]
-fn invalid_rows_and_wrong_conversations_do_not_produce_partial_batches() {
+fn wrong_conversations_do_not_produce_partial_batches() {
     let dir = temp_dir();
     let (source, file) = source(dir.path(), Provider::Claude, "1", CLAUDE_FIXTURE);
     let mut history = source.open(None).unwrap();
@@ -408,7 +408,76 @@ fn invalid_rows_and_wrong_conversations_do_not_produce_partial_batches() {
     append(&file, format!("{stray}\n").as_bytes());
     assert!(history.poll(LIVE_MS + 1, None).is_err());
     assert_eq!(initial.checkpoint.unwrap().end, CLAUDE_FIXTURE.len() as u64);
-    fs::write(&file, format!("{CLAUDE_FIXTURE}not-json\n")).unwrap();
-    let mut broken = source.open(None).unwrap();
-    assert!(broken.poll(LIVE_MS, None).is_err());
+}
+
+#[test]
+fn damaged_rows_leave_a_durable_gap_and_later_records_are_collected() {
+    let dir = temp_dir();
+    let (source, file) = source(dir.path(), Provider::Claude, "1", CLAUDE_FIXTURE);
+    let mut reader = source.open(None).unwrap();
+    let initial = reader.poll(LIVE_MS, None).unwrap().checkpoint.unwrap();
+    let line = |id: &str, input: i64| {
+        json!({
+            "type":"assistant", "sessionId":source.conversation.native_id,
+            "message":{"id":id,"usage":{"input_tokens":input,"output_tokens":2}}
+        })
+    };
+    append(
+        &file,
+        format!("not-json\n{}\n{}\n", line("invalid", -1), line("next", 3)).as_bytes(),
+    );
+    let batch = reader.poll(LIVE_MS, None).unwrap();
+    assert_eq!(batch.records.len(), 1);
+    assert_eq!(batch.records[0].key, RecordKey::Message("next".into()));
+    let checkpoint = batch.checkpoint.unwrap();
+    assert!(checkpoint.has_gap && checkpoint.end > initial.end);
+
+    append(&file, format!("{}\n", line("after-reopen", 4)).as_bytes());
+    let batch = source
+        .open(Some(checkpoint))
+        .unwrap()
+        .poll(LIVE_MS, None)
+        .unwrap();
+    assert_eq!(batch.records.len(), 1);
+    assert_eq!(
+        batch.records[0].key,
+        RecordKey::Message("after-reopen".into())
+    );
+    assert!(batch.checkpoint.unwrap().has_gap);
+}
+
+#[test]
+fn codex_does_not_assign_an_unverified_baseline_or_gap_to_the_current_project() {
+    let dir = temp_dir();
+    let project = dir.path().join("current-project");
+    let meta =
+        json!({"type":"session_meta","timestamp":"2026-11-15T01:00:00Z","payload":{"id":CODEX_ID}});
+    let context = json!({"type":"turn_context","payload":{"cwd":project}});
+    let sample = |input| {
+        json!({
+            "type":"event_msg","timestamp":"2026-11-15T01:01:00Z",
+            "payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":input,"output_tokens":0}}}
+        })
+    };
+    let (source, file) = source(
+        dir.path(),
+        Provider::Codex,
+        "1",
+        &format!("{meta}\n{context}\n{}\n", sample(100)),
+    );
+    append(
+        &file,
+        format!("not-json\n{context}\n{}\n{}\n", sample(140), sample(150)).as_bytes(),
+    );
+    let batch = source.open(None).unwrap().poll(LIVE_MS, None).unwrap();
+    assert!(batch.checkpoint.unwrap().has_gap);
+    assert_eq!(batch.records.len(), 3);
+    assert_eq!(batch.records[0].counts.input, 100);
+    assert_eq!(batch.records[1].counts.input, 40);
+    for record in &batch.records[..2] {
+        assert_eq!(record.time, RecordTime::Unknown);
+        assert_eq!(record.project_path, None);
+    }
+    assert_eq!(batch.records[2].counts.input, 10);
+    assert_eq!(batch.records[2].project_path.as_deref(), project.to_str());
 }

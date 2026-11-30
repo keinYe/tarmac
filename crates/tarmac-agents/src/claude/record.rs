@@ -561,7 +561,7 @@ impl UsageReader for TranscriptReader {
     fn history_source(&self) -> Option<HistorySource> {
         let session = self.state.session_id.as_deref()?;
         let file = self.tail.file();
-        if file.file_stem()?.to_str()? != session || self.state.failure.is_some() {
+        if file.file_stem()?.to_str()? != session {
             return None;
         }
         let root = account_of(file)?;

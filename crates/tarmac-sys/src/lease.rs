@@ -186,6 +186,20 @@ mod unix {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn is_non_leader_thread(pid: u32) -> bool {
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            return false;
+        };
+        let field = |name: &str| {
+            status.lines().find_map(|line| {
+                line.strip_prefix(name)
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+            })
+        };
+        field("Pid:") == Some(pid) && field("Tgid:").is_some_and(|tgid| tgid > 0 && tgid != pid)
+    }
+
     /// Matches Node's `processIdentity`: `ps -o uid=,lstart= -p <pid>` with `LC_ALL=C` and `TZ=UTC`,
     /// hashed with SHA-256 so Rust and Node daemons recognize each other's active leases.
     fn process_identity(pid: u32) -> Result<Option<String>, Error> {
@@ -204,10 +218,14 @@ mod unix {
             .env("TZ", "UTC");
         let output = match command.output() {
             Ok(output) if output.status.success() => output,
-            // `ps` ran and listed nothing: no process has this ID. On Linux, `kill(pid, 0)` also
-            // succeeds for a thread ID, which `ps -p` never lists, so a stale lease whose PID was
-            // reused by a thread must not block startup.
-            Ok(output) if output.stdout.iter().all(u8::is_ascii_whitespace) => return Ok(None),
+            // Linux ps -p omits non-leader threads even when kill(pid, 0) succeeds.
+            #[cfg(target_os = "linux")]
+            Ok(output)
+                if output.stdout.iter().all(u8::is_ascii_whitespace)
+                    && is_non_leader_thread(pid) =>
+            {
+                return Ok(None);
+            }
             _ => {
                 if !pid_exists(pid)? {
                     return Ok(None);

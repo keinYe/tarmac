@@ -313,9 +313,6 @@ impl UsageReader for RolloutUsage {
     }
 
     fn history_source(&self) -> Option<HistorySource> {
-        if self.state.failure.is_some() {
-            return None;
-        }
         let session = self.state.session.as_deref()?;
         let file = self.tail.file();
         let sessions = file

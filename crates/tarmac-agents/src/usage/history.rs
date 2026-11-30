@@ -141,6 +141,8 @@ pub struct HistoryCheckpoint {
     pub initial_end: u64,
     pub file_identity: Option<(u64, u64)>,
     pub codex_baseline: Option<UsageCounts>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_gap: bool,
 }
 
 #[derive(Debug)]
@@ -169,6 +171,7 @@ struct Scan {
     hash: Sha256,
     replay: Option<HistoryCheckpoint>,
     prefix_changed: bool,
+    has_gap: bool,
     claude_project: Option<String>,
     codex: CodexScan,
     failure: Option<String>,
@@ -199,6 +202,8 @@ impl HistoryReader {
                         initial_end: Some(prior.map_or(size, |checkpoint| checkpoint.initial_end)),
                         live_start: size,
                         replay: prior.filter(|checkpoint| checkpoint.end > 0).cloned(),
+                        has_gap: state.has_gap
+                            || prior.is_some_and(|checkpoint| checkpoint.has_gap),
                         ..Scan::default()
                     };
                 }
@@ -208,7 +213,7 @@ impl HistoryReader {
                 if state.failure.is_some() {
                     return;
                 }
-                if let Err(error) = state.line(
+                match state.line(
                     conversation,
                     start,
                     bytes,
@@ -216,7 +221,14 @@ impl HistoryReader {
                     project,
                     &mut records,
                 ) {
-                    state.failure = Some(error.to_string());
+                    Ok(()) => {}
+                    Err(LineError::Damaged) => {
+                        state.has_gap = true;
+                        state.claude_project = None;
+                        state.codex.project = None;
+                        state.codex.uncertain_interval = true;
+                    }
+                    Err(LineError::Unverified(error)) => state.failure = Some(error.to_owned()),
                 }
             },
         );
@@ -225,7 +237,10 @@ impl HistoryReader {
             Err(error) => {
                 self.tail = JsonlTail::new(&self.source.file)?;
                 self.tail.track_append_anchors();
-                self.state = Scan::default();
+                self.state = Scan {
+                    has_gap: self.state.has_gap,
+                    ..Scan::default()
+                };
                 return Err(error);
             }
         };
@@ -239,7 +254,10 @@ impl HistoryReader {
                 self.checkpoint = None;
                 self.tail = JsonlTail::new(&self.source.file)?;
                 self.tail.track_append_anchors();
-                self.state = Scan::default();
+                self.state = Scan {
+                    has_gap: self.state.has_gap,
+                    ..Scan::default()
+                };
                 return Ok(HistoryBatch {
                     records: Vec::new(),
                     checkpoint: None,
@@ -255,6 +273,7 @@ impl HistoryReader {
             initial_end: self.state.initial_end.unwrap_or_default(),
             file_identity: self.tail.identity,
             codex_baseline: self.state.codex.high_water,
+            has_gap: self.state.has_gap,
         });
         if let Some(checkpoint) = &checkpoint {
             self.checkpoint = Some(checkpoint.clone());
@@ -267,6 +286,11 @@ impl HistoryReader {
     }
 }
 
+enum LineError {
+    Damaged,
+    Unverified(&'static str),
+}
+
 impl Scan {
     fn line(
         &mut self,
@@ -276,7 +300,7 @@ impl Scan {
         observed_at: i64,
         project: Option<&Path>,
         records: &mut Vec<UsageRecord>,
-    ) -> Result<(), UsageError> {
+    ) -> Result<(), LineError> {
         if self.prefix_changed {
             return Ok(());
         }
@@ -297,10 +321,9 @@ impl Scan {
         if bytes.is_empty() {
             return Ok(());
         }
-        let Value::Object(row) = serde_json::from_slice(bytes)
-            .map_err(|_| UsageError::Invalid("无法解析 token 记录".into()))?
+        let Value::Object(row) = serde_json::from_slice(bytes).map_err(|_| LineError::Damaged)?
         else {
-            return Ok(());
+            return Err(LineError::Damaged);
         };
         let from_append = start >= self.initial_end.unwrap_or_default();
         let raw_time = event_time(row.get("timestamp"));
@@ -329,19 +352,32 @@ impl Scan {
                 {
                     self.claude_project = absolute_project(row.get("cwd"));
                 }
-                crate::claude::transcript_usage(&row)?
+                if row.get("type").and_then(Value::as_str) == Some("assistant")
+                    && row.get("isSidechain") != Some(&Value::Bool(true))
+                    && row
+                        .get("message")
+                        .and_then(|message| message.get("usage"))
+                        .is_some_and(Value::is_object)
+                    && row
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty() && id != conversation.native_id)
+                {
+                    return Err(LineError::Unverified("token 记录与当前会话不匹配"));
+                }
+                crate::claude::transcript_usage(&row)
+                    .map_err(|_| LineError::Damaged)?
                     .map(|(session, id, counts)| {
-                        if session != conversation.native_id {
-                            return Err(UsageError::Invalid("token 记录与当前会话不匹配".into()));
-                        }
+                        debug_assert_eq!(session, conversation.native_id);
                         let project = project.or_else(|| self.claude_project.clone());
-                        Ok((RecordKey::Message(id.to_owned()), counts, time, project))
+                        (RecordKey::Message(id.to_owned()), counts, time, project)
                     })
-                    .transpose()?
             }
-            Provider::Agy => crate::agy::planner_usage(&row)?
+            Provider::Agy => crate::agy::planner_usage(&row)
+                .map_err(|_| LineError::Damaged)?
                 .map(|(step, counts)| (RecordKey::Step(step), counts, time, project)),
-            Provider::Kimi => crate::kimi::wire_usage(&row)?
+            Provider::Kimi => crate::kimi::wire_usage(&row)
+                .map_err(|_| LineError::Damaged)?
                 .map(|counts| (RecordKey::StreamOffset(start), counts, time, project)),
             Provider::Codex => self
                 .codex
@@ -396,16 +432,16 @@ impl CodexScan {
         offset: u64,
         time: RecordTime,
         project: Option<String>,
-    ) -> Result<Option<ParsedRecord>, UsageError> {
+    ) -> Result<Option<ParsedRecord>, LineError> {
         let kind = row.get("type").and_then(Value::as_str);
         let payload = row.get("payload").and_then(Value::as_object);
         if kind == Some("session_meta") {
             let get = |key| payload.and_then(|payload| payload.get(key));
             if get("id").and_then(Value::as_str) != Some(conversation.native_id.as_str()) {
-                return Err(UsageError::Invalid("token 记录与当前会话不匹配".into()));
+                return Err(LineError::Unverified("token 记录与当前会话不匹配"));
             }
             if !payload.is_some_and(crate::codex::root_thread) {
-                return Err(UsageError::Invalid("Codex 记录不是独立的主对话".into()));
+                return Err(LineError::Unverified("Codex 记录不是独立的主对话"));
             }
             self.metadata_seen = true;
             self.original_start = (offset == 0)
@@ -441,9 +477,9 @@ impl CodexScan {
             return Ok(None);
         };
         if !self.metadata_seen {
-            return Err(UsageError::Invalid("token 记录缺少会话关联".into()));
+            return Err(LineError::Unverified("token 记录缺少会话关联"));
         }
-        let counts = crate::codex::rollout_usage_counts(usage)?;
+        let counts = crate::codex::rollout_usage_counts(usage).map_err(|_| LineError::Damaged)?;
         let mut project = self.project.clone().or(project);
         let event = match time {
             RecordTime::Event(at) => Some(at),
@@ -460,7 +496,10 @@ impl CodexScan {
                 return Ok(None);
             }
             self.high_water = Some(counts);
-            let time = if std::mem::take(&mut self.uncertain_interval) || !in_order {
+            let time = if std::mem::take(&mut self.uncertain_interval) {
+                project = None;
+                RecordTime::Unknown
+            } else if !in_order {
                 RecordTime::Unknown
             } else {
                 time
@@ -473,12 +512,14 @@ impl CodexScan {
                 .and_then(Value::as_object)
                 .and_then(|value| crate::codex::rollout_usage_counts(value).ok())
                 == Some(counts);
-            if first_request
+            if !std::mem::take(&mut self.uncertain_interval)
+                && first_request
                 && matches!((self.original_start, event), (Some(start), Some(at)) if start <= at)
             {
                 project = project.or_else(|| self.first_project.clone());
                 (counts, time)
             } else {
+                project = None;
                 (counts, RecordTime::Unknown)
             }
         };

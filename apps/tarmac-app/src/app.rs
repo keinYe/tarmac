@@ -1114,11 +1114,11 @@ impl TarmacAppView {
                 self.continue_exit_after_saves(cx);
             }
             DaemonUpdate::UsageResult { ticket, result } => {
-                let result = result.map_err(|error| error.to_string());
-                self.dashboard
-                    .on_summary_result(LOCAL_HOST.to_owned(), ticket, result.clone());
-                self.dashboard
-                    .on_day_result(LOCAL_HOST.to_owned(), ticket, result);
+                self.dashboard.on_usage_result(
+                    LOCAL_HOST.to_owned(),
+                    ticket,
+                    result.map_err(|error| error.to_string()),
+                );
             }
             DaemonUpdate::PromptExitSessions => {
                 self.state.exit_prompt = ExitPrompt::ConfirmSessions;
@@ -1362,10 +1362,11 @@ impl TarmacAppView {
                 ticket,
                 result,
             } => {
-                let result = result.map_err(|error| error.to_string());
-                self.dashboard
-                    .on_summary_result(host_id.clone(), ticket, result.clone());
-                self.dashboard.on_day_result(host_id, ticket, result);
+                self.dashboard.on_usage_result(
+                    host_id,
+                    ticket,
+                    result.map_err(|error| error.to_string()),
+                );
             }
         }
         cx.notify();
@@ -2010,8 +2011,12 @@ impl TarmacAppView {
     }
 
     fn refresh_usage_dashboard(&mut self, cx: &mut Context<Self>) {
+        self.dashboard.refresh_today(jiff::Timestamp::now());
         let targets = self.dashboard_targets();
-        let queries = self.dashboard.request_summary(&targets);
+        let mut queries = self.dashboard.request_summary(&targets);
+        if self.dashboard.open_filter == Some(FilterMenu::Project) {
+            queries.extend(self.dashboard.request_projects(&targets));
+        }
         for query in queries {
             self.send_usage_query(query);
         }
@@ -2039,7 +2044,7 @@ impl TarmacAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dashboard.date = date;
+        self.dashboard.select_date(date);
         self.dashboard.view = DashboardView::Day;
         self.dashboard.open_filter = None;
         self.refresh_usage_dashboard(cx);
@@ -2051,13 +2056,27 @@ impl TarmacAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dashboard.refresh_today(jiff::Timestamp::now());
         self.dashboard.shift_period(direction);
         self.refresh_usage_dashboard(cx);
     }
 
     pub fn dashboard_toggle_filter(&mut self, menu: FilterMenu, cx: &mut Context<Self>) {
         self.dashboard.open_filter = (self.dashboard.open_filter != Some(menu)).then_some(menu);
+        if self.dashboard.open_filter == Some(FilterMenu::Project) {
+            let targets = self.dashboard_targets();
+            for query in self.dashboard.request_projects(&targets) {
+                self.send_usage_query(query);
+            }
+        }
         cx.notify();
+    }
+
+    pub fn dashboard_load_more_projects(&mut self, host_id: &str, cx: &mut Context<Self>) {
+        if let Some(query) = self.dashboard.load_project_page(host_id) {
+            self.send_usage_query(query);
+            cx.notify();
+        }
     }
 
     pub fn dashboard_set_host(

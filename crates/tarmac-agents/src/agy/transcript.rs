@@ -198,9 +198,6 @@ impl UsageReader for TranscriptReader {
     }
 
     fn history_source(&self) -> Option<HistorySource> {
-        if self.steps.failure.is_some() {
-            return None;
-        }
         let file = self.tail.file();
         HistorySource::new(
             Provider::Agy,

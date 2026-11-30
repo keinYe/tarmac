@@ -106,6 +106,7 @@ struct Worker {
     hooks: VecDeque<(ConversationKey, UsageRecord)>,
     hook_error: Option<String>,
     hook_at: Instant,
+    has_gaps: bool,
     stop_at: Option<Instant>,
 }
 
@@ -128,6 +129,7 @@ impl Worker {
             hooks: VecDeque::new(),
             hook_error: None,
             hook_at: now,
+            has_gaps: false,
             stop_at: None,
         }
     }
@@ -221,10 +223,12 @@ impl Worker {
         if self.store.is_none() && self.open_at <= now {
             match UsageStore::open(&self.stats.path).and_then(|store| {
                 let pending = store.pending_sources()?;
-                Ok((store, pending))
+                let has_gaps = store.has_gaps()?;
+                Ok((store, pending, has_gaps))
             }) {
-                Ok((store, pending)) => {
+                Ok((store, pending, has_gaps)) => {
                     self.store = Some(store);
+                    self.has_gaps = has_gaps;
                     self.store_error = None;
                     for source in pending {
                         self.jobs
@@ -263,7 +267,12 @@ impl Worker {
             {
                 return true;
             }
-            match job.collect(store, observed_at) {
+            let result = job.collect(store, observed_at);
+            self.has_gaps |= job
+                .checkpoint
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.has_gap);
+            match result {
                 Ok(finished) => !finished,
                 Err(error) => {
                     job.fail(error);
@@ -284,7 +293,11 @@ impl Worker {
                     .filter_map(|job| job.error.as_ref())
                     .min()
             })
-            .cloned();
+            .cloned()
+            .or_else(|| {
+                self.has_gaps
+                    .then(|| "部分用量日志无法解析，已跳过损坏记录".to_owned())
+            });
         let state = if error.is_some() {
             CollectionState::Degraded
         } else if self.store.is_none() || self.jobs.values().any(|job| !job.caught_up) {

@@ -7,7 +7,7 @@ use gpui_component::scroll::ScrollableElement;
 use jiff::{Span, civil::Date, tz::TimeZone};
 use tarmac_proto::{
     Provider, Request, UsageAmounts, UsageCollectionState, UsageDayPage, UsageProjectFilter,
-    UsageSummaryRequest, UsageSummaryResult, UsageTotals,
+    UsageProjectPage, UsageSummaryRequest, UsageSummaryResult, UsageTotals,
 };
 
 use crate::app::TarmacAppView;
@@ -78,10 +78,12 @@ pub enum HostAvailability {
     Unsupported,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectOption {
-    pub host_id: String,
-    pub path: Option<String>,
+#[derive(Debug, Clone, Default)]
+struct ProjectList {
+    items: Vec<String>,
+    next_after: Option<String>,
+    ticket: Option<u64>,
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +97,7 @@ pub struct UsageQuery {
 pub struct DashboardState {
     pub view: DashboardView,
     pub date: Date,
+    follow_today: bool,
     pub zone: TimeZone,
     pub zone_available: bool,
     pub host_filter: HostFilter,
@@ -105,7 +108,7 @@ pub struct DashboardState {
     pub day_status: HashMap<String, HostQueryState>,
     pub summaries: HashMap<String, UsageSummaryResult>,
     pub day_pages: HashMap<String, UsageDayPage>,
-    pub project_options: Vec<ProjectOption>,
+    project_lists: BTreeMap<String, ProjectList>,
     summary_tickets: HashMap<String, u64>,
     day_tickets: HashMap<String, u64>,
     append_day_page: HashSet<String>,
@@ -121,6 +124,7 @@ impl Default for DashboardState {
         Self {
             view: DashboardView::Year,
             date,
+            follow_today: true,
             zone,
             zone_available,
             host_filter: HostFilter::All,
@@ -131,7 +135,7 @@ impl Default for DashboardState {
             day_status: HashMap::new(),
             summaries: HashMap::new(),
             day_pages: HashMap::new(),
-            project_options: Vec::new(),
+            project_lists: BTreeMap::new(),
             summary_tickets: HashMap::new(),
             day_tickets: HashMap::new(),
             append_day_page: HashSet::new(),
@@ -141,6 +145,17 @@ impl Default for DashboardState {
 }
 
 impl DashboardState {
+    pub fn refresh_today(&mut self, now: jiff::Timestamp) {
+        if self.follow_today {
+            self.date = now.to_zoned_datetime(self.zone.clone()).date();
+        }
+    }
+
+    pub fn select_date(&mut self, date: Date) {
+        self.date = date;
+        self.follow_today = false;
+    }
+
     pub fn date_range(&self) -> Result<(Date, Vec<Date>, Vec<i64>), String> {
         let first = match self.view {
             DashboardView::Year => {
@@ -331,17 +346,6 @@ impl DashboardState {
             serde_json::from_value::<UsageSummaryResult>(value).map_err(|err| err.to_string())
         }) {
             Ok(summary) => {
-                if self.project_filter == ProjectFilter::All {
-                    for item in &summary.by_project {
-                        let option = ProjectOption {
-                            host_id: host_id.clone(),
-                            path: item.project_path.clone(),
-                        };
-                        if !self.project_options.contains(&option) {
-                            self.project_options.push(option);
-                        }
-                    }
-                }
                 let status = if summary.collection_state != UsageCollectionState::Ready {
                     HostQueryState::Ready
                 } else if summary.totals.usage.total_tokens == 0
@@ -358,6 +362,66 @@ impl DashboardState {
                 self.host_status
                     .insert(host_id, HostQueryState::Failed(err));
             }
+        }
+    }
+
+    pub fn request_projects(&mut self, targets: &[(String, HostAvailability)]) -> Vec<UsageQuery> {
+        self.project_lists.clear();
+        let mut queries = Vec::new();
+        for (host_id, availability) in targets {
+            if self.includes_host(host_id) && *availability == HostAvailability::Ready {
+                self.project_lists
+                    .insert(host_id.clone(), ProjectList::default());
+                if let Some(query) = self.load_project_page(host_id) {
+                    queries.push(query);
+                }
+            }
+        }
+        queries
+    }
+
+    pub fn load_project_page(&mut self, host_id: &str) -> Option<UsageQuery> {
+        let list = self.project_lists.get(host_id)?;
+        if list.ticket.is_some()
+            || (!list.items.is_empty() && list.next_after.is_none() && list.error.is_none())
+        {
+            return None;
+        }
+        let after = list.next_after.clone();
+        let ticket = self.ticket();
+        let list = self.project_lists.get_mut(host_id)?;
+        list.ticket = Some(ticket);
+        list.error = None;
+        Some(UsageQuery {
+            host_id: host_id.to_owned(),
+            ticket,
+            request: Request::UsageProjects { after },
+        })
+    }
+
+    pub fn on_usage_result(
+        &mut self,
+        host_id: String,
+        ticket: u64,
+        result: Result<serde_json::Value, String>,
+    ) {
+        if let Some(list) = self.project_lists.get_mut(&host_id)
+            && list.ticket == Some(ticket)
+        {
+            list.ticket = None;
+            match result.and_then(|value| {
+                serde_json::from_value::<UsageProjectPage>(value).map_err(|err| err.to_string())
+            }) {
+                Ok(page) => {
+                    list.items.extend(page.items);
+                    list.next_after = page.next_after;
+                }
+                Err(error) => list.error = Some(error),
+            }
+        } else if self.summary_tickets.get(&host_id) == Some(&ticket) {
+            self.on_summary_result(host_id, ticket, result);
+        } else {
+            self.on_day_result(host_id, ticket, result);
         }
     }
 
@@ -490,11 +554,11 @@ impl DashboardState {
             DashboardView::Day => Span::new().days(direction),
         };
         if let Ok(date) = self.date.checked_add(span) {
-            self.date = date;
+            self.select_date(date);
         } else if self.view == DashboardView::Year {
             let year = self.date.year() + direction as i16;
             if let Ok(date) = Date::new(year, self.date.month(), self.date.day().min(28)) {
-                self.date = date;
+                self.select_date(date);
             }
         }
     }
@@ -813,42 +877,64 @@ fn render_filter_options(
                     this.dashboard_set_project(ProjectFilter::Unknown, window, cx)
                 }),
             ));
-            for (index, project) in dashboard
-                .project_options
-                .iter()
-                .filter(|project| match &dashboard.host_filter {
-                    HostFilter::All => true,
-                    HostFilter::Local => project.host_id == LOCAL_HOST,
-                    HostFilter::Remote(host_id) => &project.host_id == host_id,
-                })
-                .enumerate()
-            {
-                let label = format!(
-                    "{} · {}",
-                    host_label(state, &project.host_id),
-                    project.path.as_deref().unwrap_or("未知路径")
-                );
-                let filter = match &project.path {
-                    Some(path) => ProjectFilter::Project {
-                        host_id: project.host_id.clone(),
+            for (host, list) in &dashboard.project_lists {
+                let name = host_label(state, host);
+                if dashboard.summaries.get(host).is_some_and(|summary| {
+                    summary
+                        .by_project
+                        .iter()
+                        .any(|item| item.project_path.is_none())
+                }) {
+                    let filter = ProjectFilter::UnknownHost(host.clone());
+                    row = row.child(filter_option(
+                        format!("usage-project-unknown-{host}"),
+                        format!("{name} · 未知项目"),
+                        cx.listener(move |this, _, window, cx| {
+                            this.dashboard_set_project(filter.clone(), window, cx)
+                        }),
+                    ));
+                }
+                for (index, path) in list.items.iter().enumerate() {
+                    let filter = ProjectFilter::Project {
+                        host_id: host.clone(),
                         path: path.clone(),
-                    },
-                    None => ProjectFilter::UnknownHost(project.host_id.clone()),
-                };
-                row = row.child(filter_option(
-                    format!("usage-project-option-{index}"),
-                    label,
-                    cx.listener(move |this, _, window, cx| {
-                        this.dashboard_set_project(filter.clone(), window, cx)
-                    }),
-                ));
+                    };
+                    row = row.child(filter_option(
+                        format!("usage-project-option-{host}-{index}"),
+                        format!("{name} · {path}"),
+                        cx.listener(move |this, _, window, cx| {
+                            this.dashboard_set_project(filter.clone(), window, cx)
+                        }),
+                    ));
+                }
+                if list.next_after.is_some() || list.error.is_some() || list.ticket.is_some() {
+                    let label = if list.ticket.is_some() {
+                        "正在加载项目…"
+                    } else if list.error.is_some() {
+                        "项目读取失败，重试"
+                    } else {
+                        "加载更多项目"
+                    };
+                    let host_id = host.clone();
+                    row = row.child(filter_option(
+                        format!("usage-project-more-{host}"),
+                        format!("{name} · {label}"),
+                        cx.listener(move |this, _, _, cx| {
+                            this.dashboard_load_more_projects(&host_id, cx)
+                        }),
+                    ));
+                }
             }
-            if dashboard.project_options.is_empty() {
+            if dashboard
+                .project_lists
+                .values()
+                .all(|list| list.items.is_empty() && list.ticket.is_none() && list.error.is_none())
+            {
                 row = row.child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme::color(theme::DIM))
-                        .child("查询后显示项目"),
+                        .child("当前没有可选的项目"),
                 );
             }
         }
@@ -1885,6 +1971,74 @@ mod tests {
             other_projects: UsageTotals::default(),
             collection_state: UsageCollectionState::Ready,
         }
+    }
+
+    #[test]
+    fn refresh_tracks_local_today_until_the_user_selects_a_date() {
+        let mut dashboard = DashboardState {
+            zone: TimeZone::get("America/Los_Angeles").unwrap(),
+            ..DashboardState::default()
+        };
+        let refresh_at = |time: &str| time.parse::<jiff::Timestamp>().unwrap();
+        dashboard.refresh_today(refresh_at("2026-11-30T07:59:00Z"));
+        assert_eq!(dashboard.date, Date::new(2026, 11, 29).unwrap());
+        dashboard.refresh_today(refresh_at("2026-11-30T08:00:00Z"));
+        assert_eq!(dashboard.date, Date::new(2026, 11, 30).unwrap());
+        dashboard.shift_period(-1);
+        let selected = dashboard.date;
+        dashboard.refresh_today(refresh_at("2026-12-01T08:00:00Z"));
+        assert_eq!(dashboard.date, selected);
+    }
+
+    #[test]
+    fn project_pages_are_independent_of_dates_and_preserve_their_host() {
+        let mut dashboard = DashboardState {
+            provider_filter: Some(Provider::Codex),
+            view: DashboardView::Day,
+            ..DashboardState::default()
+        };
+        let targets = [
+            (LOCAL_HOST.to_owned(), HostAvailability::Ready),
+            ("remote".to_owned(), HostAvailability::Ready),
+            ("offline".to_owned(), HostAvailability::Offline),
+        ];
+        let queries = dashboard.request_projects(&targets);
+        assert_eq!(queries.len(), 2);
+        assert!(
+            queries
+                .iter()
+                .all(|query| matches!(query.request, Request::UsageProjects { after: None }))
+        );
+        let respond =
+            |dashboard: &mut DashboardState, query: &UsageQuery, item: &str, next: Option<&str>| {
+                dashboard.on_usage_result(
+                    query.host_id.clone(),
+                    query.ticket,
+                    Ok(serde_json::to_value(UsageProjectPage {
+                        items: vec![item.to_owned()],
+                        next_after: next.map(str::to_owned),
+                    })
+                    .unwrap()),
+                );
+            };
+        respond(&mut dashboard, &queries[0], "/shared", Some("/shared"));
+        respond(&mut dashboard, &queries[1], "/shared", None);
+        let next = dashboard.load_project_page(LOCAL_HOST).unwrap();
+        assert!(
+            matches!(&next.request, Request::UsageProjects { after: Some(path) } if path == "/shared")
+        );
+        respond(&mut dashboard, &next, "/z-old-history", None);
+        assert_eq!(
+            dashboard.project_lists[LOCAL_HOST].items,
+            ["/shared", "/z-old-history"]
+        );
+        assert_eq!(dashboard.project_lists["remote"].items, ["/shared"]);
+        assert!(dashboard.load_project_page(LOCAL_HOST).is_none());
+
+        dashboard.host_filter = HostFilter::Remote("remote".to_owned());
+        assert_eq!(dashboard.request_projects(&targets).len(), 1);
+        respond(&mut dashboard, &queries[1], "/stale", None);
+        assert!(dashboard.project_lists["remote"].items.is_empty());
     }
 
     #[test]
