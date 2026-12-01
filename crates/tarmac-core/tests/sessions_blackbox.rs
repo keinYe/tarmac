@@ -1183,3 +1183,139 @@ async fn starts_on_legacy_v1_v2_v3_fixtures_preserves_extra_and_logs_errors() {
 
     let _unused_path = fake_agent_path();
 }
+
+#[tokio::test]
+async fn codex_shared_mode_binary_enter_binds_rollout_usage() {
+    use std::io::Write;
+
+    let td = TestDaemon::start().await;
+    let codex_dir = td._dir.path().join("codex-home");
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let today_iso = tarmac_core::time::format_iso(now_ms);
+    let date_dir = codex_dir
+        .join("sessions")
+        .join(&today_iso[0..4])
+        .join(&today_iso[5..7])
+        .join(&today_iso[8..10]);
+    fs::create_dir_all(&date_dir).unwrap();
+
+    let (client, mut events) = td.connect().await;
+    let mut env = BTreeMap::new();
+    env.insert("TARMAC_TEST_PROVIDER".to_owned(), "codex".to_owned());
+    env.insert("CODEX_HOME".to_owned(), codex_dir.display().to_string());
+
+    // Two shared-mode Codex PTYs in one directory make start-window evidence ambiguous.
+    let env1 = Some(env.clone());
+    let s1 = create_fake_agent(&client, &td.work_dir, env1, Some(Provider::Codex)).await;
+    let s2 = create_fake_agent(&client, &td.work_dir, Some(env), Some(Provider::Codex)).await;
+    let (_i1, _q1, _) =
+        attach_and_catch_up(&client, &mut events, &s1.session_id, &s1.instance_id).await;
+    let (_i2, _q2, _) =
+        attach_and_catch_up(&client, &mut events, &s2.session_id, &s2.instance_id).await;
+
+    wait_until(Duration::from_secs(5), || {
+        let client = client.clone();
+        let id1 = s1.session_id.clone();
+        let id2 = s2.session_id.clone();
+        async move {
+            let i1 = session_of(&client, &id1).await;
+            let i2 = session_of(&client, &id2).await;
+            i1.foreground.as_ref().and_then(|f| f.provider) == Some(Provider::Codex)
+                && i2.foreground.as_ref().and_then(|f| f.provider) == Some(Provider::Codex)
+        }
+    })
+    .await;
+
+    let cwd = session_of(&client, &s1.session_id)
+        .await
+        .foreground
+        .unwrap()
+        .cwd;
+    let rollout_name = "rollout-2026-12-01T00-00-00-00000000-0000-4000-8000-000000000099.jsonl";
+    let rollout_path = date_dir.join(rollout_name);
+    let meta_line = json!({
+        "timestamp": today_iso,
+        "type": "session_meta",
+        "payload": {
+            "id": "codex-bin-enter-1",
+            "timestamp": today_iso,
+            "cwd": cwd,
+            "originator": "codex-tui",
+        }
+    });
+    fs::write(&rollout_path, format!("{meta_line}\n")).unwrap();
+
+    // GPUI sends raw terminal bytes as base64 with `binary: Some(true)` (`"DQ=="` == "\r").
+    client
+        .request(
+            Request::Input {
+                session_id: s1.session_id.clone(),
+                instance_id: s1.instance_id.clone(),
+                data: "DQ==".to_owned(),
+                binary: Some(true),
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+    let turn_base = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let turn_iso = tarmac_core::time::format_iso(turn_base + 100);
+    let turn_line = json!({
+        "timestamp": turn_iso,
+        "type": "event_msg",
+        "payload": {
+            "type": "task_started",
+            "turn_id": "turn-1",
+            "turn_attribution": { "turn_trigger": "user" }
+        }
+    });
+    let usage_line = json!({
+        "timestamp": turn_iso,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": {
+                    "input_tokens": 200,
+                    "cached_input_tokens": 50,
+                    "output_tokens": 120,
+                    "total_tokens": 320
+                }
+            }
+        }
+    });
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&rollout_path)
+        .unwrap();
+    writeln!(file, "{turn_line}").unwrap();
+    writeln!(file, "{usage_line}").unwrap();
+
+    wait_until(Duration::from_secs(5), || {
+        let client = client.clone();
+        let id = s1.session_id.clone();
+        async move {
+            let info = session_of(&client, &id).await;
+            info.agent
+                .as_ref()
+                .is_some_and(|a| a.agent_session_id == "codex-bin-enter-1")
+                && info.usage.as_ref().is_some_and(|u| u.total_tokens == 320)
+        }
+    })
+    .await;
+
+    let other = session_of(&client, &s2.session_id).await;
+    assert!(
+        other.usage.is_none(),
+        "second Codex session should stay unbound"
+    );
+
+    td.stop().await;
+}

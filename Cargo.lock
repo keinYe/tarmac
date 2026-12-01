@@ -7436,7 +7436,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "tarmac"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -7450,7 +7450,7 @@ dependencies = [
 
 [[package]]
 name = "tarmac-agents"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -7463,7 +7463,7 @@ dependencies = [
 
 [[package]]
 name = "tarmac-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
@@ -7489,7 +7489,7 @@ dependencies = [
 
 [[package]]
 name = "tarmac-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -7514,7 +7514,7 @@ dependencies = [
 
 [[package]]
 name = "tarmac-proto"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -7527,7 +7527,7 @@ dependencies = [
 
 [[package]]
 name = "tarmac-sys"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -7543,7 +7543,7 @@ dependencies = [
 
 [[package]]
 name = "tarmac-term"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "alacritty_terminal",
  "postcard",

@@ -1121,7 +1121,7 @@ impl SessionContext {
             data.as_bytes().to_vec()
         };
         pty.write(&bytes).map_err(|e| e.to_string())?;
-        if binary != Some(true) && data.contains('\r') {
+        if input_contains_enter(&bytes) {
             self.note_enter();
         }
         Ok(())
@@ -2739,6 +2739,13 @@ fn is_failure_marker_name(name: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
+fn input_contains_enter(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\x1b[200~") || bytes.starts_with(b"\x1b[M") || bytes == b"\x1b\r" {
+        return false;
+    }
+    bytes.contains(&b'\r')
+}
+
 fn is_claude_transcript_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     let Some((_, rest)) = normalized.rsplit_once("/projects/") else {
@@ -2759,4 +2766,20 @@ fn is_claude_transcript_path(path: &str) -> bool {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_hexdigit(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::input_contains_enter;
+
+    #[test]
+    fn input_contains_enter_detects_submit_and_ignores_paste_mouse_and_modified_enter() {
+        assert!(input_contains_enter(b"\r"));
+        assert!(input_contains_enter(b"hello\r"));
+        assert!(!input_contains_enter(b"hello"));
+        assert!(!input_contains_enter(b"\x1b\r"));
+        assert!(!input_contains_enter(b"\x1b[13;2u"));
+        assert!(!input_contains_enter(b"\x1b[200~line1\rline2\x1b[201~"));
+        assert!(!input_contains_enter(b"\x1b[M \r "));
+    }
 }
