@@ -7,7 +7,7 @@
 <p align="center">在一个窗口里同时运行、切换和看管多个 AI coding agent 的桌面终端。</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey" alt="platform Linux | Windows">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey" alt="platform Linux | Windows | macOS">
   <img src="https://img.shields.io/badge/status-preview-orange" alt="status preview">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license MIT">
 </p>
@@ -45,7 +45,8 @@ Shell 和其他命令行程序也可以在 Tarmac 中运行，只是不显示 ag
 | --- | --- |
 | Linux x64 | Ubuntu 24.04 |
 | Windows 11 x64 | PowerShell 与 OpenSSH 客户端 |
-| macOS | CI 编译与单测检查 |
+| macOS x64（Intel） | macOS 12+ |
+| macOS arm64（Apple Silicon） | CI 构建、单测与打包（未做真机验证） |
 
 ## 安装
 
@@ -79,6 +80,18 @@ node scripts/package-rust.mjs --platform windows --linux-tarmac "C:/path/to/tarm
 ```
 
 只使用本机会话时，打包命令可以省略 `--linux-tarmac` 参数。运行 `dist/package/Tarmac-win32-x64/tarmac-app.exe`。需要安装器时，用 Inno Setup 的 `ISCC.exe` 编译 `dist/package/` 下生成的 `.iss`。
+
+#### macOS
+
+需要 Xcode Command Line Tools。构建时启用 `runtime-shaders`，按架构选择 `x86_64-apple-darwin`（`x64`）或 `aarch64-apple-darwin`（`arm64`）。需要向 Linux 远程主机推送同版本 CLI 时，传入 `--linux-tarmac`：
+
+```bash
+rustup target add x86_64-apple-darwin
+cargo build --locked --release -p tarmac -p tarmac-app --features runtime-shaders --target x86_64-apple-darwin
+node scripts/package-rust.mjs --platform macos --arch x64 --linux-tarmac /path/to/tarmac-linux-x64
+```
+
+只使用本机会话时可以省略 `--linux-tarmac`。打包后在 `dist/package/` 下生成 `Tarmac-0.4.0-darwin-x64.dmg` 与 `.tar.gz`，将 `Tarmac.app` 拖入 `/Applications` 即可运行（Apple Silicon 将 `x86_64-apple-darwin`／`x64` 替换为 `aarch64-apple-darwin`／`arm64`）。
 
 ## 快速开始
 
@@ -114,7 +127,7 @@ cargo build --locked -p tarmac
 cargo run --locked -p tarmac-app
 ```
 
-Linux 打包后运行 `node scripts/smoke-rust-package.mjs` 检查安装包。GitHub Actions 的 `Release` 工作流手动运行时会构建 Linux 与 Windows 安装包，并在 Intel 和 Apple Silicon macOS 上运行单测和构建检查。 [构建记录](https://github.com/keinYe/tarmac/actions/workflows/release.yml)
+Linux 打包后运行 `node scripts/smoke-rust-package.mjs` 检查安装包。GitHub Actions 的 `Release` 工作流手动运行时会构建并打包 Linux、Windows 与 macOS（Intel／Apple Silicon）安装包。 [构建记录](https://github.com/keinYe/tarmac/actions/workflows/release.yml)
 
 | 目录 | 内容 |
 | --- | --- |
@@ -134,10 +147,11 @@ Linux 打包后运行 `node scripts/smoke-rust-package.mjs` 检查安装包。Gi
 
 ## 已知限制
 
-- 安装包尚未签名，暂不提供自动更新。
+- 安装包尚未签名（macOS 未公证），暂不提供自动更新。
 - 远程主机限 Linux x64。
 - 文件浏览不支持拖拽移动、跨文件替换和 Git 写操作（暂存、提交等），HTML 只能在外部浏览器中预览。
 - Linux 只在 Ubuntu 24.04 上验证过，Ubuntu 22.04 等其他发行版尚未验证。
+- Apple Silicon（macOS arm64）仅在 CI 构建、单测与打包，尚未做真机验证。
 - Codex 默认连接共享后台，Tarmac 只在能唯一确定对应关系时才显示它的状态和用量，否则显示「运行中」。
 
 ## 许可证

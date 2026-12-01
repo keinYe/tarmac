@@ -137,7 +137,7 @@ jobs:
 
   draft-release:
     if: github.ref_type == 'tag'
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -154,6 +154,14 @@ jobs:
         with:
           name: tarmac-windows-x64
           path: dist/release
+      - uses: actions/download-artifact@v7
+        with:
+          name: tarmac-macos-x64
+          path: dist/release
+      - uses: actions/download-artifact@v7
+        with:
+          name: tarmac-macos-arm64
+          path: dist/release
       - name: Upload packages to the draft release
         run: |
           (cd dist/release && sha256sum Tarmac-* tarmac-linux-x64 > SHA256SUMS.txt)
@@ -167,6 +175,7 @@ jobs:
             cat > dist/release-notes.md <<'EOF'
           - Linux x64：从 .deb 安装并在应用菜单打开 Tarmac，或解压 .tar.gz 并运行 ./tarmac-app。
           - Windows x64：运行安装器，或解压便携包后运行 tarmac-app.exe。
+          - macOS：打开 .dmg 或解压 .tar.gz 将 Tarmac.app 拖入应用程序目录（Intel 为 darwin-x64，Apple Silicon 为 darwin-arm64，arm64 未做真机验证；安装包未签名公证）。
           - tarmac-linux-x64 可用于 Linux x64 远程主机。各文件校验和见 SHA256SUMS.txt。
           EOF
             gh release create "$GITHUB_REF_NAME" dist/release/* --draft --verify-tag \

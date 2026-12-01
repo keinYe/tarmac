@@ -4,11 +4,11 @@
 
 ## 安装与升级
 
-按 [README](../README.md#安装) 构建 Rust 版。Linux 的 `.deb` 安装到 `/opt/tarmac/`，提供应用菜单启动项和 `tarmac` 命令。Windows 安装器默认安装到 `%LOCALAPPDATA%\Programs\Tarmac`，也可解压便携包后直接运行 `tarmac-app.exe`。
+按 [README](../README.md#安装) 构建 Rust 版。Linux 的 `.deb` 安装到 `/opt/tarmac/`，提供应用菜单启动项和 `tarmac` 命令。Windows 安装器默认安装到 `%LOCALAPPDATA%\Programs\Tarmac`，也可解压便携包后直接运行 `tarmac-app.exe`。macOS 打开 `.dmg` 或解压 `.tar.gz`，将 `Tarmac.app` 拖入 `/Applications` 后运行，包内 CLI 位于 `/Applications/Tarmac.app/Contents/MacOS/tarmac`。
 
 从 0.2.x 升级时，先处理仍在运行的旧会话。新版检测到旧协议 daemon 会提示结束旧会话后升级，或退出并继续用旧版。项目和会话记录沿用原数据目录。旧 hooks 可通过包内兼容入口继续调用，打开接入卡片可查看升级方案并授权写入。若安装位置已变化，使用卡片把旧命令改为新位置。
 
-卸载前可在接入卡片里撤销 hooks，或用 `tarmac config plan --provider <agent> --operation uninstall` 生成卸载方案。安装与卸载保留 agent 配置及 Tarmac 会话数据。Linux 可通过 apt 移除 `tarmac-app`，Windows 可通过系统的「已安装的应用」卸载。
+卸载前可在接入卡片里撤销 hooks，或用 `tarmac config plan --provider <agent> --operation uninstall` 生成卸载方案。安装与卸载保留 agent 配置及 Tarmac 会话数据。Linux 可通过 apt 移除 `tarmac-app`，Windows 可通过系统的「已安装的应用」卸载，macOS 将 `/Applications/Tarmac.app` 移到废纸篓即可。
 
 ## 会话与界面
 

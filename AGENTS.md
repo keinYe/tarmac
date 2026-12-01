@@ -13,7 +13,7 @@ Tarmac 是面向 AI coding agent 的桌面终端。一个窗口里运行和切�
 
 ## 平台与技术边界
 
-- 桌面目标平台为 Linux x64（Ubuntu 24.04）与 Windows 11 x64。Intel macOS 真机验收通过前不得对外声称支持，macOS arm64 只在 CI 中构建和跑单测。远程主机限 Linux x64。
+- 桌面目标平台为 Linux x64（Ubuntu 24.04）、Windows 11 x64 与 Intel macOS（x64）。macOS arm64 只在 CI 中构建、跑单测和打包，尚未在真机验收。远程主机限 Linux x64。
 - Windows 专属行为须在 Windows 真机上验证。平台差异集中在 `crates/tarmac-sys`，业务模块不分别拼接 IPC 路径或 Shell 参数，不增加 `target_os` 分支。
 - 模块边界、协议 v4 和数据兼容规则见 [Rust 规格](docs/app-rust-spec.md)。改动这些契约前先修改规格。
 - 内部标识统一用 tarmac。数据目录名为 `tarmac-app`，PTY 环境变量使用 `TARMAC_*`，hook 与 Shell 启动文件标记为 ` # tarmac-app`。既有 hooks 依赖这些标识。
