@@ -97,8 +97,11 @@ for (const fontFile of [
   'ubuntu-sans-mono-italic.ttf',
   'ubuntu.ttf',
   'misans-regular.ttf',
+  'symbols-nerd-font-mono.ttf',
   'ubuntu-font-licence.txt',
   'misans-license.pdf',
+  'symbols-nerd-font-license.txt',
+  'symbols-nerd-font-readme.md',
 ]) {
   assert.equal(
     await sha256(path.join(optDir, 'fonts', fontFile)),

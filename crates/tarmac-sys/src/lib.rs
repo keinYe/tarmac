@@ -11,6 +11,7 @@ compile_error!("tarmac-sys supports Linux, macOS and Windows");
 pub mod env;
 mod error;
 pub mod files;
+pub mod fonts;
 pub mod lease;
 pub mod notify;
 pub mod process;

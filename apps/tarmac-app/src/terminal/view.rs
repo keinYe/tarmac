@@ -30,7 +30,7 @@ use crate::daemon::{DaemonBridge, DaemonCommand};
 use crate::remote::config::{LOCAL_HOST, split_id};
 use crate::remote::hosts::{RemoteCommand, RemoteHostManager};
 use crate::remote::upload::{format_uploaded_paths, normalize_clipboard_image};
-use crate::theme::{self, FONT_CJK, FONT_MONO};
+use crate::theme::{self, FONT_CJK, FONT_MONO, FONT_SYMBOLS};
 
 pub const FONT_SIZE: f32 = 16.0;
 pub const LETTER_SPACING: f32 = 0.5;
@@ -50,7 +50,10 @@ pub fn terminal_font(bold: bool, italic: bool) -> Font {
         } else {
             FontStyle::Normal
         },
-        fallbacks: Some(FontFallbacks::from_fonts(vec![FONT_CJK.to_owned()])),
+        fallbacks: Some(FontFallbacks::from_fonts(vec![
+            FONT_CJK.to_owned(),
+            FONT_SYMBOLS.to_owned(),
+        ])),
         ..font(FONT_MONO)
     }
 }

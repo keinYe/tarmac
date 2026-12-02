@@ -27,11 +27,12 @@ use gpui::{
 use app::{TarmacAppView, bind_global_keys};
 
 /// Bundled font files loaded unmodified (`docs/design/fonts.md`).
-const FONT_FILES: [&str; 4] = [
+const FONT_FILES: [&str; 5] = [
     "ubuntu-sans-mono.ttf",
     "ubuntu-sans-mono-italic.ttf",
     "ubuntu.ttf",
     "misans-regular.ttf",
+    "symbols-nerd-font-mono.ttf",
 ];
 
 fn font_dir() -> PathBuf {
@@ -55,10 +56,12 @@ fn font_dir() -> PathBuf {
 
 fn load_fonts(cx: &mut App) {
     let dir = font_dir();
+    let paths: Vec<PathBuf> = FONT_FILES.iter().map(|name| dir.join(name)).collect();
+    // Fallback fonts are looked up by name outside GPUI on macOS (`tarmac_sys::fonts`).
+    tarmac_sys::fonts::register_process_fonts(&paths);
     let mut fonts = Vec::new();
-    for name in FONT_FILES {
-        let path = dir.join(name);
-        if let Ok(bytes) = std::fs::read(&path) {
+    for path in &paths {
+        if let Ok(bytes) = std::fs::read(path) {
             fonts.push(Cow::Owned(bytes));
         }
     }

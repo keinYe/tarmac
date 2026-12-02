@@ -6,10 +6,11 @@ use gpui::{Hsla, rgb};
 pub const FONT_MONO: &str = "Ubuntu Sans Mono";
 pub const FONT_UI: &str = "Ubuntu";
 pub const FONT_CJK: &str = "MiSans";
+/// Nerd Font icons (Private Use Area) used by shell prompts such as powerlevel10k and starship.
+pub const FONT_SYMBOLS: &str = "Symbols Nerd Font Mono";
 
 /// Required by the MiSans license (`docs/design/fonts.md`).
-pub const FONT_CREDIT: &str =
-    "字体：Ubuntu Sans Mono、Ubuntu（Canonical）；中文字体 MiSans（小米）";
+pub const FONT_CREDIT: &str = "字体：Ubuntu Sans Mono、Ubuntu（Canonical）；中文字体 MiSans（小米）；图标字体 Symbols Nerd Font（Nerd Fonts）";
 
 pub const TITLEBAR_HEIGHT: f32 = 36.0;
 pub const SIDEBAR_WIDTH: f32 = 272.0;
