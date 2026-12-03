@@ -368,6 +368,7 @@ pub enum RemoteUpdate {
         host_id: String,
         sessions: Vec<SessionInfo>,
     },
+    SessionCreated(Box<SessionInfo>),
     ServerEvent {
         host_id: String,
         event: ServerEvent,
@@ -1164,12 +1165,9 @@ async fn remote_create_rpc(
     {
         Ok(val) => match result_as::<SessionInfo>(val) {
             Ok(info) => {
-                let _ = upd_tx.send(RemoteUpdate::ServerEvent {
-                    host_id: host_id.to_owned(),
-                    event: ServerEvent::Info {
-                        session: Box::new(remote_session(host_id, info)),
-                    },
-                });
+                let _ = upd_tx.send(RemoteUpdate::SessionCreated(Box::new(remote_session(
+                    host_id, info,
+                ))));
             }
             Err(e) => {
                 let _ = upd_tx.send(RemoteUpdate::RequestError(e.to_string()));
@@ -1827,10 +1825,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         while tokio::time::Instant::now() < deadline {
             if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), upd_rx.recv()).await
-                && let RemoteUpdate::ServerEvent {
-                    event: ServerEvent::Info { session },
-                    ..
-                } = ev
+                && let RemoteUpdate::SessionCreated(session) = ev
             {
                 assert_eq!(split_id(&session.session_id).0, "h0000beef");
                 created_sid = Some(session.session_id);

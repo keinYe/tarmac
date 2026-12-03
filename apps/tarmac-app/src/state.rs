@@ -246,7 +246,7 @@ pub struct AppState {
     pub ui_extra: Map<String, Value>,
     /// Project file browsers (spec section 15), restored from `ui-state.json`.
     pub files: FileBrowser,
-    /// The project row's context menu: host, root and window position.
+    /// Context menu for a project in the sidebar.
     pub project_menu: Option<ProjectMenu>,
     /// `ui-state.json` could not be read at start: it is left untouched (spec section 4.2).
     ui_store_unreadable: bool,
@@ -254,10 +254,17 @@ pub struct AppState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectMenu {
+    pub kind: ProjectMenuKind,
     pub host: String,
     pub root: String,
     pub x: f32,
     pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectMenuKind {
+    Files,
+    History,
 }
 
 impl AppState {

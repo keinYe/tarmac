@@ -28,7 +28,7 @@ use crate::remote::config::{
 use crate::remote::hosts::{HostState, HostView, RemoteCommand, RemoteHostManager, RemoteUpdate};
 use crate::sidebar::model::live_dir;
 use crate::sidebar::projects::ProjectStore;
-use crate::state::{AppState, ConnectionState, ExitPrompt, ProjectMenu};
+use crate::state::{AppState, ConnectionState, ExitPrompt, ProjectMenu, ProjectMenuKind};
 use crate::terminal::TerminalPaneView;
 use crate::time::now_ms;
 use crate::usage_dashboard::{
@@ -1076,6 +1076,9 @@ impl TarmacAppView {
                 self.notify_for_host_list(LOCAL_HOST, window);
                 self.after_sessions_changed(LOCAL_HOST, window, cx);
             }
+            DaemonUpdate::SessionCreated(session) => {
+                self.apply_session_info(*session, true, window, cx);
+            }
             DaemonUpdate::ServerEvent(ev) => {
                 self.apply_server_event(LOCAL_HOST, ev, window, cx);
             }
@@ -1217,6 +1220,9 @@ impl TarmacAppView {
                 self.state.set_sessions_for_host(&host_id, sessions);
                 self.notify_for_host_list(&host_id, window);
                 self.after_sessions_changed(&host_id, window, cx);
+            }
+            RemoteUpdate::SessionCreated(session) => {
+                self.apply_session_info(*session, true, window, cx);
             }
             RemoteUpdate::ServerEvent { host_id, event } => {
                 self.apply_server_event(&host_id, event, window, cx);
@@ -1380,6 +1386,21 @@ impl TarmacAppView {
         cx.notify();
     }
 
+    fn apply_session_info(
+        &mut self,
+        session: SessionInfo,
+        created_here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.upsert_session(session.clone());
+        if created_here {
+            self.select_session(session.session_id.clone(), cx);
+        }
+        self.notify_for_session(&session, window);
+        self.after_sessions_changed(split_id(&session.session_id).0, window, cx);
+    }
+
     fn apply_server_event(
         &mut self,
         host_id: &str,
@@ -1389,10 +1410,7 @@ impl TarmacAppView {
     ) {
         match ev {
             ServerEvent::Info { session } => {
-                let copy = (*session).clone();
-                self.state.upsert_session(*session);
-                self.notify_for_session(&copy, window);
-                self.after_sessions_changed(host_id, window, cx);
+                self.apply_session_info(*session, false, window, cx);
             }
             ServerEvent::Resync {
                 session_id, reason, ..
@@ -1788,7 +1806,7 @@ impl TarmacAppView {
         }
         if event.keystroke.key == "escape"
             && self.state.host_dialog.is_none()
-            && (self.state.files.showing.is_some() || self.state.project_menu.is_some())
+            && self.state.files.showing.is_some()
         {
             // Esc closes the innermost layer: dialog, go-to-line, menus, then the browser.
             let closed_palette =
@@ -1796,8 +1814,7 @@ impl TarmacAppView {
             self.files_ui.refocus_root |= closed_palette;
             let closed_layer = closed_palette
                 || self.files_ui.go_to.take().is_some()
-                || self.files_ui.tab_menu.take().is_some()
-                || self.state.project_menu.take().is_some();
+                || self.files_ui.tab_menu.take().is_some();
             if self.files_ui.dialog.is_some() {
                 self.dialog_choice("cancel", cx);
             } else if !closed_layer {
@@ -2210,12 +2227,14 @@ impl TarmacAppView {
 
     pub fn open_project_menu(
         &mut self,
+        kind: ProjectMenuKind,
         host_id: String,
         root: String,
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
         self.state.project_menu = Some(ProjectMenu {
+            kind,
             host: host_id,
             root,
             x: f32::from(position.x),
@@ -2226,8 +2245,6 @@ impl TarmacAppView {
 
     fn render_project_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let menu = self.state.project_menu.clone()?;
-        let key = ProjectKey::new(menu.host.clone(), menu.root.clone());
-        let open = self.state.files.is_open(&key);
         let item = |id: &'static str, label: &'static str, enabled: bool| {
             div()
                 .id(id)
@@ -2245,9 +2262,6 @@ impl TarmacAppView {
                 })
                 .child(label)
         };
-        let (h1, r1) = (menu.host.clone(), menu.root.clone());
-        let (h2, r2) = (menu.host.clone(), menu.root.clone());
-        let root_text = menu.root.clone();
         let list = div()
             .id("project-menu")
             .min_w(px(180.0))
@@ -2257,30 +2271,45 @@ impl TarmacAppView {
             .border_1()
             .border_color(theme::color(theme::LINE))
             .shadow_lg()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(item("pm-open", "浏览文件", true).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.open_project_files(h1.clone(), r1.clone(), window, cx);
-                },
-            )))
-            .child({
-                let el = item("pm-close", "关闭文件浏览", open);
-                if open {
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let list = match menu.kind {
+            ProjectMenuKind::Files => {
+                let key = ProjectKey::new(menu.host.clone(), menu.root.clone());
+                let open = self.state.files.is_open(&key);
+                let (h1, r1) = (menu.host.clone(), menu.root.clone());
+                let (h2, r2) = (menu.host, menu.root.clone());
+                let root_text = menu.root;
+                list.child(item("pm-open", "浏览文件", true).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.open_project_files(h1.clone(), r1.clone(), window, cx);
+                    },
+                )))
+                .child(item("pm-close", "关闭文件浏览", open).when(open, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
                         this.close_project_files(h2.clone(), r2.clone(), cx);
                     }))
-                } else {
-                    el
-                }
-            })
-            .child(div().h(px(1.0)).my(px(4.0)).bg(theme::color(theme::LINE)))
-            .child(item("pm-copy", "复制项目路径", true).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(root_text.clone()));
-                    this.state.project_menu = None;
-                    cx.notify();
-                },
-            )));
+                }))
+                .child(div().h(px(1.0)).my(px(4.0)).bg(theme::color(theme::LINE)))
+                .child(item("pm-copy", "复制项目路径", true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(root_text.clone()));
+                        this.state.project_menu = None;
+                        cx.notify();
+                    },
+                )))
+            }
+            ProjectMenuKind::History => {
+                let enabled = !self.state.is_host_disconnected(&menu.host);
+                list.child(
+                    item("pm-new-shell", "新建 Shell", enabled).when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.project_menu = None;
+                            this.open_shell_in(menu.host.clone(), menu.root.clone(), cx);
+                        }))
+                    }),
+                )
+            }
+        };
         Some(
             gpui::deferred(
                 div()
@@ -2289,6 +2318,7 @@ impl TarmacAppView {
                     .top_0()
                     .left_0()
                     .size_full()
+                    .occlude()
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -2306,6 +2336,7 @@ impl TarmacAppView {
                     .child(
                         gpui::anchored()
                             .position(gpui::point(px(menu.x), px(menu.y)))
+                            .snap_to_window_with_margin(px(8.0))
                             .child(list),
                     ),
             )
@@ -2397,6 +2428,15 @@ impl Render for TarmacAppView {
             // The root keeps focus between clicks in the file browser; Ctrl+S must work there.
             .when(self.state.files.showing.is_some(), |el| {
                 el.key_context("FileBrowser")
+            })
+            .when(self.state.project_menu.is_some(), |el| {
+                el.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && this.state.host_dialog.is_none() {
+                        this.state.project_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
             })
             .on_key_down(cx.listener(Self::on_root_key_down))
             .on_action(cx.listener(|this, _: &NewShell, _, cx| {

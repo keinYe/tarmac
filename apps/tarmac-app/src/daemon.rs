@@ -290,6 +290,7 @@ pub enum DaemonUpdate {
     Reconnecting(String),
     LegacyDaemon(String),
     SessionList(Vec<SessionInfo>),
+    SessionCreated(Box<SessionInfo>),
     ServerEvent(ServerEvent),
     WorkspaceFacts(Vec<DirectoryFacts>),
     SystemSample(SystemSample),
@@ -853,9 +854,7 @@ async fn create_session_rpc(
     {
         Ok(val) => match result_as::<SessionInfo>(val) {
             Ok(info) => {
-                let _ = upd_tx.send(DaemonUpdate::ServerEvent(ServerEvent::Info {
-                    session: Box::new(info),
-                }));
+                let _ = upd_tx.send(DaemonUpdate::SessionCreated(Box::new(info)));
             }
             Err(err) => {
                 let _ = upd_tx.send(DaemonUpdate::RequestError(err.to_string()));

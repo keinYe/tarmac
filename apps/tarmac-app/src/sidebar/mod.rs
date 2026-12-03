@@ -14,7 +14,7 @@ use tarmac_proto::Activity;
 use crate::app::TarmacAppView;
 use crate::remote::config::remote_id;
 use crate::remote::hosts::HostState;
-use crate::state::ConnectionState;
+use crate::state::{ConnectionState, ProjectMenuKind};
 use crate::theme;
 use model::{Brand, HostSidebarSection, RestoreDecision, host_sections_model};
 
@@ -382,6 +382,7 @@ fn render_host_section(
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             this.open_project_menu(
+                                ProjectMenuKind::Files,
                                 menu_host.clone(),
                                 menu_root.clone(),
                                 event.position,
@@ -786,22 +787,34 @@ fn render_host_section(
         );
 
         for (r_idx, recent) in section.recent.into_iter().enumerate() {
-            let path = recent.path.clone();
-            let hid_open = host_id.clone();
+            let (click_host, click_root) = (host_id.clone(), recent.path.clone());
+            let (menu_host, menu_root) = (host_id.clone(), recent.path);
             body = body.child(
                 div()
                     .id(("recent-proj", sec_idx * 100 + r_idx))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
                     .px(px(8.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
                     .cursor_pointer()
+                    .hover(|s| s.bg(theme::color(theme::RAISE)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_shell_in(hid_open.clone(), path.clone(), cx);
+                        this.open_shell_in(click_host.clone(), click_root.clone(), cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_project_menu(
+                                ProjectMenuKind::History,
+                                menu_host.clone(),
+                                menu_root.clone(),
+                                event.position,
+                                cx,
+                            );
+                        }),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -811,12 +824,6 @@ fn render_host_section(
                             .text_size(px(13.0))
                             .text_color(theme::color(0xc4c9ce))
                             .child(recent.name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme::color(theme::FAINT))
-                            .child("新建"),
                     ),
             );
         }
