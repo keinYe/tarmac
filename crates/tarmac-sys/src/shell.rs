@@ -74,10 +74,130 @@ fn windows_shell(
     }
 }
 
+/// Quotes `text` as one argument of a command an agent's configuration runs through its shell:
+/// POSIX `sh` single quotes; on Windows double quotes, which cmd.exe and PowerShell both hand to
+/// the program, read back by the C runtime's rules. `None` when it cannot be quoted there: empty,
+/// a newline or NUL, or on Windows a double quote.
+pub fn quote_config_arg(text: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        quote_windows(text)
+    }
+    #[cfg(not(windows))]
+    {
+        quote_posix(text)
+    }
+}
+
+/// The text of one whole argument quoted by [`quote_config_arg`]; `None` for anything else.
+pub fn unquote_config_arg(quoted: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        unquote_windows(quoted)
+    }
+    #[cfg(not(windows))]
+    {
+        unquote_posix(quoted)
+    }
+}
+
+fn quotable(text: &str) -> bool {
+    !text.is_empty() && !text.contains(['\n', '\r', '\0'])
+}
+
+#[cfg(any(not(windows), test))]
+fn quote_posix(text: &str) -> Option<String> {
+    quotable(text).then(|| format!("'{}'", text.replace('\'', r"'\''")))
+}
+
+/// Single-quoted runs joined by `\'`, exactly as [`quote_posix`] writes them.
+#[cfg(any(not(windows), test))]
+fn unquote_posix(quoted: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut rest = quoted;
+    loop {
+        let (run, after) = rest.strip_prefix('\'')?.split_once('\'')?;
+        text.push_str(run);
+        if after.is_empty() {
+            return quotable(&text).then_some(text);
+        }
+        text.push('\'');
+        rest = after.strip_prefix(r"\'")?;
+    }
+}
+
+/// Backslashes are literal except before a double quote, so a trailing run is doubled to keep
+/// the closing quote.
+#[cfg(any(windows, test))]
+fn quote_windows(text: &str) -> Option<String> {
+    if !quotable(text) || text.contains('"') {
+        return None;
+    }
+    let trailing = text.len() - text.trim_end_matches('\\').len();
+    Some(format!("\"{text}{}\"", "\\".repeat(trailing)))
+}
+
+#[cfg(any(windows, test))]
+fn unquote_windows(quoted: &str) -> Option<String> {
+    let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let trailing = inner.len() - inner.trim_end_matches('\\').len();
+    if inner.contains('"') || trailing % 2 != 0 {
+        return None;
+    }
+    let text = &inner[..inner.len() - trailing / 2];
+    quotable(text).then(|| text.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn config_args_round_trip_through_each_platforms_quoting() {
+        for text in [
+            "python3 ~/.gemini/antigravity-cli/statusline.py",
+            "echo 'it''s' \"x\" $HOME",
+            "'",
+            "a'",
+            "'a",
+            "C:\\tools\\",
+            "C:\\tools\\\\",
+        ] {
+            let posix = quote_posix(text).unwrap();
+            assert_eq!(unquote_posix(&posix).as_deref(), Some(text), "{posix}");
+        }
+        assert_eq!(quote_posix("it's").unwrap(), r"'it'\''s'");
+
+        for text in [
+            "node C:\\Users\\me\\status.js --flag",
+            "C:\\tools\\",
+            "C:\\tools\\\\",
+            "echo 'single' %PATH% $x",
+        ] {
+            let windows = quote_windows(text).unwrap();
+            assert_eq!(
+                unquote_windows(&windows).as_deref(),
+                Some(text),
+                "{windows}"
+            );
+        }
+        assert_eq!(quote_windows("C:\\tools\\").unwrap(), r#""C:\tools\\""#);
+        assert_eq!(quote_windows("say \"hi\""), None);
+
+        for text in ["", "a\nb", "a\rb", "a\0b"] {
+            assert_eq!(quote_posix(text), None, "{text:?}");
+            assert_eq!(quote_windows(text), None, "{text:?}");
+        }
+        for quoted in ["", "'a", "a'", "'a' 'b'", "'a'\\'", "''", "'a'x"] {
+            assert_eq!(unquote_posix(quoted), None, "{quoted}");
+        }
+        for quoted in ["", "\"a", "a\"", "\"a\"b\"", r#""a\""#, "\"\""] {
+            assert_eq!(unquote_windows(quoted), None, "{quoted}");
+        }
+        let native = quote_config_arg("echo ok").unwrap();
+        assert_eq!(unquote_config_arg(&native).as_deref(), Some("echo ok"));
+    }
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs

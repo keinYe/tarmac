@@ -253,8 +253,14 @@ pub fn run_statusline_cmd(args: &[String]) -> i32 {
         match args[i].as_str() {
             "--forward" => {
                 i += 1;
-                forward = args.get(i).map(String::as_str);
+                let Some(cmd) = args.get(i).map(|c| c.trim()).filter(|c| !c.is_empty()) else {
+                    eprintln!("--forward must name the existing statusLine command");
+                    return 1;
+                };
+                forward = Some(cmd);
             }
+            // cmd.exe passes the ` # tarmac-app` marker on as arguments.
+            "#" => break,
             other => {
                 eprintln!("unexpected statusline argument: {other}");
                 return 1;
@@ -262,13 +268,16 @@ pub fn run_statusline_cmd(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(cmd) = forward.map(str::trim).filter(|c| !c.is_empty()) else {
-        eprintln!("--forward must name the existing statusLine command");
-        return 1;
-    };
 
     let start = Instant::now();
     let input_bytes = read_stdin_bounded(HOOK_TIMEOUT).unwrap_or_default();
+    // Without a command to forward, only report; the status line prints nothing.
+    let Some(cmd) = forward else {
+        if !input_bytes.is_empty() {
+            send_hook_bytes(provider, &input_bytes, true, start);
+        }
+        return 0;
+    };
 
     let mut forward_cmd = shell_forward_command(cmd);
     forward_cmd

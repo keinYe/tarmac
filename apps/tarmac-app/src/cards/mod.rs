@@ -171,16 +171,16 @@ fn render_legacy_dialog(detail: &str, cx: &mut Context<TarmacAppView>) -> AnyEle
 fn render_hooks_card(card: &HooksCardState, cx: &mut Context<TarmacAppView>) -> AnyElement {
     let provider = card.provider.expect("hooks card provider checked");
     let title = if card.status == Some(HookStatus::Stale) {
-        format!("升级 {} Hooks 配置", provider.label())
+        format!("升级 {} {} 配置", provider.label(), provider.subject())
     } else {
-        format!("安装 {} Hooks 配置", provider.label())
+        format!("安装 {} {} 配置", provider.label(), provider.subject())
     };
 
     let mut body = div().flex().flex_col().gap(px(8.0)).child(
         div()
             .text_size(px(12.0))
             .text_color(theme::color(theme::DIM))
-            .child("安装带 # tarmac-app 标记的本地 hook，以显示精确状态、工具审批提醒与输入历史；写入前会先展示将改动的路径与条目，并保留原文件备份。"),
+            .child(provider.description()),
     );
 
     if let Some(preview) = &card.preview {

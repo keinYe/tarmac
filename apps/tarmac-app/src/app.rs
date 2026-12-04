@@ -708,7 +708,8 @@ impl TarmacAppView {
                 let status = self.state.hook_installer.inspect_status(applied.provider);
                 self.state.hooks_card.status = Some(status);
                 self.state.hooks_card.applied = None;
-                self.state.hooks_card.notice = Some("已撤销 Hooks 写入".to_owned());
+                self.state.hooks_card.notice =
+                    Some(format!("已撤销 {} 写入", applied.provider.subject()));
             }
             Err(err) => self.state.hooks_card.error = Some(err),
         }
@@ -721,6 +722,9 @@ impl TarmacAppView {
         }
         self.state.hooks_card.reset_interaction();
         self.state.hooks_card.applied = None;
+        // Offer the card that follows (Antigravity's statusLine after its hooks).
+        self.state.hooks_card.provider = None;
+        self.sync_onboarding_cards();
         cx.notify();
     }
 
@@ -1737,17 +1741,24 @@ impl TarmacAppView {
         let target_provider = self
             .state
             .selected_session()
-            .and_then(hook_provider_for_session)
-            .filter(|hp| !self.state.dismissed_cards.contains(&hp.dismiss_key()));
-
-        match target_provider {
-            Some(hp) if self.state.hooks_card.provider != Some(hp) => {
-                let status = self.state.hook_installer.inspect_status(hp);
-                self.state.hooks_card.provider = Some(hp);
+            .and_then(hook_provider_for_session);
+        if target_provider.is_some()
+            && self.state.hooks_card.provider.map(HookProvider::base) == target_provider
+        {
+            return;
+        }
+        let card = target_provider.and_then(|hp| {
+            let dismissed = &self.state.dismissed_cards;
+            self.state
+                .hook_installer
+                .card_for(hp, |card| dismissed.contains(&card.dismiss_key()))
+        });
+        match card {
+            Some((provider, status)) => {
+                self.state.hooks_card.provider = Some(provider);
                 self.state.hooks_card.status = Some(status);
                 self.state.hooks_card.reset_interaction();
             }
-            Some(_) => {}
             None => {
                 self.state.hooks_card.provider = None;
                 self.state.hooks_card.status = None;

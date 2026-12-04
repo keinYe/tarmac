@@ -1,14 +1,14 @@
 //! Hooks config onboarding, upgrade, backup, SHA-256 tamper protection, and undo
 //! (`docs/app-rust-spec.md` section 10 and `apps/desktop/src/hooks.ts`).
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tarmac_agents::agy::AgyStatusLine;
 use tarmac_agents::config::{
-    Action, ConfigError, Operation, Plan, marked_command, read_existing, sha256_hex,
+    Action, ConfigError, HookConfig, Operation, Plan, read_existing, sha256_hex,
 };
 use tarmac_agents::{AgentEnv, agent};
 use tarmac_proto::Provider;
@@ -18,11 +18,14 @@ use tarmac_sys::files::{
     sync_directory,
 };
 
+/// One onboarding card: an agent's hooks, or Antigravity's statusLine forwarding, which follows
+/// its hooks (docs/app-hooks-usage.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HookProvider {
     Claude,
     Kimi,
     Agy,
+    AgyStatusLine,
 }
 
 impl HookProvider {
@@ -39,15 +42,36 @@ impl HookProvider {
         match self {
             Self::Claude => Provider::Claude,
             Self::Kimi => Provider::Kimi,
-            Self::Agy => Provider::Agy,
+            Self::Agy | Self::AgyStatusLine => Provider::Agy,
         }
+    }
+
+    /// The card [`Self::from_provider`] gives for the same agent.
+    pub fn base(self) -> Self {
+        match self {
+            Self::AgyStatusLine => Self::Agy,
+            other => other,
+        }
+    }
+
+    /// The card offered once this one has nothing to do.
+    pub fn followup(self) -> Option<Self> {
+        (self == Self::Agy).then_some(Self::AgyStatusLine)
     }
 
     pub fn cli_name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Kimi => "kimi",
-            Self::Agy => "agy",
+            Self::Agy | Self::AgyStatusLine => "agy",
+        }
+    }
+
+    /// Names this card's dismissal and backup directory.
+    fn key(self) -> &'static str {
+        match self {
+            Self::AgyStatusLine => "agy-statusline",
+            other => other.cli_name(),
         }
     }
 
@@ -55,12 +79,38 @@ impl HookProvider {
         match self {
             Self::Claude => "Claude Code",
             Self::Kimi => "Kimi",
-            Self::Agy => "Antigravity",
+            Self::Agy | Self::AgyStatusLine => "Antigravity",
+        }
+    }
+
+    /// What the card configures, for its title.
+    pub fn subject(self) -> &'static str {
+        match self {
+            Self::AgyStatusLine => "statusLine",
+            _ => "Hooks",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::AgyStatusLine => {
+                "将 statusLine 转发给 Tarmac 以显示额度；原有状态栏命令经 --forward 保留输出。命令带 # tarmac-app 标记；写入前会先展示将改动的路径与条目，并保留原文件备份。"
+            }
+            _ => {
+                "安装带 # tarmac-app 标记的本地 hook，以显示精确状态、工具审批提醒与输入历史；写入前会先展示将改动的路径与条目，并保留原文件备份。"
+            }
         }
     }
 
     pub fn dismiss_key(self) -> String {
-        format!("hooks:{}", self.cli_name())
+        format!("hooks:{}", self.key())
+    }
+
+    fn config(self) -> Option<&'static dyn HookConfig> {
+        match self {
+            Self::AgyStatusLine => Some(&AgyStatusLine),
+            other => agent(other.to_provider()).hooks(),
+        }
     }
 }
 
@@ -150,7 +200,7 @@ impl HookInstaller {
     }
 
     pub fn backup_dir(&self, provider: HookProvider) -> PathBuf {
-        self.backup_root.join(provider.cli_name())
+        self.backup_root.join(provider.key())
     }
 
     pub fn command_for(&self, provider: HookProvider) -> Option<String> {
@@ -161,7 +211,11 @@ impl HookInstaller {
         } else {
             path_str.into_owned()
         };
-        Some(format!("{quoted} hook {}", provider.cli_name()))
+        let subcommand = match provider {
+            HookProvider::AgyStatusLine => "statusline",
+            _ => "hook",
+        };
+        Some(format!("{quoted} {subcommand} {}", provider.cli_name()))
     }
 
     pub fn inspect_status(&self, provider: HookProvider) -> HookStatus {
@@ -171,60 +225,75 @@ impl HookInstaller {
                     .to_owned(),
             );
         };
-        let Some(hooks) = agent(provider.to_provider()).hooks() else {
+        let Some(hooks) = provider.config() else {
             return HookStatus::Unavailable("当前 agent 不支持自动配置 hooks".to_owned());
         };
         let dir = hooks.directory(&self.env);
         let plan = match hooks.plan(&dir, Operation::Install, Some(&cmd)) {
             Ok(plan) => plan,
             Err(ConfigError::Missing) => {
-                return if provider == HookProvider::Kimi {
-                    HookStatus::Unavailable(
+                return match provider {
+                    HookProvider::Kimi => HookStatus::Unavailable(
                         "未找到 config.toml；Tarmac 不会新建 Kimi 配置文件".into(),
-                    )
-                } else {
-                    HookStatus::Missing
+                    ),
+                    HookProvider::AgyStatusLine => HookStatus::Unavailable(
+                        "未找到 settings.json；Tarmac 不会新建 Antigravity 配置文件".into(),
+                    ),
+                    _ => HookStatus::Missing,
                 };
             }
             Err(err) => return HookStatus::Unavailable(err.to_string()),
         };
 
-        let expected_marked = match marked_command(Some(&cmd)) {
-            Ok(m) => m,
-            Err(err) => return HookStatus::Unavailable(err.to_string()),
+        // Current when installing again would remove and re-add exactly the same entries.
+        let entries = |action: Action| {
+            let mut entries: Vec<(&str, &str)> = plan
+                .changes
+                .iter()
+                .filter(|c| c.action == action)
+                .map(|c| (c.event.as_str(), c.command.as_str()))
+                .collect();
+            entries.sort_unstable();
+            entries
         };
-
-        let removed: Vec<&tarmac_agents::config::Change> = plan
-            .changes
-            .iter()
-            .filter(|c| c.action == Action::Remove)
-            .collect();
+        let removed = entries(Action::Remove);
         if removed.is_empty() {
-            return HookStatus::Missing;
-        }
-        let added_events: BTreeSet<&str> = plan
-            .changes
-            .iter()
-            .filter(|c| c.action == Action::Add)
-            .map(|c| c.event.as_str())
-            .collect();
-        let removed_events: BTreeSet<&str> = removed.iter().map(|c| c.event.as_str()).collect();
-        let all_match = removed.len() == added_events.len()
-            && removed_events == added_events
-            && removed.iter().all(|c| c.command == expected_marked);
-        if all_match {
+            HookStatus::Missing
+        } else if removed == entries(Action::Add) {
             HookStatus::Current
         } else {
             HookStatus::Stale
         }
     }
 
+    /// The card for an agent's session: its hooks, then the card that follows them, skipping
+    /// dismissed ones. The first with something to install or upgrade wins; otherwise the first
+    /// not dismissed, whose card stays hidden.
+    pub fn card_for(
+        &self,
+        provider: HookProvider,
+        dismissed: impl Fn(HookProvider) -> bool,
+    ) -> Option<(HookProvider, HookStatus)> {
+        let mut fallback = None;
+        for card in [Some(provider), provider.followup()].into_iter().flatten() {
+            if dismissed(card) {
+                continue;
+            }
+            let status = self.inspect_status(card);
+            if matches!(status, HookStatus::Missing | HookStatus::Stale) {
+                return Some((card, status));
+            }
+            fallback.get_or_insert((card, status));
+        }
+        fallback
+    }
+
     pub fn plan_install(&self, provider: HookProvider) -> Result<HookPlanView, String> {
         let cmd = self
             .command_for(provider)
             .ok_or_else(|| "仅打包安装版支持自动写入本机 hooks 配置".to_owned())?;
-        let hooks = agent(provider.to_provider())
-            .hooks()
+        let hooks = provider
+            .config()
             .ok_or_else(|| "当前 agent 不支持自动配置 hooks".to_owned())?;
         let dir = hooks.directory(&self.env);
         let plan = hooks
@@ -238,8 +307,9 @@ impl HookInstaller {
     }
 
     pub fn apply(&self, preview: &HookPlanView) -> Result<HookApplied, String> {
-        let hooks = agent(preview.provider.to_provider())
-            .hooks()
+        let hooks = preview
+            .provider
+            .config()
             .ok_or_else(|| "当前 agent 不支持自动配置 hooks".to_owned())?;
         let backup_dir = self.backup_dir(preview.provider);
         ensure_private_data_dir(&backup_dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
@@ -463,6 +533,101 @@ mod tests {
         assert!(updated.contains("\"theme\": \"dark\""));
         assert!(!updated.contains("/old/tarmac"));
 
+        installer.undo(&applied).unwrap();
+        assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+    }
+
+    #[test]
+    fn agy_statusline_card_follows_its_hooks_and_undo_restores_the_settings() {
+        let tmp = tempdir().unwrap();
+        let cli = tmp.path().join("tarmac");
+        fs::write(&cli, b"bin").unwrap();
+        let installer = HookInstaller::new(
+            Some(cli.clone()),
+            tmp.path().join("backups"),
+            test_env(tmp.path()),
+        );
+        let none = |_: HookProvider| false;
+        let base = format!("{} statusline agy", cli.display());
+        assert_eq!(
+            installer.command_for(HookProvider::AgyStatusLine),
+            Some(base.clone())
+        );
+        assert_ne!(
+            HookProvider::AgyStatusLine.dismiss_key(),
+            HookProvider::Agy.dismiss_key()
+        );
+        assert_ne!(
+            installer.backup_dir(HookProvider::AgyStatusLine),
+            installer.backup_dir(HookProvider::Agy)
+        );
+
+        // Hooks come first.
+        assert_eq!(
+            installer.card_for(HookProvider::Agy, none),
+            Some((HookProvider::Agy, HookStatus::Missing))
+        );
+        let hooks = installer.plan_install(HookProvider::Agy).unwrap();
+        installer.apply(&hooks).unwrap();
+
+        // Without settings.json the statusLine card has nothing it may do.
+        assert!(matches!(
+            installer.inspect_status(HookProvider::AgyStatusLine),
+            HookStatus::Unavailable(_)
+        ));
+        assert_eq!(
+            installer.card_for(HookProvider::Agy, none),
+            Some((HookProvider::Agy, HookStatus::Current))
+        );
+
+        let directory = tmp.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&directory).unwrap();
+        let settings = directory.join("settings.json");
+        let original = "{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"echo old\"\n  }\n}\n";
+        fs::write(&settings, original).unwrap();
+        assert_eq!(
+            installer.card_for(HookProvider::Agy, none),
+            Some((HookProvider::AgyStatusLine, HookStatus::Missing))
+        );
+        // Dismissing either card leaves the other.
+        let statusline_dismissed = |card: HookProvider| card == HookProvider::AgyStatusLine;
+        assert_eq!(
+            installer.card_for(HookProvider::Agy, statusline_dismissed),
+            Some((HookProvider::Agy, HookStatus::Current))
+        );
+        let hooks_dismissed = |card: HookProvider| card == HookProvider::Agy;
+        assert_eq!(
+            installer.card_for(HookProvider::Agy, hooks_dismissed),
+            Some((HookProvider::AgyStatusLine, HookStatus::Missing))
+        );
+        assert_eq!(installer.card_for(HookProvider::Agy, |_| true), None);
+
+        let plan = installer.plan_install(HookProvider::AgyStatusLine).unwrap();
+        let applied = installer.apply(&plan).unwrap();
+        assert_eq!(applied.target, settings);
+        assert!(
+            fs::read_to_string(&settings)
+                .unwrap()
+                .contains(&format!("{base} --forward 'echo old' # tarmac-app"))
+        );
+        assert_eq!(
+            installer.inspect_status(HookProvider::AgyStatusLine),
+            HookStatus::Current
+        );
+
+        // Another install path makes it stale; undo puts the exact original bytes back.
+        let moved = tmp.path().join("moved").join("tarmac");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::write(&moved, b"bin").unwrap();
+        let upgraded = HookInstaller::new(
+            Some(moved),
+            tmp.path().join("backups"),
+            test_env(tmp.path()),
+        );
+        assert_eq!(
+            upgraded.inspect_status(HookProvider::AgyStatusLine),
+            HookStatus::Stale
+        );
         installer.undo(&applied).unwrap();
         assert_eq!(fs::read_to_string(&settings).unwrap(), original);
     }

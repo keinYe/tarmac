@@ -86,6 +86,51 @@ fn hook_exits_zero_prints_contract_stdout_and_records_failure_markers() {
     assert_eq!(stderr, "");
 }
 
+/// The agy statusLine the hooks card writes: `--forward` is optional, and cmd.exe passes the
+/// ` # tarmac-app` marker on as arguments.
+#[test]
+fn statusline_forward_is_optional_and_a_trailing_marker_is_ignored() {
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(bin());
+        cmd.args(args)
+            .env_remove("TARMAC_SOCKET")
+            .env_remove("TARMAC_SESSION_ID")
+            .env_remove("TARMAC_INSTANCE_ID")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"session_id":"s"}"#)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    assert_eq!(run(&["statusline", "agy"]), (0, String::new()));
+    assert_eq!(
+        run(&["statusline", "agy", "#", "tarmac-app"]),
+        (0, String::new())
+    );
+    let (code, out) = run(&[
+        "statusline",
+        "agy",
+        "--forward",
+        "echo ok",
+        "#",
+        "tarmac-app",
+    ]);
+    assert_eq!((code, out.trim_end()), (0, "ok"));
+    assert_eq!(run(&["statusline", "agy", "--forward"]).0, 1);
+    assert_eq!(run(&["statusline", "agy", "--forward", " "]).0, 1);
+    assert_eq!(run(&["statusline", "agy", "tarmac-app"]).0, 1);
+}
+
 #[tokio::test]
 async fn hook_and_statusline_deliver_telemetry_and_preserve_forward_exit() {
     let temp = tempfile::tempdir().unwrap();

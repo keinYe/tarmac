@@ -4,7 +4,10 @@
 
 mod hooks;
 mod quota;
+mod status_line;
 mod transcript;
+
+pub use status_line::AgyStatusLine;
 
 use serde_json::Value;
 use tarmac_proto::{Provider, RateLimits};

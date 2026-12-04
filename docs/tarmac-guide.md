@@ -44,7 +44,7 @@ daemon 或机器重启后，符合条件的旧会话会出现在「上次会话�
 | Claude Code | 进程 | hooks | hooks | 会话日志 | token-tracker 状态缓存或 statusLine 转发 |
 | Codex | 进程，含 `-p`／`--profile` | 共享后台下按 rollout 关联；`--no-daemon` 时用 hooks | rollout 补录或 hooks | rollout | rollout 中的配额快照 |
 | Kimi | 进程（`kimi-code`、Node 入口、旧 Python CLI） | hooks，`wire.jsonl` 补充轮次结束 | hooks | `wire.jsonl` | 账户接口 `/usages`（5h／7d／月） |
-| Antigravity（`agy`） | 进程 | hooks（工作中／等待输入／中断／失败） | hooks | hook 给出的会话记录 | statusLine 转发 |
+| Antigravity（`agy`） | 进程 | hooks（工作中／等待输入／中断／失败） | hooks | hook 给出的会话记录 | statusLine 转发（接入卡片可配置） |
 
 - 没有接入 hooks 或无法准确关联时，状态降级为「运行中」，不显示推测的数据。
 - 状态有：工作中、等待输入、空闲（等待输入持续 2 分钟没有新活动）、等待授权、运行中、已退出。agy 不提供授权事件，不显示「等待授权」。
@@ -83,7 +83,8 @@ App 发现本机会话的前台是 Claude、Kimi 或 Antigravity，且 hooks 缺
 - 写入前先把原文件备份到数据目录下的 `hook-config-backups/`，只增删带 ` # tarmac-app` 标记的条目，卡片上可以撤销。
 - Claude 写入 `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR`），Kimi 写入 `~/.kimi-code/config.toml`（或 `KIMI_CODE_HOME`），Antigravity 写入 `~/.gemini/config/hooks.json`。
 - hook 命令使用安装目录中的 `tarmac hook <agent>`，Windows 程序名为 `tarmac.exe`。
-- Codex 不提示，原因见上一节。statusLine 需要单独配置。
+- Antigravity 的额度来自 statusLine。它的 hooks 已是最新后，卡片接着提示配置 statusLine：修改 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine`，写入 `tarmac statusline agy`。原来已有状态栏命令时，经 `--forward` 继续运行并保留输出；该文件不存在时不新建。改完需新开 agy 会话才生效。
+- Codex 不提示，原因见上一节。Claude 的 statusLine 需要单独配置。
 
 ## Shell 启动时自动进入 tmux
 
