@@ -6,7 +6,7 @@
 //! `sync_all()` asynchronously in batches (and unconditionally on `sync()` / daemon shutdown).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -428,7 +428,7 @@ impl HistoryStore {
                 if fail_sync {
                     return Err(io::Error::other("synthetic fsync failure"));
                 }
-                file.sync_all()?;
+                files::sync_file(&journal_path)?;
             }
             Ok(())
         })
@@ -466,12 +466,9 @@ impl HistoryStore {
             }
         }
         let journal_path = self.journal_path.clone();
-        let res = tokio::task::spawn_blocking(move || -> io::Result<()> {
-            let file = File::open(&journal_path)?;
-            file.sync_all()
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+        let res = tokio::task::spawn_blocking(move || files::sync_file(&journal_path))
+            .await
+            .map_err(|e| e.to_string())?;
         match res {
             Ok(()) => {
                 self.lock_inner().dirty = false;
@@ -1164,6 +1161,34 @@ mod tests {
             store.accept(&input).await.unwrap(),
             AcceptOutcome { duplicate: true }
         );
+    }
+
+    /// Regression: the daemon's periodic batched flush must not poison the journal. On Windows it
+    /// once flushed through a read-only handle, failed with ERROR_ACCESS_DENIED, and every later
+    /// hook was rejected, so no agent showed state or token usage.
+    #[tokio::test]
+    async fn batched_flush_keeps_accepting_hooks() {
+        let dir = temp_dir();
+        let store = HistoryStore::new(dir.path().to_path_buf());
+        store.initialize().await.unwrap();
+        for round in 0..3 {
+            let input = event(
+                "UserPromptSubmit",
+                json!({"prompt": format!("round {round}")}),
+                Provider::Kimi,
+            );
+            store.accept(&input).await.unwrap();
+            store.sync().await.unwrap();
+            assert!(store.has_event(&input.event_id));
+        }
+        assert_eq!(
+            store
+                .view(Provider::Kimi, "agent-session", None)
+                .records
+                .len(),
+            3
+        );
+        assert!(store.lock_inner().error.is_none());
     }
 
     // history.test.ts:12

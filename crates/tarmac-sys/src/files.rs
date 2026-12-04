@@ -86,6 +86,13 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Flushes an existing file's data to disk by path. Windows `FlushFileBuffers` needs a handle with
+/// write access: a read-only handle fails with ERROR_ACCESS_DENIED, and an append handle lacks
+/// FILE_WRITE_DATA. Opens without create or truncate.
+pub fn sync_file(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
 /// Restricts `path` to owner-only read/write (0600) on POSIX; a no-op on Windows.
 pub fn set_private_mode(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -270,6 +277,32 @@ mod tests {
         assert_eq!(SYNCS_DIRECTORIES, !cfg!(windows));
         let dir = temp_dir();
         sync_directory(dir.path()).unwrap();
+    }
+
+    /// Regression: on Windows, a daemon's batched journal flush used a read-only handle, failed
+    /// with ERROR_ACCESS_DENIED and poisoned the input journal, so every later hook was rejected.
+    #[test]
+    fn appended_files_sync_by_path_without_truncating_or_creating() {
+        let dir = temp_dir();
+        let path = dir.path().join("journal.jsonl");
+        open_private_append(&path)
+            .unwrap()
+            .write_all(b"a\n")
+            .unwrap();
+        open_private_append(&path)
+            .unwrap()
+            .write_all(b"b\n")
+            .unwrap();
+        sync_file(&path).unwrap();
+        sync_file(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a\nb\n");
+
+        let missing = dir.path().join("missing.jsonl");
+        assert_eq!(
+            sync_file(&missing).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!missing.exists(), "a flush never creates the file");
     }
 
     #[cfg(unix)]
