@@ -26,6 +26,8 @@ pub struct HostConfig {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_compression: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -35,6 +37,7 @@ pub struct HostDraft {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub command: Option<String>,
+    pub ssh_compression: Option<bool>,
 }
 
 impl HostDraft {
@@ -46,6 +49,7 @@ impl HostDraft {
             user: self.user.filter(|u| !u.is_empty()),
             port: self.port,
             command: self.command.filter(|c| !c.trim().is_empty()),
+            ssh_compression: self.ssh_compression,
         }
     }
 
@@ -56,6 +60,7 @@ impl HostDraft {
             user: cfg.user.clone(),
             port: cfg.port,
             command: cfg.command.clone(),
+            ssh_compression: cfg.ssh_compression,
         }
     }
 }
@@ -285,6 +290,12 @@ pub fn ssh_args_for_platform(
         "ServerAliveInterval=10".to_owned(),
         "-o".to_owned(),
         "ServerAliveCountMax=3".to_owned(),
+        "-o".to_owned(),
+        if host.ssh_compression.unwrap_or(true) {
+            "Compression=yes".to_owned()
+        } else {
+            "Compression=no".to_owned()
+        },
     ];
     if let Some(files) = files {
         args.push("-o".to_owned());
@@ -461,6 +472,7 @@ mod tests {
             user: Some("dev".into()),
             port: Some(22),
             command: None,
+            ssh_compression: None,
         }));
 
         let draft = HostDraft {
@@ -470,6 +482,7 @@ mod tests {
         };
         let args = ssh_args(&draft, "0.3.0-dev", None, None);
         assert!(args.contains(&"BatchMode=yes".to_owned()));
+        assert!(args.contains(&"Compression=yes".to_owned()));
         assert_eq!(
             &args[args.len() - 3..],
             &[
@@ -518,8 +531,11 @@ mod tests {
             user: Some("dev".into()),
             port: Some(22),
             command: None,
+            ssh_compression: Some(false),
         };
         store.save(std::slice::from_ref(&entry)).unwrap();
+        let args = ssh_args(&HostDraft::from_config(&entry), "0.3.0-dev", None, None);
+        assert!(args.contains(&"Compression=no".to_owned()));
         assert_eq!(store.load().unwrap(), vec![entry]);
 
         fs::write(

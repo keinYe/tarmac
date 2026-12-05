@@ -448,6 +448,7 @@ mod tests {
             user: None,
             port: Some(22),
             command: None,
+            ssh_compression: None,
         };
         let s_work = make_session("srv1:s1", true, Activity::Working);
         assert!(

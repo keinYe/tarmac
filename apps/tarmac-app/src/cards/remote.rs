@@ -32,6 +32,7 @@ pub struct HostDialogState {
     pub user: String,
     pub port: String,
     pub command: String,
+    pub ssh_compression: bool,
     pub password: String,
     pub active_field: DialogField,
     pub checking: bool,
@@ -52,6 +53,7 @@ impl HostDialogState {
             user: String::new(),
             port: String::new(),
             command: String::new(),
+            ssh_compression: true,
             password: String::new(),
             active_field: DialogField::Address,
             checking: false,
@@ -72,6 +74,7 @@ impl HostDialogState {
             user: cfg.user.clone().unwrap_or_default(),
             port: cfg.port.map(|p| p.to_string()).unwrap_or_default(),
             command: cfg.command.clone().unwrap_or_default(),
+            ssh_compression: cfg.ssh_compression.unwrap_or(true),
             password: String::new(),
             active_field: DialogField::Name,
             checking: false,
@@ -110,6 +113,7 @@ impl HostDialogState {
             user: (!self.user.trim().is_empty()).then(|| self.user.trim().to_owned()),
             port,
             command: (!self.command.trim().is_empty()).then(|| self.command.trim().to_owned()),
+            ssh_compression: Some(self.ssh_compression),
         };
         if !valid_draft(&draft) {
             return Err("主机配置格式无效（不能包含空格、控制字符或以 - 开头）".to_owned());
@@ -294,7 +298,16 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 false,
                 dialog.active_field == DialogField::Command,
                 cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::Command, cx)),
-            ));
+            ))
+            .child(div().flex().child(super::secondary_button(
+                "host-ssh-compression",
+                if dialog.ssh_compression {
+                    "SSH 压缩：开启"
+                } else {
+                    "SSH 压缩：关闭"
+                },
+                cx.listener(|this, _, _, cx| this.toggle_host_ssh_compression(cx)),
+            )));
     } else {
         let probe_box = match &dialog.probe {
             Some((probe, known_name)) => {

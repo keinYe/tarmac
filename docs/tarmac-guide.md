@@ -8,6 +8,8 @@
 
 从 0.2.x 升级时，先处理仍在运行的旧会话。新版检测到旧协议 daemon 会提示结束旧会话后升级，或退出并继续用旧版。项目和会话记录沿用原数据目录。旧 hooks 可通过包内兼容入口继续调用，打开接入卡片可查看升级方案并授权写入。若安装位置已变化，使用卡片把旧命令改为新位置。
 
+Windows 同版本桌面端补丁可以覆盖现有安装。把 ZIP 解压到单独目录，在该目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Replace-Tarmac-App.ps1`。脚本默认使用正在运行的 Tarmac 目录，应用已退出时使用默认安装目录，也可以用 `-InstallDir` 指定目录。脚本等待目标窗口正常退出，备份旧的 `tarmac-app.exe`，再替换并从原目录启动。版本升级使用安装器。
+
 卸载前可在接入卡片里撤销 hooks，或用 `tarmac config plan --provider <agent> --operation uninstall` 生成卸载方案。安装与卸载保留 agent 配置及 Tarmac 会话数据。Linux 可通过 apt 移除 `tarmac-app`，Windows 可通过系统的「已安装的应用」卸载，macOS 将 `/Applications/Tarmac.app` 移到废纸篓即可。
 
 ## 会话与界面
@@ -109,6 +111,7 @@ Tarmac 终端里设置了 `TERM_PROGRAM=Tarmac`，可以在自己的配置里据
 - 「返回终端」或 `Esc` 回到这个项目最近用过的会话；`Ctrl+Shift+E` 在终端和文件浏览之间切换。
 - 项目目录就是会话所在的目录。主目录或文件系统根目录下的项目只能浏览，不能修改。
 - 右键项目「关闭文件浏览」，有未保存的文件会先列出来。
+- 返回终端或切换到别的项目时暂停原项目的文件同步，标签和未保存的编辑保留。再次打开文件浏览时会核对磁盘上的状态。
 
 ### 文件树
 
@@ -164,6 +167,7 @@ App 可以同时连接局域网内其他 Linux x64 主机上的 Tarmac。agent �
 ### 工作方式
 
 - 连接方式是执行系统 `ssh`，在对方运行 `tarmac bridge`：它把 stdio 与那台机器的 daemon socket 对接，daemon 没运行时先启动它，不开放任何新端口。
+- 远程连接默认启用 SSH 压缩，可以在「编辑主机」中单独关闭。Bridge 握手完成后，App 最多等待 15 秒读取首次会话列表。
 - bridge 启动的 daemon 不继承 SSH 会话的 `SSH_*` 变量，那台机器上的 agent 看不到本机 IP，本机的环境变量也不会传过去。
 - 有远程主机时，左栏按主机分组（远程在前、本机在后），标题栏显示当前会话所在的主机。
 - `Ctrl+Shift+N` 和点击历史项目都在对应主机上新建 Shell；选中远程会话时要在本机新建，点击「本机」标题行的「新建」。

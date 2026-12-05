@@ -359,7 +359,7 @@ enum Pending {
     Project(ProjectKey),
     List(ProjectKey, String),
     GitStatus(ProjectKey),
-    Watch(ProjectKey),
+    Watch(ProjectKey, bool),
     Stat(ProjectKey, String),
     Read(ProjectKey, String, u64),
     Write(ProjectKey, String, String),
@@ -370,6 +370,7 @@ enum Pending {
     Index(ProjectKey),
     Diff(ProjectKey, String),
     Search(ProjectKey, String),
+    SearchCancel(ProjectKey),
     Create(ProjectKey, String, CreateKind),
     Rename(ProjectKey, String, String),
     Delete(ProjectKey, String),
@@ -383,7 +384,7 @@ impl Pending {
             Pending::Project(key)
             | Pending::List(key, _)
             | Pending::GitStatus(key)
-            | Pending::Watch(key)
+            | Pending::Watch(key, _)
             | Pending::Stat(key, _)
             | Pending::Read(key, _, _)
             | Pending::Write(key, _, _)
@@ -393,11 +394,26 @@ impl Pending {
             | Pending::Index(key)
             | Pending::Diff(key, _)
             | Pending::Search(key, _)
+            | Pending::SearchCancel(key)
             | Pending::Create(key, _, _)
             | Pending::Rename(key, _, _)
             | Pending::Delete(key, _)
             | Pending::Insert(key, _, _) => key,
         }
+    }
+
+    fn is_view_read(&self) -> bool {
+        matches!(
+            self,
+            Self::Project(_)
+                | Self::List(..)
+                | Self::GitStatus(_)
+                | Self::Stat(..)
+                | Self::Read(..)
+                | Self::Asset(..)
+                | Self::Disk(..)
+                | Self::Diff(..)
+        )
     }
 }
 
@@ -429,6 +445,8 @@ pub struct FileBrowser {
     next_ticket: u64,
     pending: HashMap<u64, (Pending, Instant)>,
     outbox: Vec<Outgoing>,
+    /// Watch changes queued behind the in-flight request, with a refresh after renewal.
+    watch_updates: HashMap<ProjectKey, bool>,
     git_requested: HashMap<ProjectKey, Instant>,
     /// Project images referenced by Markdown previews, by (project, path).
     pub assets: HashMap<(ProjectKey, String), Asset>,
@@ -498,15 +516,25 @@ impl FileBrowser {
         self.projects
             .entry(key.clone())
             .or_insert_with(|| ProjectView::new(key.clone()));
-        self.showing = Some(key.clone());
         self.dirty = true;
-        if fresh || self.projects[&key].info.is_none() {
-            self.load_project(&key);
+        if self.showing.as_ref() == Some(&key) {
+            if self.projects[&key].info.is_none() {
+                self.refresh_project(&key);
+            }
+            return;
+        }
+        self.hide();
+        self.showing = Some(key.clone());
+        if fresh {
+            self.refresh_project(&key);
+            self.request_watch(&key);
+        } else {
+            self.sync_watch(&key, true);
         }
     }
 
-    /// (Re)loads everything of an open project: facts, expanded listings, Git, watch, tabs.
-    fn load_project(&mut self, key: &ProjectKey) {
+    /// Refreshes the visible project after a period without change notifications.
+    fn refresh_project(&mut self, key: &ProjectKey) {
         let root = key.root.clone();
         self.send(
             key,
@@ -519,18 +547,26 @@ impl FileBrowser {
             self.request_list(key, &dir);
         }
         self.request_git(key);
-        self.request_watch(key);
-        let paths: Vec<String> = self.projects[key]
+        if let Some(IndexState::Ready { stale, .. }) = self.index.get_mut(key) {
+            *stale = true;
+        }
+        let tabs: Vec<_> = self.projects[key]
             .tabs
             .iter()
-            .map(|t| t.path.clone())
+            .map(|tab| (tab.path.clone(), tab.mode))
             .collect();
-        for path in paths {
+        for (path, mode) in tabs {
             self.request_stat(key, &path);
+            if mode == TabMode::Diff {
+                self.request_diff(key, &path);
+            }
         }
     }
 
     pub fn close_project(&mut self, key: &ProjectKey) {
+        if self.showing.as_ref() == Some(key) {
+            self.hide();
+        }
         self.assets.retain(|(project, _), _| project != key);
         self.disk_copies.retain(|(project, _), _| project != key);
         self.diffs.retain(|(project, _), _| project != key);
@@ -538,30 +574,32 @@ impl FileBrowser {
         self.cancel_search(key);
         self.searches.remove(key);
         self.net_allowed.retain(|(project, _, _)| project != key);
-        if self.projects.remove(key).is_some() {
-            self.send(
-                key,
-                Pending::Watch(key.clone()),
-                Request::FsWatch {
-                    root: key.root.clone(),
-                    paths: Vec::new(),
-                    coalesce_ms: FS_COALESCE_LOCAL_MS,
-                },
-            );
-        }
-        if self.showing.as_ref() == Some(key) {
-            self.showing = None;
-        }
+        self.projects.remove(key);
         self.dirty = true;
     }
 
-    /// Leaves the file browser; the project stays open in the background.
+    /// Pauses the visible project's synchronization while retaining its tabs and edits.
     pub fn hide(&mut self) {
-        self.showing = None;
+        let Some(key) = self.showing.take() else {
+            return;
+        };
+        self.pending
+            .retain(|_, (request, _)| request.key() != &key || !request.is_view_read());
+        self.outbox
+            .retain(|out| self.pending.contains_key(&out.ticket));
+        self.assets.retain(|(project, _), _| project != &key);
+        self.disk_copies.retain(|(project, _), state| {
+            project != &key || !matches!(state, DiskCopy::Loading(_))
+        });
+        self.cancel_search(&key);
+        self.sync_watch(&key, false);
         self.dirty = true;
     }
 
     fn request_list(&mut self, key: &ProjectKey, dir: &str) {
+        if self.showing.as_ref() != Some(key) {
+            return;
+        }
         if let Some(project) = self.projects.get_mut(key) {
             project
                 .dirs
@@ -579,6 +617,9 @@ impl FileBrowser {
     }
 
     fn request_git(&mut self, key: &ProjectKey) {
+        if self.showing.as_ref() != Some(key) {
+            return;
+        }
         self.git_requested.insert(key.clone(), Instant::now());
         self.send(
             key,
@@ -590,18 +631,37 @@ impl FileBrowser {
     }
 
     fn request_watch(&mut self, key: &ProjectKey) {
-        let Some(project) = self.projects.get(key) else {
+        if self.showing.as_ref() == Some(key) {
+            self.sync_watch(key, false);
+        }
+    }
+
+    fn sync_watch(&mut self, key: &ProjectKey, refresh_after: bool) {
+        if self.is_offline(&key.host) {
             return;
-        };
+        }
+        if self
+            .pending
+            .values()
+            .any(|(pending, _)| matches!(pending, Pending::Watch(project, _) if project == key))
+        {
+            // The daemon handles requests concurrently. Wait for the previous change to
+            // finish before sending the latest watch set, so it cannot reenable an old set.
+            *self.watch_updates.entry(key.clone()).or_default() |= refresh_after;
+            return;
+        }
         let coalesce_ms = if key.is_remote() {
             FS_COALESCE_REMOTE_MS
         } else {
             FS_COALESCE_LOCAL_MS
         };
-        let paths = project.watch_paths();
+        let paths = self
+            .showing_view()
+            .filter(|project| &project.key == key)
+            .map_or_else(Vec::new, ProjectView::watch_paths);
         self.send(
             key,
-            Pending::Watch(key.clone()),
+            Pending::Watch(key.clone(), refresh_after),
             Request::FsWatch {
                 root: key.root.clone(),
                 paths,
@@ -803,6 +863,32 @@ impl FileBrowser {
             return;
         }
         let key = pending.key().clone();
+        if let Pending::Watch(_, refresh_after) = &pending {
+            if let Some(refresh_next) = self.watch_updates.remove(&key) {
+                self.sync_watch(&key, *refresh_after || refresh_next);
+            } else if *refresh_after
+                && self.showing.as_ref() == Some(&key)
+                && !self.is_offline(&key.host)
+            {
+                self.refresh_project(&key);
+            }
+            return;
+        }
+        if let Pending::Search(_, id) = &pending {
+            if let Some(search) = self
+                .searches
+                .get_mut(&key)
+                .filter(|search| search.id == *id)
+            {
+                if let Err(error) = result {
+                    search.done = true;
+                    search.error = Some(error.describe());
+                }
+            } else if result.is_ok() {
+                self.send_search_cancel(&key, id.clone());
+            }
+            return;
+        }
         if let Pending::Index(_) = pending {
             // Also kept for projects without an open browser: terminal paths use it.
             let state = match result.and_then(decode::<tarmac_proto::FileIndex>) {
@@ -823,14 +909,16 @@ impl FileBrowser {
             Pending::Project(_) => self.on_project(&key, result),
             Pending::List(_, dir) => self.on_list(&key, &dir, result),
             Pending::GitStatus(_) => self.on_git(&key, result),
-            Pending::Watch(_) => {}
             Pending::Stat(_, path) => self.on_stat(&key, &path, result),
             Pending::Read(_, path, offset) => self.on_read(&key, &path, offset, result),
             Pending::Write(_, path, text) => self.on_write(&key, &path, text, result),
             Pending::Asset(_, path, offset) => self.on_asset(key, path, offset, result),
             Pending::Disk(_, path, offset) => self.on_disk(key, path, offset, result),
-            // Handled before the project check above.
-            Pending::Index(_) => {}
+            // Results handled before the project check, or cancellation acknowledgements.
+            Pending::Watch(..)
+            | Pending::Search(..)
+            | Pending::SearchCancel(_)
+            | Pending::Index(_) => {}
             Pending::Diff(_, path) => {
                 let state = match result.and_then(decode::<tarmac_proto::GitDiffResult>) {
                     Ok(found) => DiffState::Ready {
@@ -846,14 +934,6 @@ impl FileBrowser {
             Pending::Rename(_, from, to) => self.on_rename(&key, &from, &to, result),
             Pending::Delete(_, path) => self.on_delete(&key, &path, result),
             Pending::Insert(..) => {}
-            Pending::Search(_, id) => {
-                if let Err(error) = result
-                    && let Some(search) = self.searches.get_mut(&key).filter(|s| s.id == id)
-                {
-                    search.done = true;
-                    search.error = Some(error.describe());
-                }
-            }
             Pending::StatForOverwrite(_, path, text) => {
                 let base = match result.and_then(decode::<FileStat>) {
                     Ok(stat) => stat.version,
@@ -943,7 +1023,11 @@ impl FileBrowser {
     }
 
     fn on_stat(&mut self, key: &ProjectKey, path: &str, result: FileResult) {
+        let dirty = self.tab(key, path).is_some_and(|tab| tab.flags.dirty);
         match result.and_then(decode::<FileStat>) {
+            Ok(stat) if dirty && (stat.kind == EntryKind::Dir || stat.size > FS_OPEN_MAX_BYTES) => {
+                self.with_tab(key, path, |tab| tab.flags.conflict = true);
+            }
             Ok(stat) if stat.kind == EntryKind::Dir => {
                 self.set_content(key, path, TabContent::Failed("这是一个目录".to_owned()));
             }
@@ -956,7 +1040,6 @@ impl FileBrowser {
                     return;
                 };
                 let shown = tab.content.version().map(str::to_owned);
-                let dirty = tab.flags.dirty;
                 self.with_tab(key, path, |tab| tab.flags.deleted = false);
                 if shown.is_some() && shown == stat.version {
                     return;
@@ -993,6 +1076,9 @@ impl FileBrowser {
                 } else {
                     self.set_content(key, path, TabContent::Missing);
                 }
+            }
+            Err(error) if dirty => {
+                self.with_tab(key, path, |tab| tab.flags.error = Some(error.describe()));
             }
             Err(error) => self.set_content(key, path, TabContent::Failed(error.describe())),
         }
@@ -1466,6 +1552,9 @@ impl FileBrowser {
     /// A `fs-changed` event: refresh affected listings, Git status and open files.
     pub fn on_changed(&mut self, host: &str, root: &str, paths: &[String], git: bool) {
         let key = ProjectKey::new(host, root);
+        if self.showing.as_ref() != Some(&key) {
+            return;
+        }
         let Some(project) = self.projects.get(&key) else {
             return;
         };
@@ -1803,10 +1892,25 @@ impl FileBrowser {
             return;
         }
         search.done = true;
-        let id = search.id.clone();
+        let id = std::mem::take(&mut search.id);
+        if let Some(ticket) = self.pending.iter().find_map(|(&ticket, (pending, _))| {
+            matches!(pending, Pending::Search(project, search_id) if project == key && search_id == &id)
+                .then_some(ticket)
+        }) {
+            if let Some(index) = self.outbox.iter().position(|out| out.ticket == ticket) {
+                self.outbox.remove(index);
+                self.pending.remove(&ticket);
+            }
+            // If already sent, cancel after the daemon acknowledges starting the search.
+            return;
+        }
+        self.send_search_cancel(key, id);
+    }
+
+    fn send_search_cancel(&mut self, key: &ProjectKey, id: String) {
         self.send(
             key,
-            Pending::Search(key.clone(), id.clone()),
+            Pending::SearchCancel(key.clone()),
             Request::FsSearchCancel { search_id: id },
         );
     }
@@ -1907,6 +2011,7 @@ impl FileBrowser {
     /// Fails the requests of a host that went away.
     pub fn host_disconnected(&mut self, host: &str) {
         self.offline.insert(host.to_owned());
+        self.watch_updates.retain(|key, _| key.host != host);
         let lost: Vec<u64> = self
             .pending
             .iter()
@@ -1916,19 +2021,15 @@ impl FileBrowser {
         for ticket in lost {
             self.on_result(ticket, Err(FileError::disconnected()));
         }
+        self.outbox
+            .retain(|out| self.pending.contains_key(&out.ticket));
     }
 
-    /// Reloads the open projects of a host that (re)connected.
+    /// Resubscribes and refreshes the visible project after its host reconnects.
     pub fn host_connected(&mut self, host: &str) {
         self.offline.remove(host);
-        let keys: Vec<ProjectKey> = self
-            .projects
-            .keys()
-            .filter(|key| key.host == host)
-            .cloned()
-            .collect();
-        for key in keys {
-            self.load_project(&key);
+        if let Some(key) = self.showing.clone().filter(|key| key.host == host) {
+            self.sync_watch(&key, true);
         }
     }
 

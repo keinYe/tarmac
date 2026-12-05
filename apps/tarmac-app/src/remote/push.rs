@@ -348,6 +348,7 @@ mod tests {
             user: Some("dev".to_owned()),
             port: Some(server.port),
             command: None,
+            ssh_compression: None,
         };
         let lookup = known_name(&draft.address, draft.port);
         let probe = probe_host(&draft, &files, None, None).await.unwrap();

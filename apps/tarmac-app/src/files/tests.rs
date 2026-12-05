@@ -63,41 +63,29 @@ fn opening_a_project_loads_facts_root_listing_git_and_a_watch() {
     assert_eq!(browser.showing, Some(local("/home/me/ws")));
     assert_eq!(browser.last_session[&local("/home/me/ws")], "s1");
 
-    // Once its facts arrived, opening it again only shows it; until then it retries.
+    // Re-selecting the visible project does not reload it. Switching away releases its watch.
     let project_ticket = out
         .iter()
         .find(|o| matches!(o.request, Request::FsProject { .. }))
         .unwrap()
         .ticket;
-    browser.hide();
-    browser.open_project(local("/home/me/ws"), None);
-    assert!(
-        browser
-            .drain_outbox()
-            .iter()
-            .any(|o| matches!(o.request, Request::FsProject { .. })),
-        "facts still missing: load again"
-    );
     browser.on_result(
         project_ticket,
         Ok(json!({"root": "/home/me/ws", "readOnly": false, "trash": true, "git": false})),
     );
-    browser.hide();
+    let watch = out
+        .iter()
+        .find(|o| matches!(o.request, Request::FsWatch { .. }))
+        .unwrap();
+    browser.on_result(watch.ticket, Ok(Value::Null));
     browser.open_project(local("/home/me/ws"), None);
-    assert!(
-        browser.drain_outbox().is_empty(),
-        "already loaded projects are not reloaded"
-    );
+    assert!(browser.drain_outbox().is_empty());
     browser.open_project(ProjectKey::new("lab", "/srv/app"), None);
     let out = browser.drain_outbox();
-    assert!(out.iter().all(|o| o.host == "lab"));
-    assert!(out.iter().any(|o| matches!(
-        o.request,
-        Request::FsWatch {
-            coalesce_ms: 2000,
-            ..
-        }
-    )));
+    assert!(out.iter().any(|o| o.host == LOCAL_HOST
+        && matches!(&o.request, Request::FsWatch { paths, .. } if paths.is_empty())));
+    assert!(out.iter().any(|o| o.host == "lab"
+        && matches!(&o.request, Request::FsWatch { coalesce_ms: 2000, paths, .. } if !paths.is_empty())));
 }
 
 #[test]
@@ -123,6 +111,12 @@ fn listings_sort_directories_first_and_expanding_lists_and_rewatches() {
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, vec!["docs", "Src", "a.md", "b.rs"]);
 
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
     queued.clear();
     browser.drain_outbox();
     browser.toggle_dir("docs");
@@ -131,9 +125,10 @@ fn listings_sort_directories_first_and_expanding_lists_and_rewatches() {
         out.iter()
             .any(|o| matches!(&o.request, Request::FsList { path, .. } if path == "docs"))
     );
-    assert!(out.iter().any(
+    let expanded_watch = out.iter().find(
         |o| matches!(&o.request, Request::FsWatch { paths, .. } if paths.contains(&"docs".to_owned()))
-    ));
+    ).unwrap();
+    browser.on_result(expanded_watch.ticket, Ok(Value::Null));
     browser.toggle_dir("docs");
     let out = browser.drain_outbox();
     assert!(
@@ -345,6 +340,12 @@ fn late_and_orphaned_requests_fail_without_panics() {
     assert!(matches!(project.dirs[""], DirState::Failed(_)));
     browser.on_result(9999, Ok(Value::Null));
     browser.host_connected("lab");
+    answer(
+        &mut browser,
+        &mut Vec::new(),
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
     assert!(
         !browser.drain_outbox().is_empty(),
         "a reconnect reloads the project"
@@ -454,7 +455,17 @@ fn git_status_of_the_showing_project_refreshes_periodically_one_at_a_time() {
     let out = browser.drain_outbox();
     assert_eq!(out.len(), 1);
     assert!(matches!(out[0].request, Request::GitStatus { .. }));
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
     browser.hide();
+    assert!(matches!(
+        browser.drain_outbox().as_slice(),
+        [Outgoing { request: Request::FsWatch { paths, .. }, .. }] if paths.is_empty()
+    ));
     browser.tick(Instant::now() + GIT_REFRESH_LOCAL * 3);
     assert!(
         browser.drain_outbox().is_empty(),
@@ -467,6 +478,12 @@ fn open_text(path: &str, text: &str) -> (FileBrowser, ProjectKey, Vec<Outgoing>)
     let mut browser = FileBrowser::default();
     let key = local("/p");
     browser.open_project(key.clone(), None);
+    answer(
+        &mut browser,
+        &mut Vec::new(),
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
     browser.drain_outbox();
     browser.open_file(path);
     let mut queued = Vec::new();
@@ -483,9 +500,105 @@ fn open_text(path: &str, text: &str) -> (FileBrowser, ProjectKey, Vec<Outgoing>)
         |r| matches!(r, Request::FsRead { .. }),
         Ok(chunk(text.as_bytes(), size, "v1", false)),
     );
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
     queued.clear();
     browser.editor_synced(&key, path, "v1");
     (browser, key, queued)
+}
+
+#[test]
+fn returning_to_terminal_pauses_io_and_resumes_after_the_watch_is_restored() {
+    let (mut browser, key, mut queued) = open_text("draft.txt", "disk\n");
+    browser.mark_dirty(&key, "draft.txt");
+
+    browser.toggle_dir("src");
+    browser.open_file("waiting.rs");
+    browser.start_search("main", false, false);
+    let out = browser.drain_outbox();
+    let watch = out
+        .iter()
+        .find(|out| matches!(out.request, Request::FsWatch { .. }))
+        .unwrap();
+    let stat = out
+        .iter()
+        .find(|out| matches!(&out.request, Request::FsStat { path, .. } if path == "waiting.rs"))
+        .unwrap();
+    let search = out
+        .iter()
+        .find(|out| matches!(out.request, Request::FsSearch { .. }))
+        .unwrap();
+
+    browser.hide();
+    browser.on_changed(LOCAL_HOST, "/p", &["draft.txt".to_owned()], true);
+    browser.on_result(
+        stat.ticket,
+        Ok(json!({"kind": "file", "size": 5, "mtime": 0, "version": "v2"})),
+    );
+    assert!(browser.drain_outbox().is_empty());
+    assert!(flags(&browser, &key, "draft.txt").dirty);
+    assert_eq!(browser.projects[&key].tabs.len(), 2);
+
+    browser.on_result(search.ticket, Ok(Value::Null));
+    assert!(matches!(
+        browser.drain_outbox().as_slice(),
+        [Outgoing {
+            request: Request::FsSearchCancel { .. },
+            ..
+        }]
+    ));
+    browser.on_result(watch.ticket, Ok(Value::Null));
+    let canceled = browser.drain_outbox();
+    assert!(matches!(
+        canceled.as_slice(),
+        [Outgoing { request: Request::FsWatch { paths, .. }, .. }] if paths.is_empty()
+    ));
+
+    browser.open_project(key.clone(), None);
+    assert!(browser.drain_outbox().is_empty());
+    browser.on_result(canceled[0].ticket, Ok(Value::Null));
+    let restored = browser.drain_outbox();
+    assert!(matches!(
+        restored.as_slice(),
+        [Outgoing { request: Request::FsWatch { paths, .. }, .. }]
+            if paths.iter().any(|path| path == "draft.txt") && paths.iter().any(|path| path == "src")
+    ));
+    browser.on_result(restored[0].ticket, Ok(Value::Null));
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::FsStat { path, .. } if path == "draft.txt"),
+        Ok(json!({"kind": "file", "size": 5, "mtime": 1, "version": "v2"})),
+    );
+    let flags = flags(&browser, &key, "draft.txt");
+    assert!(flags.dirty && flags.conflict);
+    assert_eq!(
+        browser.tab(&key, "draft.txt").unwrap().content.version(),
+        Some("v1")
+    );
+    assert!(
+        queued
+            .iter()
+            .any(|out| matches!(&out.request, Request::FsList { path, .. } if path == "src"))
+    );
+    assert!(browser.drain_outbox().is_empty(), "the draft is not reread");
+}
+
+#[test]
+fn hidden_projects_are_not_reloaded_when_their_host_reconnects() {
+    let mut browser = FileBrowser::default();
+    let key = ProjectKey::new("lab", "/p");
+    browser.open_project(key.clone(), None);
+    browser.drain_outbox();
+    browser.hide();
+    browser.host_disconnected("lab");
+    browser.host_connected("lab");
+    assert!(browser.drain_outbox().is_empty());
+    assert!(browser.is_open(&key));
 }
 
 fn flags(browser: &FileBrowser, key: &ProjectKey, path: &str) -> TabFlags {
@@ -792,6 +905,12 @@ fn restored_tabs_of_deleted_files_are_dropped_but_open_ones_are_kept() {
     answer(
         &mut browser,
         &mut queued,
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
+    answer(
+        &mut browser,
+        &mut queued,
         |r| matches!(r, Request::FsStat { path, .. } if path == "gone.md"),
         Err(FileError::new("not-found", "gone")),
     );
@@ -971,6 +1090,7 @@ fn searches_collect_batches_and_ignore_replaced_ones() {
     };
     assert_eq!((query.as_str(), *case_sensitive), ("read", true));
     let first = first.clone();
+    browser.on_result(out[0].ticket, Ok(Value::Null));
     browser.on_search_hits(LOCAL_HOST, &first, vec![hit("a.rs")]);
     browser.on_search_hits("lab", &first, vec![hit("wrong-host.rs")]);
 
@@ -998,7 +1118,12 @@ fn searches_collect_batches_and_ignore_replaced_ones() {
     // Leaving the search view stops a running search; an empty query sends nothing.
     browser.set_side_view(SideView::Search);
     browser.start_search("x", false, false);
-    browser.drain_outbox();
+    answer(
+        &mut browser,
+        &mut Vec::new(),
+        |r| matches!(r, Request::FsSearch { .. }),
+        Ok(Value::Null),
+    );
     browser.set_side_view(SideView::Files);
     assert!(
         browser
@@ -1241,6 +1366,12 @@ fn a_disconnected_host_keeps_edits_refuses_saves_and_checks_the_base_on_reconnec
     browser.host_connected("lab");
     assert!(!browser.is_offline("lab"));
     queued.clear();
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::FsWatch { .. }),
+        Ok(Value::Null),
+    );
     answer(
         &mut browser,
         &mut queued,

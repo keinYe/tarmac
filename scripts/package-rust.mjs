@@ -216,6 +216,10 @@ async function packageWindows(opts, version) {
 
   await copyFontsAndLicenses(path.join(stageDir, 'fonts'), stageDir);
   await copyFile(path.join(root, 'apps/tarmac-app/assets/tarmac.ico'), path.join(stageDir, 'tarmac.ico'));
+  await copyFile(
+    path.join(root, 'packaging/windows/Replace-Tarmac-App.ps1'),
+    path.join(stageDir, 'Replace-Tarmac-App.ps1'),
+  );
 
   const issTpl = await readFile(path.join(root, 'packaging/windows/tarmac.iss.in'), 'utf8');
   const issOut = path.join(outBase, `Tarmac-${version}-win32-x64.iss`);

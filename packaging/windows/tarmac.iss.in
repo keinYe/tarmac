@@ -16,7 +16,7 @@ OutputDir=@OUTPUT_DIR@
 OutputBaseFilename=Tarmac-@VERSION@-win32-x64-setup
 
 [Files]
-Source: "@STAGE_DIR@\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "@STAGE_DIR@\*"; DestDir: "{app}"; Excludes: "Replace-Tarmac-App.ps1"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{userprograms}\Tarmac"; Filename: "{app}\tarmac-app.exe"; WorkingDir: "{app}"

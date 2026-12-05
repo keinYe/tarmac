@@ -659,6 +659,7 @@ mod tests {
             user: None,
             port: None,
             command: None,
+            ssh_compression: None,
         });
         hview.state = HostState::Waiting;
         state.hosts = vec![hview];

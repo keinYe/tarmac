@@ -709,6 +709,7 @@ pub(crate) mod tests {
             user: Some("dev".to_owned()),
             port: Some(port),
             command,
+            ssh_compression: None,
         }
     }
 
@@ -879,7 +880,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            let list_val = until_ready(&conn.client, Duration::from_secs(5)).await;
+            let list_val = until_ready(&conn.client).await;
             assert!(list_val.is_ok());
             // Ensure shutdown cleanly strips the daemon we spawned in temp data_dir.
             let _ = conn

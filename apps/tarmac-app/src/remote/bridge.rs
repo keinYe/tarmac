@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use super::config::{HostDraft, SshFiles, ssh_args};
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+const SESSION_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,11 +376,14 @@ pub async fn connect_remote(
 
 pub async fn until_ready(
     client: &AsyncClient,
-    timeout: Duration,
 ) -> Result<Vec<tarmac_proto::SessionInfo>, RemoteFailure> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + SESSION_LIST_TIMEOUT;
     loop {
-        match client.request(Request::List, Duration::from_secs(2)).await {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match client.request(Request::List, remaining).await {
             Ok(val) => {
                 return result_as::<Vec<tarmac_proto::SessionInfo>>(val)
                     .map_err(|e| RemoteFailure::new(FailureKind::Bridge, e.to_string()));
@@ -390,21 +394,59 @@ pub async fn until_ready(
                     "检测到远端旧版 Tarmac daemon（协议 v3），需要确认升级",
                 ));
             }
-            Err(ClientError::Daemon(msg))
-                if msg == DAEMON_INITIALIZING && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            Err(ClientError::Daemon(msg)) if msg == DAEMON_INITIALIZING => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                tokio::time::sleep(Duration::from_millis(100).min(remaining)).await;
             }
+            Err(ClientError::Timeout | ClientError::TimeoutBeforeSend) => break,
             Err(err) => {
-                return Err(RemoteFailure::new(FailureKind::Bridge, err.to_string()));
+                return Err(RemoteFailure::new(
+                    FailureKind::Bridge,
+                    format!("读取远程会话列表失败：{err}"),
+                ));
             }
         }
     }
+    Err(RemoteFailure::new(
+        FailureKind::Bridge,
+        "读取远程会话列表超时",
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn startup_accepts_a_slow_session_list() {
+        let (stream, peer) = tokio::io::duplex(1024);
+        let (read, write) = tokio::io::split(stream);
+        let (client, driver, _events) = AsyncClient::new(read, write);
+        tokio::spawn(driver.run());
+        let server = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            let mut line = String::new();
+            peer.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["type"], "list");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let reply = serde_json::json!({
+                "v": PROTOCOL_VERSION,
+                "type": "result",
+                "id": request["id"],
+                "ok": true,
+                "value": [],
+            });
+            peer.write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let sessions = until_ready(&client).await.unwrap();
+        assert!(sessions.is_empty());
+        server.await.unwrap();
+    }
 
     #[test]
     fn classifies_ssh_exit_codes_and_stderr() {

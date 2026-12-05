@@ -204,7 +204,7 @@ pub async fn check_host(draft: &HostDraft, options: &ConnectOptions) -> CheckRes
     };
 
     let header = conn.header.clone();
-    let ready = until_ready(&conn.client, Duration::from_secs(5)).await;
+    let ready = until_ready(&conn.client).await;
     conn.close().await;
 
     match ready {
@@ -861,10 +861,12 @@ async fn run_host_worker(
 ) {
     let mut attempt: usize = 0;
     let mut manual_stop = false;
+    let mut retry_error = None;
     let host_id = config.id.clone();
 
     loop {
         if manual_stop {
+            retry_error = None;
             let mut stopped = HostView::from_config(config.clone());
             stopped.state = HostState::Stopped;
             let _ = upd_tx.send(RemoteUpdate::HostChanged(stopped));
@@ -879,6 +881,7 @@ async fn run_host_worker(
 
         let mut view = HostView::from_config(config.clone());
         view.state = HostState::Connecting;
+        view.error = retry_error.take();
         let _ = upd_tx.send(RemoteUpdate::HostChanged(view.clone()));
 
         let draft = HostDraft::from_config(&config);
@@ -928,6 +931,7 @@ async fn run_host_worker(
                     attempt += 1;
                     view.state = HostState::Waiting;
                     view.error = Some(err.message);
+                    retry_error.clone_from(&view.error);
                     view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
                     match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
@@ -941,6 +945,7 @@ async fn run_host_worker(
                             match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
                                 IdleAction::Reconnect => {
                                     attempt = 0;
+                                    retry_error = None;
                                 }
                                 IdleAction::Stop => break,
                             }
@@ -952,7 +957,7 @@ async fn run_host_worker(
             },
         };
 
-        let sessions = match until_ready(&conn.client, Duration::from_secs(5)).await {
+        let sessions = match until_ready(&conn.client).await {
             Ok(list) => list,
             Err(err) => {
                 conn.close().await;
@@ -972,6 +977,7 @@ async fn run_host_worker(
                 attempt += 1;
                 view.state = HostState::Waiting;
                 view.error = Some(err.message);
+                retry_error.clone_from(&view.error);
                 view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
                 match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
@@ -1001,6 +1007,7 @@ async fn run_host_worker(
                 attempt += 1;
                 view.state = HostState::Waiting;
                 view.error = Some(err.to_string());
+                retry_error.clone_from(&view.error);
                 view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
                 match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
@@ -1073,6 +1080,7 @@ async fn run_host_worker(
                 let mut v = HostView::from_config(config.clone());
                 v.state = HostState::Waiting;
                 v.error = Some(reason);
+                retry_error.clone_from(&v.error);
                 v.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
                 match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
@@ -1584,6 +1592,7 @@ mod tests {
             user: None,
             port: None,
             command: None,
+            ssh_compression: None,
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         tx.send(HostWorkerMsg::Rpc(HostRpc::UsageRequest {
@@ -1658,6 +1667,7 @@ mod tests {
             user: Some("dev".into()),
             port: Some(2222),
             command: Some(bridge_ok.to_string_lossy().into_owned()),
+            ssh_compression: None,
         };
 
         let passed = check_host(
@@ -1767,6 +1777,7 @@ mod tests {
                 data_dir.display(),
                 tarmac_cli.display()
             )),
+            ssh_compression: None,
         };
         let second_cfg = HostConfig {
             id: "h0000cafe".into(),

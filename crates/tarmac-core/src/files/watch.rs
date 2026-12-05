@@ -48,6 +48,15 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
 }
 
 impl WatchHub {
+    pub fn clear(&self, peer_id: u64, client_root: &str) {
+        let old = self
+            .sets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(peer_id, client_root.to_owned()));
+        drop(old);
+    }
+
     /// Replaces the watch set of (`peer`, `client_root`); empty `paths` only removes it.
     pub fn set(
         &self,
@@ -68,12 +77,7 @@ impl WatchHub {
                 .map_err(|error| FsFailure::new(FsErrorCode::BadPath, error.to_string()))?;
         }
         let key = (peer.id, client_root.clone());
-        let old = self
-            .sets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
-        drop(old);
+        self.clear(peer.id, &client_root);
         if paths.is_empty() {
             return Ok(());
         }

@@ -781,6 +781,25 @@ async fn watched_directories_report_coalesced_changes_until_unwatched() {
         .await
         .unwrap_err();
     assert_eq!(code(&error), "limit");
+    if cfg!(target_os = "linux") {
+        call(&f.client, watch(vec![String::new()])).await.unwrap();
+        fs::rename(&f.project, f.project.with_file_name("moved-project")).unwrap();
+        let error = call(
+            &f.client,
+            Request::FsProject {
+                root: f.root.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&error), "not-project");
+        call(&f.client, watch(Vec::new())).await.unwrap();
+        assert_eq!(
+            open_fds(),
+            fds_before,
+            "a vanished project can still be unwatched"
+        );
+    }
     drop(f.daemon);
 }
 

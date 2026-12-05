@@ -784,6 +784,17 @@ impl TarmacAppView {
         }
     }
 
+    pub fn toggle_host_ssh_compression(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = &mut self.state.host_dialog
+            && !dialog.checking
+        {
+            dialog.ssh_compression = !dialog.ssh_compression;
+            dialog.check_result = None;
+            dialog.error = None;
+            cx.notify();
+        }
+    }
+
     pub fn close_host_dialog(&mut self, cx: &mut Context<Self>) {
         if let Some(dlg) = &mut self.state.host_dialog {
             dlg.password.clear();

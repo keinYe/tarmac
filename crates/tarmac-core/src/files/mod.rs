@@ -85,6 +85,12 @@ impl FileService {
             self.cancel_search(peer.id, Some(search_id));
             return Ok(Value::Null);
         }
+        if let Request::FsWatch { root, paths, .. } = &request
+            && paths.is_empty()
+        {
+            self.watches.clear(peer.id, root);
+            return Ok(Value::Null);
+        }
         let Some(client_root) = root_of(&request).map(str::to_owned) else {
             return Err(FsFailure::new(FsErrorCode::Io, "not a file request"));
         };

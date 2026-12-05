@@ -1,10 +1,10 @@
 # Tarmac 远程主机规格
 
-App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daemon。agent、PTY、hooks、用量都留在 daemon 所在的机器上，App 只负责显示和输入。交互原型见 [app-remote.html](design/app-remote.html) 。只考虑局域网。
+App 除了本机 daemon，还能通过 SSH 连接其他机器上的 Tarmac daemon，支持局域网和 Tailscale 等 SSH 可达的网络。agent、PTY、hooks、用量都留在 daemon 所在的机器上，App 只负责显示和输入。交互原型见 [app-remote.html](design/app-remote.html) 。
 
 ## 传输
 
-- App 执行系统自带的 `ssh`（Windows 为 OpenSSH 客户端），参数固定为 `-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 [-p 端口] [用户@]地址 <远端命令>`，另加下节的 Tarmac 密钥与指纹文件参数。日常连接只用密钥或 ssh-agent，并直接利用系统 `ssh` 解析 `~/.ssh/config` 别名；密码只在首次连接时用一次，App 不保存密码。
+- App 执行系统自带的 `ssh`（Windows 为 OpenSSH 客户端），参数包括 `-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o Compression=yes [-p 端口] [用户@]地址 <远端命令>`，另加下节的 Tarmac 密钥与指纹文件参数。编辑主机时可以关闭该主机的 SSH 压缩，此时传 `-o Compression=no`。日常连接只用密钥或 ssh-agent，并直接利用系统 `ssh` 解析 `~/.ssh/config` 别名；密码只在首次连接时用一次，App 不保存密码。
 - Rust 版（0.3.0）远端只需要单个 `tarmac` 可执行文件，默认远端命令为 `"$HOME/.local/share/tarmac/<版本>/tarmac" bridge`（即按版本分目录的单文件推送目标，首发只支持 Linux x64 远端）。主机配置可以改写这条命令（其他安装位置或自定义入口）。兼容读取旧版 `hosts.json`：保留用户自定义 `command` 并在版本或协议不匹配时提示更新；未自定义或仍指向旧 Electron 默认路径时可按版本自动更新。
 - `tarmac bridge`（Rust `apps/tarmac/src/bridge.rs`）连接本机默认数据目录的 daemon socket；连不上时脱离终端启动同目录的 `tarmac daemon`。它启动的 daemon 不继承 `TARMAC_*` 和全部 `SSH_*` 变量：`SSH_CLIENT`、`SSH_CONNECTION` 含连接方的 IP，`SSH_AUTH_SOCK` 会把转发的 agent 交给 agent 进程，而 agent 继承 daemon 的环境。连接方 App 也不向远端传本机环境变量；agent 仍能从系统层面看到这条 SSH 连接（如 `ss -tn`、sshd 写入的认证日志），这不在 Tarmac 的控制范围内。随后在 stdout 写一行握手 JSON，再在 stdin/stdout 与 socket 之间原样转发字节，任一端关闭即退出。
 - 握手：`{"tarmacBridge":1,"version":"<App 版本>","protocol":<协议版本>,"daemon":"running"|"started","shell":{"command":...,"args":[...]},"home":"<主目录>","hostname":"<主机名>"}`。当前协议版本为 `4`，0.4.0 起为 `5`（见 [Rust 规格](app-rust-spec.md) 第 14 节）。App 版本或协议版本与本机不一致时，App 拒绝连接并显示两端版本，随后提供「自动推送同版本 `tarmac`」引导（见下），不做向下兼容。
@@ -32,9 +32,9 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 
 ## 主进程
 
-- 主机配置存于 App 的 userData `hosts.json`：`id`（App 生成）、`name`、`address`、`user?`、`port?`、`command?`。本机固定 id `local`，不入配置。
-- 每台主机一条独立连接，互不影响。远程连接成功后发 `desktop-register`：本机另一个 App 退出时，daemon 看到还有桌面连接，就只分离而不结束会话。App 退出时远程连接直接关闭，不发 `desktop-exit`，远程会话一律继续运行。
-- 远程连接断开后自动重连，间隔 1、2、4、8、16、30 秒，之后每 30 秒；用户「断开连接」后不重连，「立即重连」清零间隔。握手版本不一致时不自动重连，只能手动重试。
+- 主机配置存于 App 的 userData `hosts.json`：`id`（App 生成）、`name`、`address`、`user?`、`port?`、`command?`、`sshCompression?`（缺省开启）。本机固定 id `local`，不入配置。
+- 每台主机一条独立连接，互不影响。Bridge 握手完成后，首个会话列表请求和 daemon 初始化重试共用 15 秒预算，超时显示「读取远程会话列表超时」。读取列表后发 `desktop-register`：本机另一个 App 退出时，daemon 看到还有桌面连接，就只分离而不结束会话。App 退出时远程连接直接关闭，不发 `desktop-exit`，远程会话一律继续运行。
+- 远程连接断开后自动重连，间隔 1、2、4、8、16、30 秒，之后每 30 秒。自动重试期间保留上一轮失败原因，连接恢复后清除。用户「断开连接」后不重连，「立即重连」清零间隔。握手版本不一致时不自动重连，只能手动重试。
 - 会话标识：本机会话 ID 不变；远程会话 ID 在主进程加前缀 `<主机 id>:`，渲染端把它当作不透明字符串。请求按前缀路由并去掉前缀，事件（含 `info.session`）加上前缀；`list`、`create` 带 `host` 字段指定主机。渲染端看到的会话附带 `host`。
 - 项目历史按主机分开存：本机仍是 `projects.json`，远程为 `projects-<主机 id>.json`。远程目录是否存在和 git 分支通过 daemon 新增的只读请求 `workspace` 查询（`{type:'workspace', paths}` → `[{path, exists, branch}]`）。
 - Shell 授权卡片、hooks 安装卡片只对本机会话出现；远程主机的 hooks 在那台机器上用 CLI 安装。
@@ -54,7 +54,8 @@ App 除了本机 daemon，还能连接局域网内其他机器上的 Tarmac daem
 ## 项目文件浏览（0.4.0）
 
 - 远程项目的文件浏览与本机使用同一组协议 v5 请求（[Rust 规格](app-rust-spec.md) 第 14、15 节），经 `tarmac bridge` 原样转发；读写边界由远程 daemon 校验，只限该主机注册表中会话的工作目录。
-- 同步：App 对远程项目以 `coalesceMs = 2000` 订阅监听，状态栏显示「远程 <主机> · 改动约每 2 秒同步」。
+- 目录列表和文件读写使用协议 v5，经同一条 SSH 连接传输，沿用该主机的 SSH 压缩设置。目录列表是 JSON，读取文件时按块返回 Base64 编码的数据。
+- 同步：App 仅对当前显示的远程项目以 `coalesceMs = 2000` 订阅监听，状态栏显示「远程 <主机> · 改动约每 2 秒同步」。关闭文件浏览、返回终端或切换项目时取消原项目的监听和搜索。切回项目时恢复监听和刷新，保留已打开的标签及未保存内容。
 - 远程主机找不到 `git` 或项目不是仓库时，不显示「变更」视图，其余功能照常。
 - 删除：远程 daemon 报告回收站不可用时，确认框写明「永久删除，无法恢复」，用户确认后才永久删除。
 - HTML 预览：读取文件内容写到本机临时目录后用本机浏览器打开，所引用的 CSS 与图片不随之下载；App 退出时清理。
