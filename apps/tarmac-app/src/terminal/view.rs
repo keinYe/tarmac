@@ -23,7 +23,7 @@ use super::geometry::{self, CellSize, GridSize, Half, ViewportCell};
 use super::keys::{self, KeyAction, KeyInput, KeyModes, Mods};
 use super::palette;
 use super::paste::paste_bytes;
-use super::scroll;
+use super::scroll::{self, PtyMouse};
 use super::stream::TerminalStream;
 use crate::app::TarmacAppView;
 use crate::daemon::{DaemonBridge, DaemonCommand};
@@ -88,6 +88,8 @@ pub struct TerminalPaneView {
     pub(crate) origin: Point<Pixels>,
     pub(crate) cursor_cell: (usize, usize),
     selecting: bool,
+    /// The button whose press went to a mouse-tracking program, so its drag and release follow.
+    reported_button: Option<u8>,
     scroll_remainder: f32,
     pending_uploads: usize,
     uploaded_paths: Vec<String>,
@@ -148,6 +150,7 @@ impl TerminalPaneView {
             origin: point(px(0.0), px(0.0)),
             cursor_cell: (0, 0),
             selecting: false,
+            reported_button: None,
             scroll_remainder: 0.0,
             pending_uploads: 0,
             uploaded_paths: Vec::new(),
@@ -711,6 +714,9 @@ impl TerminalPaneView {
                 return;
             }
         }
+        if self.press_to_pty(event, cx) {
+            return;
+        }
         let (point, side) = self.grid_point(event.position);
         let ty = match event.click_count {
             2 => SelectionType::Semantic,
@@ -722,6 +728,59 @@ impl TerminalPaneView {
         cx.notify();
     }
 
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.press_to_pty(event, cx);
+    }
+
+    /// The terminal mode when the pointer belongs to the program, under the same conditions as the
+    /// wheel; Shift keeps it for local selection.
+    fn mouse_tracking(&self, shift: bool) -> Option<TermMode> {
+        let terminal = self.stream.terminal();
+        let mode = terminal.term_mode();
+        (!shift
+            && self.stream.is_ready()
+            && mode.intersects(TermMode::MOUSE_MODE)
+            && terminal.term().grid().display_offset() == 0)
+            .then_some(mode)
+    }
+
+    fn report_mouse(
+        &mut self,
+        mode: TermMode,
+        position: Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        event: PtyMouse,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(bytes) = scroll::pty_mouse(mode, self.viewport_cell(position), modifiers, event)
+        else {
+            return false;
+        };
+        self.send_input(&bytes, cx);
+        true
+    }
+
+    fn press_to_pty(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(button) = button_code(event.button) else {
+            return false;
+        };
+        let Some(mode) = self.mouse_tracking(event.modifiers.shift) else {
+            return false;
+        };
+        let pressed = PtyMouse::Press(button);
+        let sent = self.report_mouse(mode, event.position, event.modifiers, pressed, cx);
+        if sent {
+            self.reported_button = Some(button);
+        }
+        sent
+    }
+
     fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -729,10 +788,25 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         let cell = self.viewport_cell(event.position);
-        if self.hover != Some((cell.row, cell.col)) {
+        let moved = self.hover != Some((cell.row, cell.col));
+        if moved {
             self.hover = Some((cell.row, cell.col));
             self.ctrl = event.modifiers.control;
             self.refresh_link(cx);
+        }
+        if let Some(button) = self.reported_button {
+            if moved {
+                let mode = self.stream.terminal().term_mode();
+                let drag = PtyMouse::Drag(button);
+                self.report_mouse(mode, event.position, event.modifiers, drag, cx);
+            }
+            return;
+        }
+        if moved
+            && event.pressed_button.is_none()
+            && let Some(mode) = self.mouse_tracking(event.modifiers.shift)
+        {
+            self.report_mouse(mode, event.position, event.modifiers, PtyMouse::Motion, cx);
         }
         if !self.selecting || !event.dragging() {
             return;
@@ -744,7 +818,19 @@ impl TerminalPaneView {
         }
     }
 
-    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(button) = button_code(event.button)
+            && self.reported_button == Some(button)
+        {
+            self.reported_button = None;
+            let mode = self.stream.terminal().term_mode();
+            let released = PtyMouse::Release(button);
+            self.report_mouse(mode, event.position, event.modifiers, released, cx);
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
         self.selecting = false;
         let term = self.stream.terminal_mut().term_mut();
         if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
@@ -814,6 +900,15 @@ impl TerminalPaneView {
     }
 }
 
+/// Buttons reported to mouse-tracking programs; right click stays the Tarmac context menu.
+fn button_code(button: MouseButton) -> Option<u8> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        _ => None,
+    }
+}
+
 impl Focusable for TerminalPaneView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -830,11 +925,14 @@ impl Render for TerminalPaneView {
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_drop(cx.listener(Self::on_drop_paths))
             .child(TerminalElement::new(cx.entity()))
