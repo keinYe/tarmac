@@ -17,8 +17,19 @@ import {
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { inflateRawSync } from 'node:zlib';
 
 const root = path.resolve(import.meta.dirname, '..');
+
+// Microsoft's ConPTY (conpty.dll + OpenConsole.exe) shipped next to tarmac.exe. portable-pty loads
+// a sideloaded conpty.dll before the inbox one; the inbox conhost swallows the alternate screen and
+// mouse modes of full-screen agents, so the terminal never learns to forward the wheel.
+const CONPTY_VERSION = '1.25.261109001';
+const CONPTY_SHA256 = '3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09';
+const CONPTY_FILES = {
+  'runtimes/win-x64/native/conpty.dll': 'conpty.dll',
+  'build/native/runtimes/x64/OpenConsole.exe': 'OpenConsole.exe',
+};
 
 function parseArgs(argv) {
   const opts = {
@@ -101,6 +112,67 @@ function renderTemplate(raw, vars) {
 async function sha256File(p) {
   const bytes = await readFile(p);
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+/// Reads the named entries of a zip archive (stored or deflated, no zip64).
+function readZipEntries(zip, names) {
+  const eocd = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (eocd < 0) throw new Error('not a zip archive');
+  const count = zip.readUInt16LE(eocd + 10);
+  let entry = zip.readUInt32LE(eocd + 16);
+  const found = new Map();
+  for (let i = 0; i < count; i += 1) {
+    if (zip.readUInt32LE(entry) !== 0x02014b50) throw new Error('corrupt zip central directory');
+    const method = zip.readUInt16LE(entry + 10);
+    const compressedSize = zip.readUInt32LE(entry + 20);
+    const size = zip.readUInt32LE(entry + 24);
+    const nameLength = zip.readUInt16LE(entry + 28);
+    const extraLength = zip.readUInt16LE(entry + 30);
+    const commentLength = zip.readUInt16LE(entry + 32);
+    const local = zip.readUInt32LE(entry + 42);
+    const name = zip.toString('utf8', entry + 46, entry + 46 + nameLength);
+    entry += 46 + nameLength + extraLength + commentLength;
+    if (!names.includes(name)) continue;
+    if (zip.readUInt32LE(local) !== 0x04034b50) throw new Error(`corrupt zip entry: ${name}`);
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const raw = zip.subarray(start, start + compressedSize);
+    const data = method === 0 ? raw : method === 8 ? inflateRawSync(raw) : null;
+    if (!data || data.length !== size) throw new Error(`cannot extract zip entry: ${name}`);
+    found.set(name, data);
+  }
+  for (const name of names) {
+    if (!found.has(name)) throw new Error(`zip entry not found: ${name}`);
+  }
+  return found;
+}
+
+async function stageConpty(opts, stageDir) {
+  const name = `microsoft.windows.console.conpty.${CONPTY_VERSION}.nupkg`;
+  const cached = path.join(opts.targetDir, 'conpty', name);
+  let nupkg = await readFile(cached).catch(() => null);
+  const downloaded = !nupkg;
+  if (downloaded) {
+    const url = `https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/${CONPTY_VERSION}/${name}`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`failed to download ${url}: HTTP ${response.status}`);
+    nupkg = Buffer.from(await response.arrayBuffer());
+  }
+  const digest = createHash('sha256').update(nupkg).digest('hex');
+  if (digest !== CONPTY_SHA256) {
+    throw new Error(`ConPTY package sha256 mismatch: expected ${CONPTY_SHA256}, got ${digest} (${cached})`);
+  }
+  if (downloaded) {
+    await mkdir(path.dirname(cached), { recursive: true });
+    await writeFile(cached, nupkg);
+  }
+  const entries = readZipEntries(nupkg, Object.keys(CONPTY_FILES));
+  for (const [entry, file] of Object.entries(CONPTY_FILES)) {
+    await writeFile(path.join(stageDir, file), entries.get(entry));
+  }
+  await copyFile(
+    path.join(root, 'packaging/windows/conpty-license.txt'),
+    path.join(stageDir, 'ConPTY-LICENSE.txt'),
+  );
 }
 
 async function packageLinux(opts, version) {
@@ -214,6 +286,7 @@ async function packageWindows(opts, version) {
     await copyExecutable(linuxTarmac, path.join(stageDir, 'tarmac-linux-x64'));
   }
 
+  await stageConpty(opts, stageDir);
   await copyFontsAndLicenses(path.join(stageDir, 'fonts'), stageDir);
   await copyFile(path.join(root, 'apps/tarmac-app/assets/tarmac.ico'), path.join(stageDir, 'tarmac.ico'));
   await copyFile(

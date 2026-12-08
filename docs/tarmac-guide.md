@@ -8,7 +8,7 @@
 
 从 0.2.x 升级时，先处理仍在运行的旧会话。新版检测到旧协议 daemon 会提示结束旧会话后升级，或退出并继续用旧版。项目和会话记录沿用原数据目录。旧 hooks 可通过包内兼容入口继续调用，打开接入卡片可查看升级方案并授权写入。若安装位置已变化，使用卡片把旧命令改为新位置。
 
-Windows 同版本桌面端补丁可以覆盖现有安装。把 ZIP 解压到单独目录，在该目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Replace-Tarmac-App.ps1`。脚本默认使用正在运行的 Tarmac 目录，应用已退出时使用默认安装目录，也可以用 `-InstallDir` 指定目录。脚本等待目标窗口正常退出，备份旧的 `tarmac-app.exe`，再替换并从原目录启动。版本升级使用安装器。
+Windows 同版本桌面端补丁可以覆盖现有安装。把 ZIP 解压到单独目录，在该目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Replace-Tarmac-App.ps1`。脚本默认使用正在运行的 Tarmac 目录，应用已退出时使用默认安装目录，也可以用 `-InstallDir` 指定目录。脚本等待目标窗口正常退出，备份旧的 `tarmac-app.exe`，再替换并从原目录启动。版本升级使用安装器。脚本只替换 `tarmac-app.exe`，`tarmac.exe`、`conpty.dll`、`OpenConsole.exe` 有变化时也要用安装器。
 
 卸载前可在接入卡片里撤销 hooks，或用 `tarmac config plan --provider <agent> --operation uninstall` 生成卸载方案。安装与卸载保留 agent 配置及 Tarmac 会话数据。Linux 可通过 apt 移除 `tarmac-app`，Windows 可通过系统的「已安装的应用」卸载，macOS 将 `/Applications/Tarmac.app` 移到废纸篓即可。
 

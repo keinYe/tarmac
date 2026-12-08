@@ -176,7 +176,7 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 ### 9.1 会话与运行实例模型
 
 - 每个会话由 `sessionId`（UUID v4）和当次运行 `instanceId`（UUID v4）标识；`SessionInfo`（协议 v4）含 `title`（由 `tarmac-term` 的 OSC 0/2 追踪）且去掉了 v3 的 `replay`。
-- PTY 通过 `portable-pty`（Windows 走 ConPTY）创建；启动环境注入 `TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM=Tarmac`、`TARMAC_SOCKET`、`TARMAC_SESSION_ID`、`TARMAC_INSTANCE_ID`、`TARMAC_HOOK_FAILURE_DIR`，并在要求 token 时注入 `TARMAC_TOKEN`；清除继承的 `ELECTRON_RUN_AS_NODE` 与 `TERM_PROGRAM_VERSION`；未在 `options.env` 显式传入 `NO_COLOR` 时从子进程环境删除。
+- PTY 通过 `portable-pty`（Windows 走安装包随附的 ConPTY，见第 12 节）创建；启动环境注入 `TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM=Tarmac`、`TARMAC_SOCKET`、`TARMAC_SESSION_ID`、`TARMAC_INSTANCE_ID`、`TARMAC_HOOK_FAILURE_DIR`，并在要求 token 时注入 `TARMAC_TOKEN`；清除继承的 `ELECTRON_RUN_AS_NODE` 与 `TERM_PROGRAM_VERSION`；未在 `options.env` 显式传入 `NO_COLOR` 时从子进程环境删除。
 - 每个存活会话在 `tarmac-core` 中持有一个 `Terminal(Mode::Authoritative)`、一个 `OutputChunker`（按完整 UTF-8 字符边界切分）和一个 `OutputLog`（默认保留 8 MiB）。终端查询应答写回 PTY；同步更新（DEC 2026）超时由主循环驱动 `flush_sync`。
 - 会话进程退出或收到 `close`/`shutdown` 时：先终止根进程，等待 1500 ms 宽限期，超时后经 `tarmac_sys::process::kill_tree` 清理进程树；清理该会话 `uploads/<sessionId>/`，持久化并广播最新状态，最后释放该会话的 owner 控制权。
 
@@ -265,7 +265,7 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 - **字库与资源查找优先级**：`tarmac-app` 启动按 `TARMAC_FONT_DIR` → 可执行文件同级 `fonts/` → `../Resources/fonts/`（macOS `.app`）→ 构建期仓库相对目录的顺序加载原始字体。
 - **各平台安装包与旧命令兼容垫片（垫片保留 0.3.0、0.4.0，计划于 0.5.0 移除）**：
   - **Linux（`.deb` 与 `.tar.gz`）**：安装到 `/opt/tarmac/`，`/usr/bin/tarmac` 软链到 `/opt/tarmac/tarmac`，安装 `/usr/share/applications/tarmac.desktop`（`StartupWMClass=tarmac`）与 `/usr/share/icons/hicolor/scalable/apps/tarmac.svg`。`/opt/tarmac/Tarmac` 为轻量 POSIX shell 包装垫片：当检测到 `ELECTRON_RUN_AS_NODE=1` 且首个参数以 `cli.cjs` 结尾时直接 `shift` 并 `exec /opt/tarmac/tarmac "$@"`（不启动 GUI、维持 hook 冷启动性能），否则启动 `/opt/tarmac/tarmac-app`。
-  - **Windows（Inno Setup `.exe` + 便携 `.zip`）**：Inno Setup 安装器默认采用非管理员 per-user 模式安装到 `%LOCALAPPDATA%\Programs\Tarmac` 并创建开始菜单快捷方式；在 `resources\app\dist\native\tarmac-native.exe` 放置 `tarmac.exe` 副本作为旧 Windows hook 命令垫片（`tarmac` 主程序直接接受并剥离前导 `cli` 参数）。
+  - **Windows（Inno Setup `.exe` + 便携 `.zip`）**：Inno Setup 安装器默认采用非管理员 per-user 模式安装到 `%LOCALAPPDATA%\Programs\Tarmac` 并创建开始菜单快捷方式；在 `resources\app\dist\native\tarmac-native.exe` 放置 `tarmac.exe` 副本作为旧 Windows hook 命令垫片（`tarmac` 主程序直接接受并剥离前导 `cli` 参数）。`tarmac.exe` 同级随附微软 `Microsoft.Windows.Console.ConPTY` NuGet 包中的 x64 `conpty.dll` 与 `OpenConsole.exe`，并附 `ConPTY-LICENSE.txt`（MIT）。打包脚本固定版本和 sha256，从 NuGet 下载后缓存在 `<target>/conpty/`。`portable-pty` 优先加载同级的 `conpty.dll`。系统自带的 conhost 不会把 `?1049h` 转发给终端，鼠标模式也只在程序开启 VT 输入时才转发，全屏 agent 因此无法用滚轮。缺少 `OpenConsole.exe` 时，`conpty.dll` 会静默退回系统 conhost，所以两个文件必须一起放。
   - **macOS（x86_64，开发构建）**：脚本可构建标准 `Tarmac.app` 目录并封装未签名 `.dmg`。Intel 真机验收前仅用于开发验证。
 - **安装、升级与卸载边界**：
   - 安装、升级与卸载绝不修改 `~/.claude`、`~/.codex`、`~/.kimi-code`、`~/.gemini` 或用户的 Shell 启动文件，也不终止本机存活的旧 daemon（用户自行重启后若遇到 v3 仍按 4.3 弹窗提示）；
