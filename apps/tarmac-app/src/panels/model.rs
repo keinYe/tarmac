@@ -2,7 +2,7 @@
 
 use tarmac_proto::{Activity, ReasoningEffort, SessionInfo};
 
-use crate::time::format_time_hhmm;
+use crate::time::{civil_from_ms, days_from_civil, format_time_hhmm, parse_iso_ms};
 use crate::titlebar::model::{TokenUsageView, token_usage_model};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +18,7 @@ pub fn inspector_model(
     now_ms: i64,
     utc_offset_minutes: i32,
 ) -> InspectorModel {
-    let history = history_model(info, utc_offset_minutes);
+    let history = history_model(info, now_ms, utc_offset_minutes);
     let Some(info) = info else {
         return InspectorModel {
             history,
@@ -66,6 +66,7 @@ pub fn activity_label(activity: Activity) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRecordView {
     pub id: String,
+    pub day_group: String,
     pub time: String,
     pub text: String,
 }
@@ -78,7 +79,26 @@ pub struct HistoryModel {
     pub notes: Vec<String>,
 }
 
-pub fn history_model(info: Option<&SessionInfo>, utc_offset_minutes: i32) -> HistoryModel {
+pub fn day_group_label(iso: &str, now_ms: i64, utc_offset_minutes: i32) -> String {
+    let Some(at_ms) = parse_iso_ms(iso) else {
+        return "日期未知".to_owned();
+    };
+    let (ry, rm, rd, _, _) = civil_from_ms(at_ms, utc_offset_minutes);
+    let (ny, nm, nd, _, _) = civil_from_ms(now_ms, utc_offset_minutes);
+    let rec_days = days_from_civil(ry, i64::from(rm), i64::from(rd));
+    let now_days = days_from_civil(ny, i64::from(nm), i64::from(nd));
+    match now_days - rec_days {
+        0 => "今天".to_owned(),
+        1 => "昨天".to_owned(),
+        _ => format!("{ry:04}-{rm:02}-{rd:02}"),
+    }
+}
+
+pub fn history_model(
+    info: Option<&SessionInfo>,
+    now_ms: i64,
+    utc_offset_minutes: i32,
+) -> HistoryModel {
     let Some(info) = info else {
         return HistoryModel {
             records: Vec::new(),
@@ -153,6 +173,7 @@ pub fn history_model(info: Option<&SessionInfo>, utc_offset_minutes: i32) -> His
             .iter()
             .map(|r| HistoryRecordView {
                 id: r.event_id.clone(),
+                day_group: day_group_label(&r.at, now_ms, utc_offset_minutes),
                 time: format_time_hhmm(&r.at, utc_offset_minutes),
                 text: r.prompt.trim().to_owned(),
             })
@@ -240,9 +261,22 @@ mod tests {
 
     #[test]
     fn history_model_lists_records_diagnostics_alerts_and_foreign_isolation() {
-        let model = history_model(Some(&base_info()), 0);
+        let now_same_day = parse_iso_ms("2026-11-13T18:00:00Z").unwrap();
+        let model = history_model(Some(&base_info()), now_same_day, 0);
+        assert_eq!(model.records[0].day_group, "今天");
         assert_eq!(model.records[0].time, "12:05");
         assert_eq!(model.records[0].text, "first line\nsecond");
+
+        let now_next_day = parse_iso_ms("2026-11-14T08:00:00Z").unwrap();
+        assert_eq!(
+            history_model(Some(&base_info()), now_next_day, 0).records[0].day_group,
+            "昨天"
+        );
+        let now_later = parse_iso_ms("2026-11-20T08:00:00Z").unwrap();
+        assert_eq!(
+            history_model(Some(&base_info()), now_later, 0).records[0].day_group,
+            "2026-11-13"
+        );
         assert_eq!(
             model.diagnostics,
             vec![
@@ -255,7 +289,7 @@ mod tests {
         assert!(model.notes.iter().any(|n| n == "输入记录尚未接入"));
 
         assert_eq!(
-            history_model(None, 0).diagnostics,
+            history_model(None, now_same_day, 0).diagnostics,
             vec![("状态", "无运行中的会话".to_owned())]
         );
 
@@ -263,7 +297,7 @@ mod tests {
         exited.alive = false;
         exited.exit_code = Some(127);
         assert_eq!(
-            history_model(Some(&exited), 0).diagnostics[0].1,
+            history_model(Some(&exited), now_same_day, 0).diagnostics[0].1,
             "已退出（127） · PID 42"
         );
 
@@ -280,7 +314,11 @@ mod tests {
             model: None,
             reasoning_effort: None,
         });
-        assert!(history_model(Some(&foreign), 0).records.is_empty());
+        assert!(
+            history_model(Some(&foreign), now_same_day, 0)
+                .records
+                .is_empty()
+        );
     }
 
     #[test]

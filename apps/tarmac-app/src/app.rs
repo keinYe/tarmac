@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable,
-    IntoElement, KeyBinding, KeyDownEvent, Render, Task, TitlebarOptions, WeakEntity, Window,
-    WindowBounds, WindowDecorations, WindowOptions, actions, div, prelude::*, px, size,
+    AnyWindowHandle, AsyncWindowContext, Context, Entity, FocusHandle, Focusable, IntoElement,
+    KeyBinding, KeyDownEvent, Render, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowDecorations, WindowOptions, actions, div, prelude::*, px,
 };
 use tarmac_proto::{ServerEvent, SessionInfo};
 use tokio::sync::mpsc;
@@ -155,9 +155,13 @@ impl TarmacAppView {
         }
 
         let initial_hosts: Vec<HostConfig> = state.hosts.iter().map(|h| h.config.clone()).collect();
+        let initial_theme = state.theme_mode;
+        files::editor::sync_component_theme(initial_theme, cx);
         let (bridge, mut upd_rx) = DaemonBridge::start(data_dir);
+        bridge.send(DaemonCommand::SetTheme(initial_theme.to_proto_theme()));
         let (remote_mgr, mut rem_rx) =
             RemoteHostManager::start(new_uuid_v4(), initial_hosts, ConnectOptions::default());
+        remote_mgr.send(RemoteCommand::SetTheme(initial_theme.to_proto_theme()));
         let (notify_click_tx, mut notify_click_rx) = mpsc::unbounded_channel::<String>();
         let focus = cx.focus_handle();
 
@@ -396,6 +400,14 @@ impl TarmacAppView {
 
     pub fn toggle_theme_mode(&mut self, cx: &mut Context<Self>) {
         self.state.toggle_theme_mode();
+        let mode = self.state.theme_mode;
+        files::editor::sync_component_theme(mode, cx);
+        for pane in self.pane_views.values() {
+            pane.update(cx, |p, cx| p.set_theme_mode(mode, cx));
+        }
+        let proto_theme = mode.to_proto_theme();
+        self.bridge.send(DaemonCommand::SetTheme(proto_theme));
+        self.remote_mgr.send(RemoteCommand::SetTheme(proto_theme));
         cx.notify();
     }
 
@@ -419,6 +431,13 @@ impl TarmacAppView {
             }
             cx.notify();
         }
+    }
+
+    pub fn toggle_history_record(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.state.expanded_history_ids.remove(&id) {
+            self.state.expanded_history_ids.insert(id);
+        }
+        cx.notify();
     }
 
     pub fn notify_offline_recent_host(&mut self, host_name: &str, cx: &mut Context<Self>) {
@@ -459,7 +478,7 @@ impl TarmacAppView {
         &mut self,
         host_id: String,
         root: String,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.state.project_menu = None;
@@ -477,10 +496,18 @@ impl TarmacAppView {
             OpenDecision::Create => {
                 let app_entity = cx.entity();
                 let title = format!("{} — Tarmac Git 历史", key.name());
+                let target_display_id = window.display(cx).map(|d| d.id());
+                let cascade = self.windows.secondary_count();
                 // `open_window` draws the first frame at once and the window's render reads this
                 // view, so open it after this update has returned the view to the app.
                 cx.defer(move |cx| {
-                    let bounds = Bounds::centered(None, size(px(1160.0), px(740.0)), cx);
+                    let target_display = target_display_id.and_then(|id| cx.find_display(id));
+                    let (bounds, min_size, display_id) = crate::windows::fit_window_bounds(
+                        target_display.as_deref(),
+                        crate::windows::GIT_WINDOW_SPEC,
+                        cascade,
+                        cx,
+                    );
                     let mut created_view = None;
                     let opened = cx.open_window(
                         WindowOptions {
@@ -490,10 +517,11 @@ impl TarmacAppView {
                                 appears_transparent: true,
                                 ..Default::default()
                             }),
+                            display_id,
                             app_id: Some("tarmac".to_owned()),
                             app_owns_titlebar_drag: true,
                             window_decorations: Some(WindowDecorations::Client),
-                            window_min_size: Some(size(px(760.0), px(460.0))),
+                            window_min_size: Some(min_size),
                             ..Default::default()
                         },
                         |win, cx| {
@@ -2092,7 +2120,11 @@ impl TarmacAppView {
                     )
                 });
                 let app = cx.entity().downgrade();
-                entity.update(cx, |pane, _| pane.set_app(app));
+                let theme_mode = self.state.theme_mode;
+                entity.update(cx, |pane, cx| {
+                    pane.set_app(app);
+                    pane.set_theme_mode(theme_mode, cx);
+                });
                 self.pane_views.insert(sid.clone(), entity.clone());
                 // Terminal paths are checked against the project's file list (spec 15.5).
                 self.want_terminal_index(&sid, false);
@@ -2305,7 +2337,7 @@ impl TarmacAppView {
         &mut self,
         host_id: String,
         root: String,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = ProjectKey::new(host_id, root);
@@ -2327,10 +2359,18 @@ impl TarmacAppView {
             OpenDecision::Create => {
                 let app_entity = cx.entity();
                 let title = format!("{} — Tarmac 文件", key.name());
+                let target_display_id = window.display(cx).map(|d| d.id());
+                let cascade = self.windows.secondary_count();
                 // `open_window` draws the first frame at once and the window's render reads this
                 // view, so open it after this update has returned the view to the app.
                 cx.defer(move |cx| {
-                    let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+                    let target_display = target_display_id.and_then(|id| cx.find_display(id));
+                    let (bounds, min_size, display_id) = crate::windows::fit_window_bounds(
+                        target_display.as_deref(),
+                        crate::windows::FILE_WINDOW_SPEC,
+                        cascade,
+                        cx,
+                    );
                     let mut created_view = None;
                     let opened = cx.open_window(
                         WindowOptions {
@@ -2340,10 +2380,11 @@ impl TarmacAppView {
                                 appears_transparent: true,
                                 ..Default::default()
                             }),
+                            display_id,
                             app_id: Some("tarmac".to_owned()),
                             app_owns_titlebar_drag: true,
                             window_decorations: Some(WindowDecorations::Client),
-                            window_min_size: Some(size(px(640.0), px(420.0))),
+                            window_min_size: Some(min_size),
                             ..Default::default()
                         },
                         |win, cx| {
@@ -2880,13 +2921,14 @@ impl Render for TarmacAppView {
             .child(if self.dashboard_open {
                 crate::usage_dashboard::render(&self.dashboard, &self.state, window, cx)
             } else {
+                let git_open = self.windows.open_git_projects();
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(sidebar::render(&self.state, window, cx))
+                    .child(sidebar::render(&self.state, &git_open, window, cx))
                     .child(
                         terminal::render(&self.state, &self.pane_views, window, cx)
                             .into_any_element(),
@@ -2987,6 +3029,45 @@ impl TarmacAppView {
         files::ops::targets(&self.state.sessions, host, |id| {
             self.state.panes.get(id).is_some_and(|pane| pane.yielded)
         })
+    }
+
+    /// Inserts the active tab's file path (with selected lines if any) from file window `key`
+    /// into the active live same-host session without sending Enter (spec §15.5).
+    pub fn files_insert_active_reference(&mut self, key: &ProjectKey, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .state
+            .files
+            .project_view(key)
+            .and_then(|p| p.active_tab())
+            .map(|t| t.path.clone())
+        else {
+            self.toast("当前窗口尚未打开文件");
+            cx.notify();
+            return;
+        };
+        let targets = self.files_targets(&key.host);
+        let preferred = self
+            .state
+            .selected_session_id
+            .as_deref()
+            .and_then(|sid| {
+                targets
+                    .iter()
+                    .find(|t| t.session_id == sid && t.disabled.is_none())
+            })
+            .or_else(|| targets.iter().find(|t| t.disabled.is_none()));
+        let Some(target) = preferred.cloned() else {
+            self.toast("同主机暂无可接收输入的活跃会话");
+            cx.notify();
+            return;
+        };
+        let lines = self.selected_lines(key, &path, cx);
+        let text = files::ops::reference(&key.root, &path, lines, &target.root);
+        let label = target.label.clone();
+        self.state.files.insert_text(&key.host, &target, text);
+        self.flush_files();
+        self.toast(format!("已插入路径引用到 {label}（未发送回车）"));
+        cx.notify();
     }
 
     /// The tree's right-click menu for `path` (a file or directory), or for the tree itself.

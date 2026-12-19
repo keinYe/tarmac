@@ -23,8 +23,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    App, AppContext, Focusable, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
 };
 
 use app::{TarmacAppView, bind_global_keys};
@@ -79,7 +78,8 @@ fn main() {
         load_fonts(cx);
         files::editor::init_components(cx);
         bind_global_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
+        let (bounds, min_size, display_id) =
+            windows::fit_window_bounds(None, windows::MAIN_WINDOW_SPEC, 0, cx);
         let mut app_view = None;
         let window = cx
             .open_window(
@@ -90,10 +90,11 @@ fn main() {
                         appears_transparent: true,
                         ..Default::default()
                     }),
+                    display_id,
                     app_id: Some("tarmac".to_owned()),
                     app_owns_titlebar_drag: true,
                     window_decorations: Some(WindowDecorations::Client),
-                    window_min_size: Some(size(px(640.0), px(420.0))),
+                    window_min_size: Some(min_size),
                     ..Default::default()
                 },
                 |window, cx| {

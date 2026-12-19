@@ -24,7 +24,8 @@ use crate::widgets::{
     chrome::{inset_group, pill_badge, segmented_control},
 };
 
-const COMMIT_ROW_HEIGHT: f32 = 54.0;
+const COMMIT_ROW_HEIGHT_PLAIN: f32 = 52.0;
+const COMMIT_ROW_HEIGHT_WITH_REFS: f32 = 70.0;
 const LANE_SPACING: f32 = 16.0;
 const GRAPH_LEFT_PAD: f32 = 12.0;
 /// Lanes the graph column is sized for.
@@ -71,6 +72,8 @@ pub fn render_for(
     key: &ProjectKey,
     state: &crate::state::AppState,
     history: Option<&ProjectGitHistory>,
+    host_label: &str,
+    branch: Option<&str>,
     utc_offset: i32,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
@@ -119,7 +122,7 @@ pub fn render_for(
     }
 
     let left = render_left_pane(key, hist, &palette, cx);
-    let right = render_right_pane(key, hist, utc_offset, &palette, cx);
+    let right = render_right_pane(key, hist, host_label, branch, utc_offset, &palette, cx);
 
     div()
         .id("git-history-body")
@@ -245,7 +248,7 @@ fn render_left_pane(
     div()
         .flex()
         .flex_col()
-        .w(px(420.0))
+        .w(px(380.0))
         .flex_shrink_0()
         .h_full()
         .bg(palette.sidebar_bg)
@@ -254,33 +257,24 @@ fn render_left_pane(
         .child(
             div()
                 .flex()
-                .flex_col()
+                .flex_row()
+                .items_center()
                 .gap(px(8.0))
-                .p(px(10.0))
+                .px(px(10.0))
+                .py(px(8.0))
                 .border_b_1()
                 .border_color(palette.hairline)
-                .child(scope_ctrl)
+                .child(div().flex_1().min_w_0().child(scope_ctrl))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(palette.text_tertiary)
-                                .child(format!(
-                                    "已加载 {} 条提交{}",
-                                    hist.commits.len(),
-                                    if hist.next_after.is_some() { "+" } else { "" }
-                                )),
-                        )
-                        .child(pill_badge(
-                            "只读视图",
-                            palette.text_secondary,
-                            palette.pill_bg,
+                        .flex_shrink_0()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(10.5))
+                        .text_color(palette.text_tertiary)
+                        .child(format!(
+                            "{}{} 次提交",
+                            hist.commits.len(),
+                            if hist.next_after.is_some() { "+" } else { "" }
                         )),
                 ),
         )
@@ -304,47 +298,54 @@ fn render_commit_row(
     let hover_bg = palette.fill_hover;
     let sel_key = key.clone();
     let sel_hash = commit.hash.clone();
+    let has_refs = !commit.refs.is_empty();
+    let row_height = if has_refs {
+        COMMIT_ROW_HEIGHT_WITH_REFS
+    } else {
+        COMMIT_ROW_HEIGHT_PLAIN
+    };
 
     let graph_el = match graph_row {
-        Some(row) => render_graph_cell(row, graph_width, is_head, selected, *palette),
+        Some(row) => render_graph_cell(row, graph_width, row_height, is_head, selected, *palette),
         None => div()
             .w(px(graph_width))
-            .h(px(COMMIT_ROW_HEIGHT))
+            .h(px(row_height))
             .into_any_element(),
     };
 
-    let mut top_line = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
+    let subject_line = div()
         .min_w_0()
-        .overflow_hidden();
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(px(12.5))
+        .font_weight(if selected || is_head {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::MEDIUM
+        })
+        .text_color(if commit.on_current || selected {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        })
+        .child(commit.subject.clone());
 
-    for git_ref in commit.refs.iter().take(3) {
-        let (fg, bg) = ref_colors(git_ref.kind, palette);
-        top_line = top_line.child(pill_badge(git_ref.name.clone(), fg, bg));
-    }
-
-    top_line = top_line.child(
-        div()
-            .flex_1()
+    let refs_line = if has_refs {
+        let mut line = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
             .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_size(px(12.5))
-            .font_weight(if selected || is_head {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::MEDIUM
-            })
-            .text_color(if commit.on_current || selected {
-                palette.text_primary
-            } else {
-                palette.text_secondary
-            })
-            .child(commit.subject.clone()),
-    );
+            .overflow_hidden();
+        for git_ref in commit.refs.iter().take(3) {
+            let (fg, bg) = ref_colors(git_ref.kind, palette);
+            line = line.child(pill_badge(git_ref.name.clone(), fg, bg));
+        }
+        Some(line)
+    } else {
+        None
+    };
 
     let meta_line = div()
         .flex()
@@ -382,7 +383,7 @@ fn render_commit_row(
         .flex()
         .flex_row()
         .items_center()
-        .h(px(COMMIT_ROW_HEIGHT))
+        .h(px(row_height))
         .pr(px(10.0))
         .rounded(px(9.0))
         .cursor_pointer()
@@ -401,10 +402,11 @@ fn render_commit_row(
                 .flex()
                 .flex_col()
                 .justify_center()
-                .gap(px(4.0))
+                .gap(px(3.5))
                 .flex_1()
                 .min_w_0()
-                .child(top_line)
+                .child(subject_line)
+                .when_some(refs_line, |el, refs| el.child(refs))
                 .child(meta_line),
         )
         .into_any_element()
@@ -415,6 +417,7 @@ fn render_commit_row(
 fn render_graph_cell(
     row: GraphRow,
     width_px: f32,
+    height_px: f32,
     is_head: bool,
     selected: bool,
     palette: ThemePalette,
@@ -523,7 +526,7 @@ fn render_graph_cell(
         },
     )
     .w(px(width_px))
-    .h(px(COMMIT_ROW_HEIGHT))
+    .h(px(height_px))
     .flex_shrink_0()
     .into_any_element()
 }
@@ -562,18 +565,18 @@ fn paint_circle(window: &mut Window, cx: f32, cy: f32, r: f32, fill: Hsla) {
 fn render_right_pane(
     key: &ProjectKey,
     hist: &ProjectGitHistory,
+    host_label: &str,
+    branch: Option<&str>,
     utc_offset: i32,
     palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
-    let Some(detail_state) = hist.selected_detail() else {
-        return center_state("选择左侧提交以查看改动", "", None, palette);
-    };
-
-    match detail_state {
-        GitShowState::Loading => center_state("正在读取提交改动…", "", None, palette),
-        GitShowState::Error(err) => center_state("无法读取提交详情", err, None, palette),
-        GitShowState::Ready(detail) => render_commit_detail(
+    let selected_short = hist.selected_hash.as_deref().map(short_hash);
+    let content = match hist.selected_detail() {
+        None => center_state("选择左侧提交以查看改动", "", None, palette),
+        Some(GitShowState::Loading) => center_state("正在读取提交改动…", "", None, palette),
+        Some(GitShowState::Error(err)) => center_state("无法读取提交详情", err, None, palette),
+        Some(GitShowState::Ready(detail)) => render_commit_detail(
             key,
             detail,
             hist.file_filter.as_deref(),
@@ -581,7 +584,42 @@ fn render_right_pane(
             palette,
             cx,
         ),
-    }
+    };
+
+    let status_left = match selected_short {
+        Some(sh) => format!("git show {sh} · 只读历史浏览 · 协议 v5"),
+        None => "只读 Git 历史 · 协议 v5".to_owned(),
+    };
+    let status_right = match branch.filter(|b| !b.is_empty()) {
+        Some(b) => format!("{host_label} · {} ({b})", key.name()),
+        None => format!("{host_label} · {}", key.name()),
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(content)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .h(px(26.0))
+                .px(px(12.0))
+                .bg(palette.surface_1)
+                .border_t_1()
+                .border_color(palette.hairline)
+                .text_size(px(10.5))
+                .text_color(palette.text_tertiary)
+                .child(status_left)
+                .child(div().font_family(theme::FONT_MONO).child(status_right)),
+        )
+        .into_any_element()
 }
 
 fn render_commit_detail(
@@ -595,47 +633,16 @@ fn render_commit_detail(
     let total_added: u32 = detail.files.iter().map(|f| f.added).sum();
     let total_removed: u32 = detail.files.iter().map(|f| f.removed).sum();
     let full_hash = detail.hash.clone();
-    let cite_text = commit_reference(detail, None);
-    let cite_host = key.host.clone();
     let hover_bg = palette.fill_hover;
 
     let formatted_time = format_datetime(detail.timestamp_sec * 1000, utc_offset);
 
     let mut header_card = inset_group(palette).p(px(14.0)).gap(px(8.0)).child(
         div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .justify_between()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(15.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(palette.text_primary)
-                    .child(detail.subject.clone()),
-            )
-            .child(
-                div()
-                    .id("git-insert-commit-ref")
-                    .px(px(10.0))
-                    .py(px(4.5))
-                    .rounded(px(7.0))
-                    .bg(palette.sys_blue_soft)
-                    .border_1()
-                    .border_color(with_alpha(palette.sys_blue, 0.32))
-                    .text_size(px(11.5))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(palette.sys_blue)
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.git_history_insert_reference(&cite_host, cite_text.clone(), cx);
-                    }))
-                    .child("插入提交引用到当前会话"),
-            ),
+            .text_size(px(15.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(palette.text_primary)
+            .child(detail.subject.clone()),
     );
 
     if let Some(body) = detail
@@ -1024,11 +1031,26 @@ fn render_file_diff_card(
 
     let used = parsed.lines.len().min(limit);
     for line in parsed.lines.iter().take(limit) {
-        let (mark, fg, bg) = match line.kind {
-            LineKind::Added => ("+", palette.diff_add_fg, Some(palette.diff_add_bg)),
-            LineKind::Removed => ("−", palette.diff_del_fg, Some(palette.diff_del_bg)),
-            LineKind::Same => (" ", palette.text_primary, None),
-            LineKind::Gap => ("⋯", palette.diff_hunk_fg, Some(palette.diff_hunk_bg)),
+        let (mark, fg, bg, gutter) = match line.kind {
+            LineKind::Added => (
+                "+",
+                palette.diff_add_fg,
+                Some(palette.diff_add_bg),
+                palette.sys_green,
+            ),
+            LineKind::Removed => (
+                "−",
+                palette.diff_del_fg,
+                Some(palette.diff_del_bg),
+                palette.sys_red,
+            ),
+            LineKind::Same => (" ", palette.text_primary, None, gpui::transparent_black()),
+            LineKind::Gap => (
+                "⋯",
+                palette.diff_hunk_fg,
+                Some(palette.diff_hunk_bg),
+                gpui::transparent_black(),
+            ),
         };
         let num = |n: Option<usize>| {
             div()
@@ -1047,6 +1069,8 @@ fn render_file_diff_card(
                 .flex_row()
                 .items_center()
                 .min_h(px(19.0))
+                .border_l(px(3.0))
+                .border_color(gutter)
                 .when_some(bg, |el, bg| el.bg(bg))
                 .child(num(line.old))
                 .child(num(line.new))

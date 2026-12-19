@@ -3,10 +3,13 @@
 
 pub mod model;
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use std::collections::HashSet;
+
+use gpui::{AnyElement, Context, Window, div, prelude::*, px, svg};
 
 use crate::app::TarmacAppView;
 use crate::remote::config::LOCAL_HOST;
+use crate::sidebar::icons;
 use crate::state::InspectorTab;
 use crate::theme::{self, ThemePalette, with_alpha};
 use crate::time::now_ms;
@@ -17,6 +20,29 @@ use crate::widgets::{
     context_color, quota_color,
 };
 use model::{InspectorModel, inspector_model};
+
+const RECORD_PREVIEW_CHARS: usize = 96;
+
+fn preview_record_text(text: &str) -> (String, bool) {
+    let normalized = text.replace('\r', "");
+    let first_line_break = normalized.find('\n');
+    let mut out = String::new();
+    let mut truncated = false;
+    for (count, ch) in normalized.chars().enumerate() {
+        if ch == '\n' || count >= RECORD_PREVIEW_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if first_line_break.is_some() && !truncated {
+        truncated = true;
+    }
+    if truncated {
+        out.push('…');
+    }
+    (out, truncated)
+}
 
 pub fn render(
     state: &crate::state::AppState,
@@ -49,7 +75,9 @@ pub fn render(
 
     let tab = state.inspector_tab;
     let body = match tab {
-        InspectorTab::History => render_history_tab(&model, &palette),
+        InspectorTab::History => {
+            render_history_tab(&model, &state.expanded_history_ids, &palette, cx)
+        }
         InspectorTab::Diagnostics => render_diagnostics_tab(&model, &palette),
     };
 
@@ -86,48 +114,47 @@ pub fn render(
         .child(
             div()
                 .flex()
-                .flex_col()
+                .flex_row()
+                .items_center()
                 .gap(px(8.0))
                 .px(px(12.0))
-                .py(px(10.0))
+                .py(px(9.0))
                 .border_b_1()
                 .border_color(palette.hairline)
+                .child(div().flex_1().min_w_0().child(tabs))
                 .child(
                     div()
+                        .id("close-history-btn")
                         .flex()
-                        .flex_row()
                         .items_center()
-                        .justify_between()
+                        .justify_center()
+                        .size(px(26.0))
+                        .flex_shrink_0()
+                        .rounded(px(7.0))
+                        .text_color(palette.text_tertiary)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_history(cx);
+                        }))
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child("检查器"),
-                        )
-                        .child(
-                            div()
-                                .id("close-history-btn")
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .text_size(px(11.0))
-                                .text_color(palette.text_tertiary)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_history(cx);
-                                }))
-                                .child("关闭"),
+                            svg()
+                                .path(icons::WIN_CLOSE)
+                                .size(px(11.0))
+                                .text_color(palette.text_secondary),
                         ),
-                )
-                .child(tabs),
+                ),
         )
         .child(body)
         .into_any_element()
 }
 
-fn render_history_tab(model: &InspectorModel, palette: &ThemePalette) -> AnyElement {
+fn render_history_tab(
+    model: &InspectorModel,
+    expanded_ids: &HashSet<String>,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> AnyElement {
     let mut list = div()
         .id("history-scroll-area")
         .flex()
@@ -135,7 +162,7 @@ fn render_history_tab(model: &InspectorModel, palette: &ThemePalette) -> AnyElem
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .p(px(12.0));
 
     if model.history.records.is_empty() {
@@ -151,29 +178,79 @@ fn render_history_tab(model: &InspectorModel, palette: &ThemePalette) -> AnyElem
                 .child("暂无输入记录"),
         );
     } else {
-        for rec in model.history.records.iter().rev() {
+        let hover_bg = palette.fill_hover;
+        let mut last_day: Option<&str> = None;
+        for (idx, rec) in model.history.records.iter().rev().enumerate() {
+            if last_day != Some(rec.day_group.as_str()) {
+                last_day = Some(rec.day_group.as_str());
+                list = list.child(
+                    div()
+                        .px(px(4.0))
+                        .when(idx > 0, |el| el.pt(px(6.0)))
+                        .text_size(px(10.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_tertiary)
+                        .child(rec.day_group.clone()),
+                );
+            }
+            let (preview, expandable) = preview_record_text(&rec.text);
+            let is_expanded = expanded_ids.contains(&rec.id);
+            let shown_text = if is_expanded || !expandable {
+                rec.text.clone()
+            } else {
+                preview
+            };
+            let rec_id = rec.id.clone();
+
             list = list.child(
                 div()
+                    .id(("history-record", idx))
                     .flex()
                     .flex_col()
-                    .gap(px(5.0))
+                    .gap(px(4.0))
                     .p(px(10.0))
                     .rounded(px(10.0))
                     .bg(palette.surface_1)
                     .border_1()
-                    .border_color(palette.hairline)
+                    .border_color(if is_expanded {
+                        with_alpha(palette.sys_blue, 0.35)
+                    } else {
+                        palette.hairline
+                    })
+                    .when(expandable, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_history_record(rec_id.clone(), cx);
+                            }))
+                    })
                     .child(
                         div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(10.5))
-                            .text_color(palette.text_tertiary)
-                            .child(rec.time.clone()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(palette.text_tertiary)
+                                    .child(rec.time.clone()),
+                            )
+                            .when(expandable, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(palette.sys_blue)
+                                        .child(if is_expanded { "收起" } else { "展开" }),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_primary)
-                            .child(rec.text.clone()),
+                            .child(shown_text),
                     ),
             );
         }
@@ -221,16 +298,6 @@ fn render_history_tab(model: &InspectorModel, palette: &ThemePalette) -> AnyElem
     list.into_any_element()
 }
 
-fn section_title(label: &'static str, palette: &ThemePalette) -> AnyElement {
-    div()
-        .px(px(4.0))
-        .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(palette.text_tertiary)
-        .child(label)
-        .into_any_element()
-}
-
 fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> AnyElement {
     let mut scroll = div()
         .id("inspector-diagnostics-scroll")
@@ -239,94 +306,34 @@ fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> Any
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .gap(px(12.0))
+        .gap(px(10.0))
         .p(px(12.0));
 
-    // 1. Model & Reasoning Effort
-    if model.model.is_some() || model.reasoning_effort.is_some() {
-        let mut card = inset_group(palette).p(px(11.0)).gap(px(8.0));
-        if let Some(m) = &model.model {
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(palette.text_secondary)
-                            .child("模型"),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(11.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(m.clone()),
-                    ),
-            );
-        }
-        if let Some(effort) = model.reasoning_effort {
-            let col = effort_color(effort, palette);
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(palette.text_secondary)
-                            .child("推理强度"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(effort_meter(effort, palette, palette.mode.is_dark()))
-                            .child(pill_badge(
-                                effort.display_label(),
-                                col,
-                                with_alpha(col, 0.16),
-                            )),
-                    ),
-            );
-        }
-        scroll = scroll.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(section_title("模型与推理", palette))
-                .child(card),
-        );
-    }
-
-    // 2. Context Window
+    // 1. Current Context Window
     if let Some(ctx) = model.usage.as_ref().and_then(|u| u.context.as_ref()) {
         let col = context_color(ctx.used_percent, palette);
-        let pct_label = ctx
-            .used_percent
-            .map(|p| format!("{}%", p.round() as u32))
-            .unwrap_or_else(|| "上限未知".to_owned());
-        let counts = match ctx.limit_tokens {
-            Some(lim) => format!(
-                "{} / {}",
+        let right_val = match ctx.used_percent {
+            Some(p) => format!("{}%", p.round() as u32),
+            None => format_compact_tokens(ctx.used_tokens),
+        };
+        let sub_text = match (ctx.limit_tokens, ctx.used_percent) {
+            (Some(lim), Some(p)) if p >= 85.0 => format!(
+                "{} / {} · 建议 /compact 释放上下文",
                 format_compact_tokens(ctx.used_tokens),
                 format_compact_tokens(lim)
             ),
-            None => format!("已用 {}", format_compact_tokens(ctx.used_tokens)),
+            (Some(lim), _) => format!(
+                "{} / {}（剩余 {}）",
+                format_compact_tokens(ctx.used_tokens),
+                format_compact_tokens(lim),
+                format_compact_tokens(lim.saturating_sub(ctx.used_tokens))
+            ),
+            (None, _) => format!(
+                "已用 {} · 当前 agent 未上报上限",
+                format_compact_tokens(ctx.used_tokens)
+            ),
         };
-        let mut card = inset_group(palette).p(px(11.0)).gap(px(8.0)).child(
+        let mut card = inset_group(palette).p(px(12.0)).gap(px(7.0)).child(
             div()
                 .flex()
                 .flex_row()
@@ -334,32 +341,100 @@ fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> Any
                 .justify_between()
                 .child(
                     div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child("当前 Context 占用"),
+                )
+                .child(
+                    div()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child(counts),
-                )
-                .child(pill_badge(pct_label, col, with_alpha(col, 0.16))),
+                        .text_color(col)
+                        .child(right_val),
+                ),
         );
         if let Some(pct) = ctx.used_percent {
-            card = card.child(capsule_bar(None, 6.0, pct, col, palette.ring_track));
-        } else {
-            card = card.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(palette.text_tertiary)
-                    .child("当前 agent 未提供上下文上限，仅显示已用绝对值"),
-            );
+            card = card.child(capsule_bar(None, 5.5, pct, col, palette.ring_track));
         }
-        scroll = scroll.child(
+        card = card.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(palette.text_tertiary)
+                .child(sub_text),
+        );
+        scroll = scroll.child(card);
+    }
+
+    // 2. Model & Reasoning Effort
+    if model.model.is_some() || model.reasoning_effort.is_some() {
+        let mut card = inset_group(palette).p(px(12.0)).gap(px(8.0)).child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(section_title("上下文窗口", palette))
-                .child(card),
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child("模型与推理级别"),
+                )
+                .when_some(model.reasoning_effort, |el, effort| {
+                    el.child(effort_meter(effort, palette, palette.mode.is_dark()))
+                }),
         );
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(
+                            model
+                                .model
+                                .clone()
+                                .unwrap_or_else(|| "模型未上报".to_owned()),
+                        ),
+                )
+                .when_some(model.reasoning_effort, |el, effort| {
+                    let col = effort_color(effort, palette);
+                    el.child(pill_badge(
+                        effort.display_label(),
+                        col,
+                        with_alpha(col, 0.16),
+                    ))
+                }),
+        );
+        if let Some(effort) = model.reasoning_effort {
+            let pct = match effort {
+                tarmac_proto::ReasoningEffort::Low => 25.0,
+                tarmac_proto::ReasoningEffort::Medium => 50.0,
+                tarmac_proto::ReasoningEffort::High => 75.0,
+                tarmac_proto::ReasoningEffort::XHigh => 100.0,
+            };
+            card = card.child(capsule_bar(
+                None,
+                5.0,
+                pct,
+                effort_color(effort, palette),
+                palette.ring_track,
+            ));
+        }
+        scroll = scroll.child(card);
     }
 
     // 3. Token Breakdown & Cache Hit Rate
@@ -368,83 +443,97 @@ fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> Any
     {
         let segs = [
             (usage.non_cached_input_tokens, palette.sys_blue),
-            (usage.cache_read_tokens, palette.sys_teal),
+            (usage.cache_read_tokens, palette.sys_mint),
             (usage.cache_write_tokens, palette.sys_purple),
             (usage.output_tokens, palette.sys_orange),
         ];
-        let mut card = inset_group(palette)
-            .p(px(11.0))
-            .gap(px(8.0))
+        let mut card = inset_group(palette).p(px(12.0)).gap(px(7.0)).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child("Token 缓存命中率"),
+                )
+                .child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(if usage.cache_hit_percent.is_some() {
+                            palette.sys_green
+                        } else {
+                            palette.text_primary
+                        })
+                        .child(
+                            usage
+                                .cache_hit_percent
+                                .map(|hit| format!("{:.0}%", hit))
+                                .unwrap_or_else(|| format_grouped(usage.total_tokens)),
+                        ),
+                ),
+        );
+        if let Some(hit) = usage.cache_hit_percent {
+            card = card.child(capsule_bar(
+                None,
+                5.5,
+                hit,
+                palette.sys_mint,
+                palette.ring_track,
+            ));
+        }
+        card = card
+            .child(segmented_bar(None, 6.0, &segs, palette.ring_track))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(palette.text_secondary)
-                            .child("累计 Token"),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(format_grouped(usage.total_tokens)),
-                    ),
-            )
-            .child(segmented_bar(None, 7.0, &segs, palette.ring_track));
-
-        if let Some(hit) = usage.cache_hit_percent {
-            card = card
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(palette.text_secondary)
-                                .child("缓存命中率"),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .text_size(px(11.5))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(palette.sys_teal)
-                                .child(format!("{:.0}%", hit)),
-                        ),
-                )
-                .child(capsule_bar(
-                    None,
-                    5.0,
-                    hit,
-                    palette.sys_teal,
-                    palette.ring_track,
-                ));
-        }
-
-        scroll = scroll.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(section_title("Token 与缓存", palette))
-                .child(card),
-        );
+                    .text_size(px(10.5))
+                    .text_color(palette.text_tertiary)
+                    .child(format!(
+                        "累计 {} tokens",
+                        format_grouped(usage.total_tokens)
+                    ))
+                    .child(format!(
+                        "读 {} / 出 {}",
+                        format_compact_tokens(usage.cache_read_tokens),
+                        format_compact_tokens(usage.output_tokens)
+                    )),
+            );
+        scroll = scroll.child(card);
     }
 
     // 4. Account Quota Health
     if let Some(usage) = &model.usage
         && !usage.windows.is_empty()
     {
-        let mut card = inset_group(palette).p(px(11.0)).gap(px(9.0));
+        let mut card = inset_group(palette).p(px(12.0)).gap(px(9.0)).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child("配额健康度"),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(palette.text_tertiary)
+                        .child("实时快照"),
+                ),
+        );
         for w in &usage.windows {
             let pct = w.used_percent as f64;
             let left_pct = 100u64.saturating_sub(w.used_percent);
@@ -497,14 +586,7 @@ fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> Any
                     .child(meta),
             );
         }
-        scroll = scroll.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(section_title("账户配额", palette))
-                .child(card),
-        );
+        scroll = scroll.child(card);
     }
 
     // 5. Session Diagnostics inset group
@@ -516,7 +598,7 @@ fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> Any
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .px(px(11.0))
+                .px(px(12.0))
                 .py(px(8.0))
                 .when(idx > 0, |el| el.border_t_1().border_color(palette.hairline))
                 .child(
@@ -537,14 +619,7 @@ fn render_diagnostics_tab(model: &InspectorModel, palette: &ThemePalette) -> Any
                 ),
         );
     }
-    scroll = scroll.child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(5.0))
-            .child(section_title("会话诊断", palette))
-            .child(diag_group),
-    );
+    scroll = scroll.child(diag_group);
 
     if !model.history.alerts.is_empty() || !model.history.notes.is_empty() {
         let mut notes_box = div().flex().flex_col().gap(px(6.0));

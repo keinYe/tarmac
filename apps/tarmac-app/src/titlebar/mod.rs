@@ -5,8 +5,8 @@
 pub mod model;
 
 use gpui::{
-    AnyElement, Context, Hsla, MouseButton, Window, WindowControlArea, deferred, div, prelude::*,
-    px, svg,
+    AnyElement, Context, Hsla, MouseButton, Window, WindowControlArea, deferred, div, img,
+    prelude::*, px, svg,
 };
 use tarmac_sys::env::TitlebarStyle;
 
@@ -17,11 +17,10 @@ use crate::state::{ConnectionState, TitlebarPopover};
 use crate::theme::{self, ThemePalette, with_alpha};
 use crate::time::{format_clock, now_ms};
 use crate::widgets::{
-    MetricTone,
     bars::{capsule_bar, segmented_bar},
     chrome::{inset_group, popover_container},
-    context_color, context_tone, load_color, quota_color,
-    ring::{concentric_rings, progress_ring},
+    context_color, load_color, quota_color,
+    ring::{concentric_rings, progress_ring, progress_ring_labeled},
 };
 use model::{
     ContextModel, SystemModel, TokenUsageView, exceeds_drag_threshold, format_grouped,
@@ -224,14 +223,16 @@ pub fn render(
 ) -> AnyElement {
     let palette = state.palette();
     let snap = collect_snapshot(state);
-    let vis = visible_stats(window.viewport_size().width.as_f32());
+    let viewport_w = window.viewport_size().width.as_f32();
+    let vis = visible_stats(viewport_w);
+    let show_ctx_ratio = viewport_w > 1080.0;
     let open_pop = state.open_popover;
 
     let mut left = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .min_w_0()
         .child(
             div()
@@ -241,7 +242,8 @@ pub fn render(
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .px(px(6.0))
+                .pl(px(4.0))
+                .pr(px(7.0))
                 .py(px(4.0))
                 .rounded(px(8.0))
                 .hover({
@@ -252,11 +254,10 @@ pub fn render(
                     this.set_brand_hovered(*hovered, cx);
                 }))
                 .child(
-                    div()
-                        .w(px(8.0))
-                        .h(px(8.0))
-                        .rounded(px(3.0))
-                        .bg(palette.sys_blue),
+                    img(icons::TARMAC_LOGO)
+                        .size(px(20.0))
+                        .rounded(px(5.0))
+                        .flex_shrink_0(),
                 )
                 .child(
                     div()
@@ -271,9 +272,9 @@ pub fn render(
                         div()
                             .absolute()
                             .left(px(0.0))
-                            .top(px(34.0))
-                            .px(px(11.0))
-                            .py(px(7.0))
+                            .top(px(36.0))
+                            .px(px(12.0))
+                            .py(px(8.0))
                             .rounded(px(10.0))
                             .bg(palette.popover_bg)
                             .border_1()
@@ -311,11 +312,20 @@ pub fn render(
         });
 
     if let Some(u) = &snap.usage {
-        // 1. Context circular ring capsule
+        // 1. Context circular ring capsule (aligned with design: ring + Context + pct + used/limit)
         if vis.show_context
             && let Some(ctx_model) = &u.context
         {
             let ring_col = context_color(ctx_model.used_percent, &palette);
+            let pct_color = if ctx_model.used_percent.is_some() {
+                ring_col
+            } else {
+                palette.text_primary
+            };
+            let ratio_text = match &ctx_model.limit_label {
+                Some(limit) => format!("{}/{limit}", ctx_model.used_label),
+                None => "上限未知".to_owned(),
+            };
             left = left.child(
                 titlebar_pill(
                     "titlebar-pill-context",
@@ -326,8 +336,8 @@ pub fn render(
                     this.toggle_popover(TitlebarPopover::Context, cx);
                 }))
                 .child(progress_ring(
-                    16.0,
-                    2.2,
+                    18.0,
+                    2.3,
                     ctx_model.used_percent,
                     ring_col,
                     palette.ring_track,
@@ -336,23 +346,28 @@ pub fn render(
                     div()
                         .text_size(px(11.0))
                         .text_color(palette.text_secondary)
-                        .child("Ctx"),
+                        .child("Context"),
                 )
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(if ctx_model.warn_compact {
-                            palette.sys_red
-                        } else {
-                            palette.text_primary
-                        })
+                        .text_color(pct_color)
                         .child(ctx_model.compact_pill.clone()),
-                ),
+                )
+                .when(show_ctx_ratio, |el| {
+                    el.child(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(palette.text_tertiary)
+                            .child(ratio_text),
+                    )
+                }),
             );
         }
 
-        // 2. Cumulative Token segmented-bar capsule
+        // 2. Cumulative Token segmented-bar capsule (design order: Token + total + mini segbar)
         if vis.show_tokens {
             let segs = [
                 (u.non_cached_input_tokens, palette.sys_blue),
@@ -369,7 +384,12 @@ pub fn render(
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_popover(TitlebarPopover::Tokens, cx);
                 }))
-                .child(segmented_bar(Some(28.0), 5.0, &segs, palette.ring_track))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(palette.text_secondary)
+                        .child("Token"),
+                )
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
@@ -380,7 +400,8 @@ pub fn render(
                         } else {
                             "暂无".to_owned()
                         }),
-                ),
+                )
+                .child(segmented_bar(Some(28.0), 5.0, &segs, palette.ring_track)),
             );
         }
 
@@ -612,43 +633,53 @@ pub fn render(
         .child(left)
         .child(right_stats);
 
-    let theme_label = if state.theme_mode.is_dark() {
-        "☀ 浅色"
+    let theme_icon = if state.theme_mode.is_dark() {
+        icons::SUN
     } else {
-        "☾ 深色"
+        icons::MOON
     };
-    let mute_label = if state.notifications_muted {
-        "静音"
+    let mute_icon = if state.notifications_muted {
+        icons::BELL_OFF
     } else {
-        "通知"
+        icons::BELL
     };
-    let usage_label = if window.viewport_size().width.as_f32() < 860.0 {
-        if dashboard_open { "返回" } else { "统计" }
-    } else if dashboard_open {
-        "← 会话"
+    let usage_label = if dashboard_open { "返回" } else { "统计" };
+    let dash_fg = if dashboard_open {
+        palette.sys_blue
     } else {
-        "用量统计"
+        palette.text_secondary
+    };
+    let mute_fg = if state.notifications_muted {
+        palette.sys_red
+    } else {
+        palette.text_secondary
+    };
+    let insp_fg = if state.right_panel_open {
+        palette.sys_blue
+    } else {
+        palette.text_secondary
     };
 
     let right_controls = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(3.0))
         .flex_shrink_0()
         .h_full()
         .child(
-            titlebar_icon_btn("titlebar-theme-toggle", false, false, &palette)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_theme_mode(cx);
-                }))
-                .child(theme_label),
+            div()
+                .w(px(1.0))
+                .h(px(14.0))
+                .mx(px(3.0))
+                .bg(palette.hairline_strong),
         )
         .child(
             titlebar_icon_btn("titlebar-usage-dashboard", dashboard_open, false, &palette)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_usage_dashboard(window, cx);
                 }))
+                .child(svg().path(icons::CHART).size(px(14.5)).text_color(dash_fg))
                 .child(usage_label),
         )
         .child(
@@ -658,10 +689,11 @@ pub fn render(
                 state.notifications_muted,
                 &palette,
             )
+            .px(px(7.0))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_notifications_muted(cx);
             }))
-            .child(mute_label),
+            .child(svg().path(mute_icon).size(px(14.5)).text_color(mute_fg)),
         )
         .child(
             titlebar_icon_btn(
@@ -670,10 +702,29 @@ pub fn render(
                 false,
                 &palette,
             )
+            .px(px(7.0))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_history(cx);
             }))
-            .child("检查器"),
+            .child(
+                svg()
+                    .path(icons::INSPECTOR)
+                    .size(px(14.5))
+                    .text_color(insp_fg),
+            ),
+        )
+        .child(
+            titlebar_icon_btn("titlebar-theme-toggle", false, false, &palette)
+                .px(px(7.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_theme_mode(cx);
+                }))
+                .child(
+                    svg()
+                        .path(theme_icon)
+                        .size(px(14.5))
+                        .text_color(palette.text_secondary),
+                ),
         )
         .when(show_controls, |el| {
             el.child(
@@ -749,32 +800,56 @@ pub fn render(
 /// closes it on outside click.
 pub fn render_popover(
     state: &crate::state::AppState,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> Option<AnyElement> {
     let kind = state.open_popover?;
     let palette = state.palette();
     let snap = collect_snapshot(state);
+    let viewport_w = window.viewport_size().width.as_f32();
+    let style = tarmac_sys::env::titlebar_style();
+    let mac_shift = if style == TitlebarStyle::MacOsTrafficLights {
+        64.0
+    } else {
+        0.0
+    };
+    let host_shift = if snap.host_label.is_some() { 96.0 } else { 0.0 };
+    let ctx_shift = if snap
+        .usage
+        .as_ref()
+        .and_then(|u| u.context.as_ref())
+        .is_some()
+    {
+        if viewport_w > 1080.0 { 188.0 } else { 120.0 }
+    } else {
+        0.0
+    };
+    let clamp_left =
+        |raw: f32, pop_w: f32| -> f32 { raw.clamp(12.0, (viewport_w - pop_w - 12.0).max(12.0)) };
 
     let (align_right, left_offset, card) = match kind {
         TitlebarPopover::Context => {
             let ctx_model = snap.usage.as_ref().and_then(|u| u.context.as_ref())?;
-            (false, 110.0, render_context_popover(ctx_model, &palette))
+            let x = clamp_left(104.0 + mac_shift + host_shift, 336.0);
+            (false, x, render_context_popover(ctx_model, &palette))
         }
         TitlebarPopover::Tokens => {
             let u = snap.usage.as_ref()?;
-            (false, 200.0, render_tokens_popover(u, &palette))
+            let x = clamp_left(104.0 + mac_shift + host_shift + ctx_shift, 344.0);
+            (false, x, render_tokens_popover(u, &palette))
         }
         TitlebarPopover::Quota => {
             let u = snap.usage.as_ref()?;
-            (false, 290.0, render_quota_popover(u, &palette))
+            let x = clamp_left(224.0 + mac_shift + host_shift + ctx_shift, 340.0);
+            (false, x, render_quota_popover(u, &palette))
         }
         TitlebarPopover::System => {
             let s = snap.sys.as_ref()?;
+            let host_name = snap.host_label.as_deref();
             (
                 true,
                 16.0,
-                render_system_popover(s, snap.clock.as_deref(), &palette),
+                render_system_popover(s, host_name, snap.clock.as_deref(), &palette),
             )
         }
     };
@@ -835,16 +910,77 @@ fn kv_row(label: &str, value: String, value_color: Hsla, palette: &ThemePalette)
         .into_any_element()
 }
 
+fn kv_swatch_row(
+    swatch: Hsla,
+    label: &str,
+    value: String,
+    value_color: Hsla,
+    palette: &ThemePalette,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(10.0))
+        .py(px(6.5))
+        .border_b_1()
+        .border_color(palette.hairline)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(div().w(px(8.0)).h(px(8.0)).rounded(px(3.0)).bg(swatch))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(palette.text_secondary)
+                        .child(label.to_owned()),
+                ),
+        )
+        .child(
+            div()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(value_color)
+                .child(value),
+        )
+        .into_any_element()
+}
+
 fn render_context_popover(ctx: &ContextModel, palette: &ThemePalette) -> AnyElement {
     let ring_col = context_color(ctx.used_percent, palette);
+    let label_col = if ctx.used_percent.is_some() {
+        ring_col
+    } else {
+        palette.text_primary
+    };
+    let bar_pct = ctx.used_percent.unwrap_or(0.0);
+    let limit_note = match (&ctx.limit_label, &ctx.remain_label) {
+        (Some(lim), Some(rem)) => format!("窗口上限 {lim} · 剩余约 {rem}"),
+        _ => "该 Agent 未上报上下文上限，仅展示最近一轮输入".to_owned(),
+    };
+    let advice = if ctx.warn_compact {
+        "当前上下文已超过 85%，建议执行 /compact 或开启新对话。"
+    } else if ctx.limit_tokens.is_none() {
+        "遵循容错原则：缺少官方上限字段时不估算百分比。"
+    } else {
+        "上下文空间健康；超过 85% 时圆环自动变红提醒。"
+    };
+
     let mut rows = inset_group(palette)
-        .child(kv_row(
+        .child(kv_swatch_row(
+            ring_col,
             "当前上下文占用",
             format!("{} tokens", format_grouped(ctx.used_tokens)),
             palette.text_primary,
             palette,
         ))
-        .child(kv_row(
+        .child(kv_swatch_row(
+            palette.text_tertiary,
             "模型窗口上限",
             ctx.limit_tokens
                 .map(|l| format!("{} tokens", format_grouped(l)))
@@ -853,7 +989,8 @@ fn render_context_popover(ctx: &ContextModel, palette: &ThemePalette) -> AnyElem
             palette,
         ));
     if let Some(limit) = ctx.limit_tokens {
-        rows = rows.child(kv_row(
+        rows = rows.child(kv_swatch_row(
+            palette.sys_green,
             "剩余可用空间",
             format!(
                 "{} tokens",
@@ -863,6 +1000,7 @@ fn render_context_popover(ctx: &ContextModel, palette: &ThemePalette) -> AnyElem
             palette,
         ));
     }
+
     popover_container("popover-context", 336.0, palette)
         .flex()
         .flex_col()
@@ -872,52 +1010,89 @@ fn render_context_popover(ctx: &ContextModel, palette: &ThemePalette) -> AnyElem
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child("当前 Context 上下文窗口"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
                 .gap(px(14.0))
-                .child(progress_ring(
-                    60.0,
-                    5.5,
+                .p(px(11.0))
+                .rounded(px(11.0))
+                .bg(palette.fill_hover)
+                .border_1()
+                .border_color(palette.hairline)
+                .child(progress_ring_labeled(
+                    72.0,
+                    6.5,
                     ctx.used_percent,
                     ring_col,
                     palette.ring_track,
+                    ctx.compact_pill.clone(),
+                    label_col,
+                    14.5,
                 ))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .text_color(palette.text_secondary)
-                                .child("Context 上下文窗口"),
+                                .flex()
+                                .flex_row()
+                                .items_baseline()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.text_secondary)
+                                        .child("当前占用"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme::FONT_MONO)
+                                        .text_size(px(13.0))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(ctx.used_label.clone()),
+                                ),
                         )
+                        .child(capsule_bar(
+                            None,
+                            6.0,
+                            bar_pct,
+                            ring_col,
+                            palette.ring_track,
+                        ))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
-                                .text_size(px(20.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(ring_col)
-                                .child(ctx.compact_pill.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
+                                .text_size(px(10.5))
                                 .text_color(palette.text_tertiary)
-                                .child(if ctx.warn_compact {
-                                    "接近上限，建议压缩对话或开启新轮次"
-                                } else if ctx.limit_tokens.is_none() {
-                                    "当前 Agent 未上报上限，仅显示绝对值"
-                                } else if ctx.used_percent.map(context_tone)
-                                    == Some(MetricTone::Warn)
-                                {
-                                    "已用过半，留意上下文增长"
-                                } else {
-                                    "空间充裕，上下文状态正常"
-                                }),
+                                .child(limit_note),
                         ),
                 ),
         )
         .child(rows)
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(palette.hairline)
+                .text_size(px(11.0))
+                .text_color(palette.text_tertiary)
+                .child(advice),
+        )
         .into_any_element()
 }
 
@@ -928,37 +1103,67 @@ fn render_tokens_popover(u: &TokenUsageView, palette: &ThemePalette) -> AnyEleme
         (u.cache_write_tokens, palette.sys_purple),
         (u.output_tokens, palette.sys_orange),
     ];
-    let hit = u.cache_hit_percent.unwrap_or(0.0);
     let rows = inset_group(palette)
-        .child(kv_row(
+        .child(kv_swatch_row(
+            palette.sys_blue,
             "非缓存输入",
             format_grouped(u.non_cached_input_tokens),
-            palette.sys_blue,
+            palette.text_primary,
             palette,
         ))
-        .child(kv_row(
+        .child(kv_swatch_row(
+            palette.sys_mint,
             "缓存读取",
             format_grouped(u.cache_read_tokens),
-            palette.sys_mint,
+            palette.text_primary,
             palette,
         ))
-        .child(kv_row(
+        .child(kv_swatch_row(
+            palette.sys_purple,
             "缓存写入",
             format_grouped(u.cache_write_tokens),
-            palette.sys_purple,
+            palette.text_primary,
             palette,
         ))
-        .child(kv_row(
+        .child(kv_swatch_row(
+            palette.sys_orange,
             "输出",
             format_grouped(u.output_tokens),
-            palette.sys_orange,
+            palette.text_primary,
             palette,
         ));
 
     popover_container("popover-tokens", 344.0, palette)
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(11.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(if u.observed {
+                            "当前会话 Token 累计（接入后）"
+                        } else {
+                            "当前会话 Token 累计构成"
+                        }),
+                )
+                .when_some(u.cache_hit_percent, |el, hit| {
+                    el.child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(palette.sys_green)
+                            .child(format!("缓存命中 {:.0}%", hit)),
+                    )
+                }),
+        )
         .child(
             div()
                 .flex()
@@ -967,56 +1172,30 @@ fn render_tokens_popover(u: &TokenUsageView, palette: &ThemePalette) -> AnyEleme
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child(if u.observed {
-                            "会话累计 Token（接入后）"
-                        } else {
-                            "会话累计 Token"
-                        }),
-                )
-                .child(
-                    div()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(15.0))
+                        .text_size(px(22.0))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(palette.text_primary)
                         .child(format_grouped(u.total_tokens)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(palette.text_tertiary)
+                        .child("tokens 累计"),
                 ),
         )
-        .child(segmented_bar(None, 8.0, &segs, palette.ring_track))
+        .child(segmented_bar(None, 9.0, &segs, palette.ring_track))
         .child(rows)
-        .when(u.cache_hit_percent.is_some(), |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .text_size(px(11.5))
-                            .child(div().text_color(palette.text_secondary).child("缓存命中率"))
-                            .child(
-                                div()
-                                    .font_family(theme::FONT_MONO)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(palette.sys_mint)
-                                    .child(format!("{hit:.1}%")),
-                            ),
-                    )
-                    .child(capsule_bar(
-                        None,
-                        6.0,
-                        hit,
-                        palette.sys_mint,
-                        palette.ring_track,
-                    )),
-            )
-        })
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(palette.hairline)
+                .text_size(px(11.0))
+                .text_color(palette.text_tertiary)
+                .child("累计总量包含多轮对话消耗；当前单轮上下文占用请看左侧 Context 圆环。"),
+        )
         .into_any_element()
 }
 
@@ -1144,6 +1323,7 @@ fn render_quota_popover(u: &TokenUsageView, palette: &ThemePalette) -> AnyElemen
 
 fn render_system_popover(
     s: &SystemModel,
+    host_name: Option<&str>,
     clock: Option<&str>,
     palette: &ThemePalette,
 ) -> AnyElement {
@@ -1151,34 +1331,32 @@ fn render_system_popover(
     let mem_pct = s.mem_percent as f64;
     let cpu_col = load_color(cpu_pct, palette);
     let mem_col = load_color(mem_pct, palette);
+    let cpu_txt = s
+        .cpu_percent
+        .map(|p| format!("{p}%"))
+        .unwrap_or_else(|| "—".to_owned());
+    let title = match host_name {
+        Some(name) => format!("远程主机 · {name}"),
+        None => "本机系统监控".to_owned(),
+    };
 
-    let mut details = inset_group(palette)
-        .child(kv_row(
-            "CPU 核心",
-            format!(
-                "{} 核 · {}",
-                s.cores,
-                s.cpu.as_deref().unwrap_or("采样中").trim()
-            ),
-            cpu_col,
-            palette,
-        ))
-        .child(kv_row(
-            "内存占用",
-            format!(
-                "{:.1} / {:.1} GiB ({}%)",
-                s.mem_used_gib, s.mem_total_gib, s.mem_percent
-            ),
-            mem_col,
-            palette,
-        ));
+    let mut details = inset_group(palette);
     if let (Some(down), Some(up)) = (&s.net_down, &s.net_up) {
-        details = details.child(kv_row(
-            "物理网卡速率",
-            format!("↓{down}B/s  ↑{up}B/s"),
-            palette.sys_teal,
-            palette,
-        ));
+        details = details
+            .child(kv_swatch_row(
+                palette.sys_blue,
+                "网络下载",
+                format!("{down}B/s"),
+                palette.text_primary,
+                palette,
+            ))
+            .child(kv_swatch_row(
+                palette.sys_mint,
+                "网络上传",
+                format!("{up}B/s"),
+                palette.text_primary,
+                palette,
+            ));
     }
     if let Some(c) = clock {
         details = details.child(kv_row(
@@ -1189,7 +1367,7 @@ fn render_system_popover(
         ));
     }
 
-    popover_container("popover-system", 340.0, palette)
+    popover_container("popover-system", 336.0, palette)
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -1198,82 +1376,81 @@ fn render_system_popover(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(14.0))
-                .child(concentric_rings(
-                    64.0,
-                    5.5,
-                    (s.cpu_percent.map(|p| p as f64), cpu_col),
-                    Some((Some(mem_pct), mem_col)),
-                    palette.ring_track,
-                ))
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(title),
+                )
+                .when_some(clock, |el, c| {
+                    el.child(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(11.0))
+                            .text_color(palette.text_tertiary)
+                            .child(c.to_owned()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_around()
+                .p(px(12.0))
+                .rounded(px(11.0))
+                .bg(palette.fill_hover)
+                .border_1()
+                .border_color(palette.hairline)
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .flex_1()
+                        .items_center()
                         .gap(px(6.0))
+                        .child(progress_ring_labeled(
+                            68.0,
+                            6.5,
+                            s.cpu_percent.map(|p| p as f64),
+                            cpu_col,
+                            palette.ring_track,
+                            cpu_txt,
+                            palette.text_primary,
+                            13.5,
+                        ))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .justify_between()
-                                        .text_size(px(11.5))
-                                        .child(
-                                            div().text_color(palette.text_secondary).child("CPU"),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_color(cpu_col)
-                                                .child(
-                                                    s.cpu
-                                                        .as_deref()
-                                                        .unwrap_or("—")
-                                                        .trim()
-                                                        .to_owned(),
-                                                ),
-                                        ),
-                                )
-                                .child(capsule_bar(
-                                    None,
-                                    5.0,
-                                    cpu_pct,
-                                    cpu_col,
-                                    palette.ring_track,
-                                )),
-                        )
+                                .text_size(px(11.0))
+                                .text_color(palette.text_secondary)
+                                .child(format!("CPU · {} 核", s.cores)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(progress_ring_labeled(
+                            68.0,
+                            6.5,
+                            Some(mem_pct),
+                            mem_col,
+                            palette.ring_track,
+                            format!("{}%", s.mem_percent),
+                            palette.text_primary,
+                            13.5,
+                        ))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .justify_between()
-                                        .text_size(px(11.5))
-                                        .child(
-                                            div().text_color(palette.text_secondary).child("内存"),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_color(mem_col)
-                                                .child(format!("{}%", s.mem_percent)),
-                                        ),
-                                )
-                                .child(capsule_bar(
-                                    None,
-                                    5.0,
-                                    mem_pct,
-                                    mem_col,
-                                    palette.ring_track,
+                                .text_size(px(11.0))
+                                .text_color(palette.text_secondary)
+                                .child(format!(
+                                    "{:.1} / {:.1} GiB",
+                                    s.mem_used_gib, s.mem_total_gib
                                 )),
                         ),
                 ),

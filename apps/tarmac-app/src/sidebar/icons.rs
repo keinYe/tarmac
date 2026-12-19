@@ -1,14 +1,22 @@
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Hsla, SharedString, div, img, prelude::*, px, svg};
+use gpui::{AnyElement, AssetSource, Hsla, SharedString, div, img, prelude::*, px, svg};
 
 use super::model::Brand;
 use crate::theme;
 
+pub(crate) const TARMAC_LOGO: &str = "icons/tarmac.svg";
 pub(crate) const BRANCH: &str = "icons/branch.svg";
 pub(crate) const FOLDER: &str = "icons/folder.svg";
 pub(crate) const FOLDER_OPEN: &str = "icons/folder-open.svg";
+pub(crate) const EXTERNAL_WINDOW: &str = "icons/external-window.svg";
 pub(crate) const FILE: &str = "icons/file.svg";
+pub(crate) const CHART: &str = "icons/chart.svg";
+pub(crate) const BELL: &str = "icons/bell.svg";
+pub(crate) const BELL_OFF: &str = "icons/bell-off.svg";
+pub(crate) const INSPECTOR: &str = "icons/inspector.svg";
+pub(crate) const SUN: &str = "icons/sun.svg";
+pub(crate) const MOON: &str = "icons/moon.svg";
 pub(crate) const WIN_MIN: &str = "icons/win-min.svg";
 pub(crate) const WIN_MAX: &str = "icons/win-max.svg";
 pub(crate) const WIN_RESTORE: &str = "icons/win-restore.svg";
@@ -16,13 +24,27 @@ pub(crate) const WIN_CLOSE: &str = "icons/win-close.svg";
 
 // Embed the sidebar and titlebar artwork so it is available in every package.
 const ICONS: &[(&str, &[u8])] = &[
+    (TARMAC_LOGO, include_bytes!("../../assets/tarmac.svg")),
     (BRANCH, include_bytes!("../../assets/icons/branch.svg")),
     (FOLDER, include_bytes!("../../assets/icons/folder.svg")),
     (
         FOLDER_OPEN,
         include_bytes!("../../assets/icons/folder-open.svg"),
     ),
+    (
+        EXTERNAL_WINDOW,
+        include_bytes!("../../assets/icons/external-window.svg"),
+    ),
     (FILE, include_bytes!("../../assets/icons/file.svg")),
+    (CHART, include_bytes!("../../assets/icons/chart.svg")),
+    (BELL, include_bytes!("../../assets/icons/bell.svg")),
+    (BELL_OFF, include_bytes!("../../assets/icons/bell-off.svg")),
+    (
+        INSPECTOR,
+        include_bytes!("../../assets/icons/inspector.svg"),
+    ),
+    (SUN, include_bytes!("../../assets/icons/sun.svg")),
+    (MOON, include_bytes!("../../assets/icons/moon.svg")),
     (WIN_MIN, include_bytes!("../../assets/icons/win-min.svg")),
     (WIN_MAX, include_bytes!("../../assets/icons/win-max.svg")),
     (
@@ -84,26 +106,29 @@ const fn brand_path(brand: Brand) -> &'static str {
     }
 }
 
-pub(super) fn brand_badge(brand: Brand, color: u32, background: Hsla, muted: bool) -> gpui::Div {
+pub(crate) fn brand_icon(brand: Brand, size_px: f32, color: u32, muted: bool) -> AnyElement {
     let path = brand_path(brand);
-    let icon = if !muted && matches!(brand, Brand::Kimi | Brand::Agy) {
-        img(path).size(px(16.0)).into_any_element()
+    if !muted && matches!(brand, Brand::Kimi | Brand::Agy) {
+        img(path).size(px(size_px)).into_any_element()
     } else {
         svg()
             .path(path)
-            .size(px(16.0))
+            .size(px(size_px))
             .text_color(theme::color(color))
             .into_any_element()
-    };
+    }
+}
+
+pub(super) fn brand_badge(brand: Brand, color: u32, background: Hsla, muted: bool) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .justify_center()
-        .size(px(18.0))
+        .size(px(19.0))
         .flex_shrink_0()
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .bg(background)
-        .child(icon)
+        .child(brand_icon(brand, 14.0, color, muted))
 }
 
 #[cfg(test)]

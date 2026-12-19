@@ -973,12 +973,32 @@ async fn bench_file_service_latency() {
 async fn git_history_capability_log_show_and_root_boundary() {
     let f = fixture().await;
     let registered: DesktopRegistered = result_as(
-        call(&f.client, Request::DesktopRegister { app_id: None })
-            .await
-            .unwrap(),
+        call(
+            &f.client,
+            Request::DesktopRegister {
+                app_id: None,
+                theme: None,
+            },
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(registered.git_history_version, Some(GIT_HISTORY_VERSION));
+    assert_eq!(
+        registered.terminal_theme_version,
+        Some(tarmac_proto::TERMINAL_THEME_VERSION)
+    );
+    assert!(
+        call(
+            &f.client,
+            Request::SetTheme {
+                theme: tarmac_proto::TerminalTheme::Light
+            }
+        )
+        .await
+        .is_ok()
+    );
 
     git(&f.project, &["init", "-b", "main", "-q"]);
     git(&f.project, &["config", "user.email", "me@example.com"]);

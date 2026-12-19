@@ -1,7 +1,7 @@
 //! Cell-grid painter for `TerminalPaneView`.
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
     InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, StrikethroughStyle, Style,
     TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
@@ -10,7 +10,7 @@ use tarmac_term::alacritty_terminal::term::cell::Flags;
 use tarmac_term::alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 
 use super::geometry::{self, GridSize};
-use super::palette::{self, BACKGROUND, CURSOR, LINK, SELECTION, to_hsla};
+use super::palette::{LIGHT_MIN_CONTRAST, TerminalPalette, to_hsla};
 use super::view::{FONT_SIZE, PADDING, TerminalPaneView, terminal_font};
 
 pub struct TerminalElement {
@@ -27,7 +27,7 @@ pub struct Frame {
     backgrounds: Vec<PaintQuad>,
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<PaintQuad>,
-    preedit: Option<(Point<Pixels>, ShapedLine, PaintQuad)>,
+    preedit: Option<(Point<Pixels>, ShapedLine, PaintQuad, Hsla)>,
     /// The underline of a Ctrl-hovered project path.
     link: Option<PaintQuad>,
 }
@@ -144,6 +144,7 @@ impl Element for TerminalElement {
             view.sync_cursor_blink(active_focus, window, cx);
         });
         let view = self.view.read(cx);
+        let pal = TerminalPalette::for_mode(view.theme_mode);
         let cw = view.cell.width;
         let lh = view.cell.height;
         let font_size = px(FONT_SIZE);
@@ -174,7 +175,7 @@ impl Element for TerminalElement {
                     let at = cell_origin(link.start, link.row) + point(px(0.0), px(lh - 1.5));
                     fill(
                         Bounds::new(at, size(px((link.end - link.start) as f32 * cw), px(1.5))),
-                        to_hsla(LINK),
+                        to_hsla(pal.link),
                     )
                 }),
         };
@@ -220,10 +221,10 @@ impl Element for TerminalElement {
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let span = if wide { 2 } else { 1 };
 
-            let mut fg = palette::resolve(cell.fg, colors);
-            let mut bg = palette::resolve(cell.bg, colors);
+            let mut fg = pal.resolve(cell.fg, colors);
+            let mut bg = pal.resolve(cell.bg, colors);
             if cell.flags.contains(Flags::DIM) {
-                fg = palette::dim(fg);
+                fg = pal.dim(fg);
             }
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
@@ -232,15 +233,18 @@ impl Element for TerminalElement {
                 fg = bg;
             }
             if selection.is_some_and(|s| s.contains_cell(&indexed, cursor.point, cursor.shape)) {
-                bg = SELECTION;
+                bg = pal.selection;
             }
             let at_cursor = indexed.point == cursor.point;
             if at_cursor {
                 cursor_wide = wide;
                 if block_cursor {
-                    fg = BACKGROUND;
-                    bg = CURSOR;
+                    fg = pal.background;
+                    bg = pal.cursor;
                 }
+            }
+            if pal.is_light && !cell.flags.contains(Flags::HIDDEN) && !(at_cursor && block_cursor) {
+                fg = pal.ensure_min_contrast(fg, bg, LIGHT_MIN_CONTRAST);
             }
 
             let extends =
@@ -251,7 +255,7 @@ impl Element for TerminalElement {
                 }
             } else {
                 flush_bg(bg_run.take(), &mut frame.backgrounds);
-                if !rgb_eq(bg, BACKGROUND) {
+                if !rgb_eq(bg, pal.background) {
                     bg_run = Some((row, col, col + span, bg));
                 }
             }
@@ -318,7 +322,7 @@ impl Element for TerminalElement {
             && cursor_visible
         {
             let at = cell_origin(cursor_col, row);
-            let color = to_hsla(CURSOR);
+            let color = to_hsla(pal.cursor);
             frame.cursor = match cursor.shape {
                 CursorShape::Hidden => None,
                 CursorShape::Block if focused => None,
@@ -345,7 +349,7 @@ impl Element for TerminalElement {
         let mut preedit_layout = None;
         if let Some(text) = view.marked.clone() {
             let style = TextStyle {
-                fg: palette::FOREGROUND,
+                fg: pal.foreground,
                 bold: false,
                 italic: false,
                 underline: true,
@@ -361,10 +365,10 @@ impl Element for TerminalElement {
             let at = cell_origin(cursor_cell.0, cursor_cell.1);
             let cover = fill(
                 Bounds::new(at, size(shaped.width.max(px(cw)), px(lh))),
-                to_hsla(BACKGROUND),
+                to_hsla(pal.background),
             );
             preedit_layout = Some(shaped.clone());
-            frame.preedit = Some((at, shaped, cover));
+            frame.preedit = Some((at, shaped, cover, to_hsla(pal.cursor)));
         }
 
         let moved = self.view.update(cx, |view, _| {
@@ -408,11 +412,11 @@ impl Element for TerminalElement {
         if let Some(quad) = frame.link.take() {
             window.paint_quad(quad);
         }
-        if let Some((origin, line, cover)) = frame.preedit.take() {
+        if let Some((origin, line, cover, caret_color)) = frame.preedit.take() {
             window.paint_quad(cover);
             let _ = line.paint(origin, lh, TextAlign::Left, None, window, cx);
             let caret = Bounds::new(origin + point(line.width, px(0.)), size(px(1.0), lh));
-            window.paint_quad(fill(caret, to_hsla(CURSOR)));
+            window.paint_quad(fill(caret, caret_color));
         }
     }
 }

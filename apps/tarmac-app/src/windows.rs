@@ -4,9 +4,146 @@
 //! Read-Only Git History). Pure generic logic with no GPUI runtime requirement so lifecycle rules
 //! are exhaustively unit-tested.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Size, point, px, size};
 
 use crate::files::ProjectKey;
+
+/// Declarative sizing specification for desktop windows, clamped against the target display's
+/// `visible_bounds` so secondary and main windows never overflow small or high-DPI screens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowSizeSpec {
+    pub preferred_w: f32,
+    pub preferred_h: f32,
+    pub min_w: f32,
+    pub min_h: f32,
+    pub max_w_ratio: f32,
+    pub max_h_ratio: f32,
+}
+
+pub const MAIN_WINDOW_SPEC: WindowSizeSpec = WindowSizeSpec {
+    preferred_w: 1200.0,
+    preferred_h: 760.0,
+    min_w: 640.0,
+    min_h: 420.0,
+    max_w_ratio: 0.90,
+    max_h_ratio: 0.90,
+};
+
+pub const GIT_WINDOW_SPEC: WindowSizeSpec = WindowSizeSpec {
+    preferred_w: 960.0,
+    preferred_h: 640.0,
+    min_w: 640.0,
+    min_h: 420.0,
+    max_w_ratio: 0.82,
+    max_h_ratio: 0.82,
+};
+
+pub const FILE_WINDOW_SPEC: WindowSizeSpec = WindowSizeSpec {
+    preferred_w: 900.0,
+    preferred_h: 620.0,
+    min_w: 640.0,
+    min_h: 420.0,
+    max_w_ratio: 0.80,
+    max_h_ratio: 0.82,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FittedWindow {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub min_width: f32,
+    pub min_height: f32,
+}
+
+/// Computes centered + gently cascaded window geometry fitted inside a display's visible area.
+pub fn fit_window_to_display(
+    display_origin: (f32, f32),
+    display_size: (f32, f32),
+    spec: WindowSizeSpec,
+    cascade_index: usize,
+) -> FittedWindow {
+    let (ox, oy) = display_origin;
+    let (dw, dh) = display_size;
+    if !dw.is_finite() || !dh.is_finite() || dw <= 100.0 || dh <= 100.0 {
+        return FittedWindow {
+            x: ox,
+            y: oy,
+            width: spec.preferred_w,
+            height: spec.preferred_h,
+            min_width: spec.min_w,
+            min_height: spec.min_h,
+        };
+    }
+
+    let min_width = spec.min_w.min((dw * 0.90).floor().max(320.0)).min(dw);
+    let min_height = spec.min_h.min((dh * 0.90).floor().max(240.0)).min(dh);
+
+    let max_w = (dw * spec.max_w_ratio).floor().max(min_width);
+    let max_h = (dh * spec.max_h_ratio).floor().max(min_height);
+
+    let width = spec.preferred_w.min(max_w).max(min_width).min(dw);
+    let height = spec.preferred_h.min(max_h).max(min_height).min(dh);
+
+    let base_x = ox + ((dw - width) * 0.5).max(0.0);
+    let base_y = oy + ((dh - height) * 0.5).max(0.0);
+
+    // Subtle cascade for multiple secondary windows while clamping inside the display.
+    let step = (cascade_index % 6) as f32;
+    let shift_x = step * 28.0;
+    let shift_y = step * 24.0;
+    let margin_x = if dw - width >= 16.0 { 8.0 } else { 0.0 };
+    let margin_y = if dh - height >= 16.0 { 8.0 } else { 0.0 };
+    let x = (base_x + shift_x).clamp(ox + margin_x, (ox + dw - width - margin_x).max(ox));
+    let y = (base_y + shift_y).clamp(oy + margin_y, (oy + dh - height - margin_y).max(oy));
+
+    FittedWindow {
+        x: x.round(),
+        y: y.round(),
+        width: width.round(),
+        height: height.round(),
+        min_width: min_width.round(),
+        min_height: min_height.round(),
+    }
+}
+
+/// Resolves screen-adaptive `(window_bounds, min_size, display_id)` for opening a GPUI window on
+/// `target_display` (falling back to `cx.primary_display()`).
+pub fn fit_window_bounds(
+    target_display: Option<&dyn PlatformDisplay>,
+    spec: WindowSizeSpec,
+    cascade_index: usize,
+    cx: &App,
+) -> (Bounds<Pixels>, Size<Pixels>, Option<DisplayId>) {
+    let primary = if target_display.is_none() {
+        cx.primary_display()
+    } else {
+        None
+    };
+    let display: Option<&dyn PlatformDisplay> = target_display.or(primary.as_deref());
+    if let Some(d) = display {
+        let vis = d.visible_bounds();
+        let fit = fit_window_to_display(
+            (vis.origin.x.as_f32(), vis.origin.y.as_f32()),
+            (vis.size.width.as_f32(), vis.size.height.as_f32()),
+            spec,
+            cascade_index,
+        );
+        return (
+            Bounds::new(
+                point(px(fit.x), px(fit.y)),
+                size(px(fit.width), px(fit.height)),
+            ),
+            size(px(fit.min_width), px(fit.min_height)),
+            Some(d.id()),
+        );
+    }
+    let bounds = Bounds::centered(None, size(px(spec.preferred_w), px(spec.preferred_h)), cx);
+    (bounds, size(px(spec.min_w), px(spec.min_h)), None)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WindowKind {
@@ -104,10 +241,22 @@ impl<H: Copy + Eq> WindowRegistry<H> {
         self.secondary.contains_key(key)
     }
 
+    pub fn secondary_count(&self) -> usize {
+        self.secondary.len()
+    }
+
     pub fn get_open_file_projects(&self) -> Vec<ProjectKey> {
         self.secondary
             .keys()
             .filter(|k| k.kind == WindowKind::Files)
+            .map(|k| k.project.clone())
+            .collect()
+    }
+
+    pub fn open_git_projects(&self) -> HashSet<ProjectKey> {
+        self.secondary
+            .keys()
+            .filter(|k| k.kind == WindowKind::GitHistory)
             .map(|k| k.project.clone())
             .collect()
     }
@@ -265,5 +414,34 @@ mod tests {
         let remaining = reg.take_all_secondary();
         assert_eq!(remaining.len(), 2);
         assert!(reg.get_open_file_projects().is_empty());
+    }
+
+    #[test]
+    fn window_bounds_adapt_to_large_high_dpi_and_small_displays() {
+        // Large 2560x1400 visible display keeps preferred sizes comfortably smaller than main.
+        let main = fit_window_to_display((0.0, 0.0), (2560.0, 1400.0), MAIN_WINDOW_SPEC, 0);
+        let git = fit_window_to_display((0.0, 0.0), (2560.0, 1400.0), GIT_WINDOW_SPEC, 0);
+        let files = fit_window_to_display((0.0, 0.0), (2560.0, 1400.0), FILE_WINDOW_SPEC, 0);
+        assert_eq!((main.width, main.height), (1200.0, 760.0));
+        assert_eq!((git.width, git.height), (960.0, 640.0));
+        assert_eq!((files.width, files.height), (900.0, 620.0));
+
+        // 1920x1080 @ 150% DPI scaling -> ~1280x680 visible work area: must shrink below taskbar!
+        let git_hidpi = fit_window_to_display((0.0, 0.0), (1280.0, 680.0), GIT_WINDOW_SPEC, 0);
+        assert!(git_hidpi.width <= 1280.0 * 0.82 + 1.0);
+        assert!(git_hidpi.height <= 680.0 * 0.82 + 1.0);
+        assert!(git_hidpi.y >= 0.0 && git_hidpi.y + git_hidpi.height <= 680.0);
+
+        let files_hidpi = fit_window_to_display((0.0, 0.0), (1280.0, 680.0), FILE_WINDOW_SPEC, 1);
+        assert!(files_hidpi.width <= 1280.0 * 0.80 + 1.0);
+        assert!(files_hidpi.height <= 680.0 * 0.82 + 1.0);
+        assert!(files_hidpi.x + files_hidpi.width <= 1280.0);
+        assert!(files_hidpi.y + files_hidpi.height <= 680.0);
+
+        // Secondary monitor with non-zero origin and tiny display still stays completely inside.
+        let tiny = fit_window_to_display((1920.0, 40.0), (800.0, 500.0), GIT_WINDOW_SPEC, 3);
+        assert!(tiny.x >= 1920.0 && tiny.x + tiny.width <= 2720.0);
+        assert!(tiny.y >= 40.0 && tiny.y + tiny.height <= 540.0);
+        assert!(tiny.min_width <= tiny.width && tiny.min_height <= tiny.height);
     }
 }

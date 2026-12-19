@@ -400,6 +400,14 @@ pub struct DirectoryFacts {
     pub branch: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalTheme {
+    #[default]
+    Dark,
+    Light,
+}
+
 /// `desktop-register` result: registered desktop connections, this one included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +417,8 @@ pub struct DesktopRegistered {
     pub usage_stats_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_history_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_theme_version: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -556,6 +566,7 @@ pub struct UsageDayPage {
 
 pub const USAGE_STATS_VERSION: u32 = 1;
 pub const GIT_HISTORY_VERSION: u32 = 1;
+pub const TERMINAL_THEME_VERSION: u32 = 1;
 pub const USAGE_BAD_REQUEST: &str = "USAGE_BAD_REQUEST";
 pub const USAGE_STORE_UNAVAILABLE: &str = "USAGE_STORE_UNAVAILABLE";
 
@@ -611,6 +622,12 @@ pub enum Request {
     DesktopRegister {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme: Option<TerminalTheme>,
+    },
+    /// Synchronizes the active desktop appearance to authoritative terminals (OSC 10/11/12 & Mode 2031).
+    SetTheme {
+        theme: TerminalTheme,
     },
     DesktopExit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -831,10 +848,11 @@ impl Request {
     }
 
     /// Every request `type`; any other value is [`crate::DecodeError::UnknownType`].
-    pub const TYPES: [&'static str; 42] = [
+    pub const TYPES: [&'static str; 43] = [
         "auth",
         "list",
         "desktop-register",
+        "set-theme",
         "desktop-exit",
         "create",
         "attach",

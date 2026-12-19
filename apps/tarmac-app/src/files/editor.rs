@@ -7,26 +7,37 @@ use gpui_component::{Theme, ThemeMode};
 
 use crate::theme;
 
-/// Initializes gpui-component and gives it Tarmac's dark palette and fonts.
+/// Initializes gpui-component and applies Tarmac's initial palette and fonts.
 pub fn init_components(cx: &mut App) {
     gpui_component::init(cx);
-    Theme::change(ThemeMode::Dark, None, cx);
+    sync_component_theme(theme::ThemeMode::Dark, cx);
+}
+
+/// Synchronizes gpui-component's global theme (code editor, Markdown preview, inputs) to Tarmac's
+/// active Dark or Light appearance mode.
+pub fn sync_component_theme(mode: theme::ThemeMode, cx: &mut App) {
+    let palette = theme::ThemePalette::for_mode(mode);
+    let gpui_mode = match mode {
+        theme::ThemeMode::Dark => ThemeMode::Dark,
+        theme::ThemeMode::Light => ThemeMode::Light,
+    };
+    Theme::change(gpui_mode, None, cx);
     Theme::update(cx, |t| {
-        t.colors.background = theme::color(theme::BG);
-        t.colors.foreground = theme::color(theme::TEXT);
-        t.colors.border = theme::color(theme::LINE);
-        t.colors.caret = theme::color(theme::TEXT);
-        t.colors.muted_foreground = theme::color(theme::FAINT);
-        let mut selection = theme::color(theme::ACCENT);
-        selection.a = 0.28;
+        t.colors.background = palette.win_bg;
+        t.colors.foreground = palette.text_primary;
+        t.colors.border = palette.hairline_strong;
+        t.colors.caret = palette.text_primary;
+        t.colors.muted_foreground = palette.text_tertiary;
+        let mut selection = palette.sys_blue;
+        selection.a = if mode.is_dark() { 0.28 } else { 0.22 };
         t.colors.selection = selection;
         t.font_family = theme::FONT_UI.into();
         t.mono_font_family = theme::FONT_MONO.into();
         t.mono_font_size = px(13.5);
         // The editor paints with the highlight theme's own background; match the window.
         let mut highlight = (*t.highlight_theme).clone();
-        highlight.style.editor_background = Some(theme::color(theme::BG));
-        highlight.style.editor_gutter_background = Some(theme::color(theme::BG));
+        highlight.style.editor_background = Some(palette.win_bg);
+        highlight.style.editor_gutter_background = Some(palette.win_bg);
         t.highlight_theme = std::sync::Arc::new(highlight);
     });
 }

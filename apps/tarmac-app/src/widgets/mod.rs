@@ -63,8 +63,8 @@ pub fn load_tone(used_percent: f64) -> MetricTone {
 
 pub fn context_color(used_percent: Option<f64>, palette: &ThemePalette) -> Hsla {
     match used_percent.map(context_tone) {
-        None => palette.sys_mint,
-        Some(MetricTone::Normal) => palette.sys_blue,
+        None => palette.text_tertiary,
+        Some(MetricTone::Normal) => palette.sys_mint,
         Some(MetricTone::Warn) => palette.sys_orange,
         Some(MetricTone::Danger) => palette.sys_red,
     }
@@ -119,8 +119,8 @@ mod tests {
         assert_eq!(load_tone(90.0), MetricTone::Danger);
 
         let dark = ThemePalette::dark();
-        assert_eq!(context_color(None, &dark), dark.sys_mint);
-        assert_eq!(context_color(Some(30.0), &dark), dark.sys_blue);
+        assert_eq!(context_color(None, &dark), dark.text_tertiary);
+        assert_eq!(context_color(Some(30.0), &dark), dark.sys_mint);
         assert_eq!(context_color(Some(75.0), &dark), dark.sys_orange);
         assert_eq!(context_color(Some(92.0), &dark), dark.sys_red);
         assert_eq!(quota_color(10.0, &dark), dark.sys_green);

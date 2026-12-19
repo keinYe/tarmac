@@ -7,12 +7,14 @@ pub(crate) mod icons;
 pub mod model;
 pub mod projects;
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use gpui::{AnyElement, Context, Hsla, MouseButton, Window, div, prelude::*, px, svg};
 use tarmac_proto::Activity;
 
 use crate::app::TarmacAppView;
+use crate::files::ProjectKey;
 use crate::remote::config::remote_id;
 use crate::remote::hosts::HostState;
 use crate::state::{ConnectionState, ProjectMenuKind};
@@ -73,6 +75,7 @@ fn host_status_color(state: Option<HostState>, palette: &ThemePalette) -> Hsla {
 
 pub fn render(
     state: &crate::state::AppState,
+    git_open: &HashSet<ProjectKey>,
     _window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
@@ -131,6 +134,7 @@ pub fn render(
             section,
             show_host_headers,
             &state.files,
+            git_open,
             &palette,
             cx,
         );
@@ -191,39 +195,54 @@ pub fn render(
                             .child(msg),
                     )
                 })
-                .child(
+                .child({
+                    let hover_bg = with_alpha(palette.sys_blue, 0.88);
                     div()
+                        .id("new-shell-btn")
                         .flex()
                         .flex_row()
-                        .flex_wrap()
                         .items_center()
-                        .gap_x(px(8.0))
-                        .gap_y(px(6.0))
-                        .child(shortcut_button(
-                            "new-shell-btn",
-                            "Ctrl+Shift+N",
-                            "新建 Shell",
-                            &palette,
-                            cx.listener(|this, _, _, cx| this.new_shell(cx)),
-                        ))
-                        .child(shortcut_button(
-                            "toggle-history-btn",
-                            "Ctrl+Shift+H",
-                            "检查器",
-                            &palette,
-                            cx.listener(|this, _, _, cx| this.toggle_history(cx)),
-                        )),
-                ),
+                        .justify_center()
+                        .gap(px(8.0))
+                        .w_full()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(9.0))
+                        .bg(palette.sys_blue)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(|this, _, _, cx| this.new_shell(cx)))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme::color(0xffffff))
+                                .child("+ 新建 Shell"),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.5))
+                                .bg(with_alpha(theme::color(0xffffff), 0.18))
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(10.0))
+                                .text_color(with_alpha(theme::color(0xffffff), 0.92))
+                                .child("Ctrl+Shift+N"),
+                        )
+                }),
         )
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_host_section(
     mut body: gpui::Div,
     sec_idx: usize,
     section: HostSidebarSection,
     show_host_headers: bool,
     files: &crate::files::FileBrowser,
+    git_open: &HashSet<ProjectKey>,
     palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> gpui::Div {
@@ -401,8 +420,9 @@ fn render_host_section(
             let collapse_key = remote_id(&host_id, &group.path);
             let chev = if group.collapsed { "▸" } else { "▾" };
             let row_key = sec_idx * 1000 + g_idx;
-            let project = crate::files::ProjectKey::new(host_id.clone(), group.path.clone());
+            let project = ProjectKey::new(host_id.clone(), group.path.clone());
             let files_open = files.open_windows.contains(&project);
+            let git_win_open = git_open.contains(&project);
             let hover_group = gpui::SharedString::from(format!("project-row-{row_key}"));
             let (click_host, click_root) = (host_id.clone(), group.path.clone());
             let (menu_host, menu_root) = (host_id.clone(), group.path.clone());
@@ -411,7 +431,16 @@ fn render_host_section(
 
             let row_hover = palette.fill_hover;
             let icon_hover = palette.fill_active;
-            let icon_fg = palette.text_secondary;
+            let git_fg = if git_win_open {
+                palette.sys_mint
+            } else {
+                palette.text_secondary
+            };
+            let files_fg = if files_open {
+                palette.sys_blue
+            } else {
+                palette.text_secondary
+            };
             let icon_hover_fg = palette.text_primary;
 
             let mut group_el = div().flex().flex_col().child(
@@ -460,15 +489,17 @@ fn render_host_section(
                             .text_color(palette.text_tertiary)
                             .child(chev),
                     )
-                    .when(files_open, |el| {
-                        el.child(
-                            svg()
-                                .path(icons::FOLDER_OPEN)
-                                .size(px(13.0))
-                                .flex_shrink_0()
-                                .text_color(palette.sys_blue),
-                        )
-                    })
+                    .child(
+                        svg()
+                            .path(if files_open {
+                                icons::FOLDER_OPEN
+                            } else {
+                                icons::FOLDER
+                            })
+                            .size(px(13.5))
+                            .flex_shrink_0()
+                            .text_color(palette.sys_blue),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -511,7 +542,7 @@ fn render_host_section(
                                 ),
                         )
                     })
-                    // Dual hover icons: Git History window + Project Files window
+                    // Dual action icons: Git History window + Project Files window
                     .child(
                         div()
                             .id(("group-git", row_key))
@@ -521,9 +552,17 @@ fn render_host_section(
                             .size(px(22.0))
                             .flex_shrink_0()
                             .rounded(px(6.0))
-                            .opacity(0.0)
-                            .group_hover(hover_group.clone(), |s| s.opacity(1.0))
-                            .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
+                            .when(git_win_open, |el| {
+                                el.bg(palette.sys_mint_soft)
+                                    .border_1()
+                                    .border_color(with_alpha(palette.sys_mint, 0.34))
+                                    .opacity(1.0)
+                            })
+                            .when(!git_win_open, |el| {
+                                el.opacity(0.55)
+                                    .group_hover(hover_group.clone(), |s| s.opacity(1.0))
+                                    .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -537,7 +576,7 @@ fn render_host_section(
                                     cx,
                                 );
                             }))
-                            .child(svg().path(icons::BRANCH).size(px(13.0)).text_color(icon_fg)),
+                            .child(svg().path(icons::BRANCH).size(px(13.0)).text_color(git_fg)),
                     )
                     .child(
                         div()
@@ -548,9 +587,17 @@ fn render_host_section(
                             .size(px(22.0))
                             .flex_shrink_0()
                             .rounded(px(6.0))
-                            .opacity(0.0)
-                            .group_hover(hover_group, |s| s.opacity(1.0))
-                            .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
+                            .when(files_open, |el| {
+                                el.bg(palette.sys_blue_soft)
+                                    .border_1()
+                                    .border_color(with_alpha(palette.sys_blue, 0.34))
+                                    .opacity(1.0)
+                            })
+                            .when(!files_open, |el| {
+                                el.opacity(0.55)
+                                    .group_hover(hover_group, |s| s.opacity(1.0))
+                                    .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -566,9 +613,9 @@ fn render_host_section(
                             }))
                             .child(
                                 svg()
-                                    .path(icons::FOLDER_OPEN)
-                                    .size(px(13.5))
-                                    .text_color(icon_fg),
+                                    .path(icons::EXTERNAL_WINDOW)
+                                    .size(px(12.5))
+                                    .text_color(files_fg),
                             ),
                     ),
             );
@@ -652,6 +699,8 @@ fn render_host_section(
                                 .when_some(
                                     activity_meta(row.activity, row.unknown_state, palette),
                                     |el, (label, dot_col, hollow)| {
+                                        let is_perm = !row.unknown_state
+                                            && row.activity == Some(Activity::Permission);
                                         let dot = if hollow {
                                             div()
                                                 .w(px(7.0))
@@ -662,33 +711,60 @@ fn render_host_section(
                                         } else {
                                             div().w(px(7.0)).h(px(7.0)).rounded(px(4.0)).bg(dot_col)
                                         };
-                                        el.child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .child(dot)
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .text_color(palette.text_secondary)
-                                                        .child(label),
-                                                ),
-                                        )
+                                        if is_perm {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .px(px(6.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(palette.sys_red_soft)
+                                                    .child(dot)
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(10.5))
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                            .text_color(palette.sys_red)
+                                                            .child(label),
+                                                    ),
+                                            )
+                                        } else {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(dot)
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(palette.text_secondary)
+                                                            .child(label),
+                                                    ),
+                                            )
+                                        }
                                     },
                                 )
                                 .when(!row.unknown_state && row.unread > 0, |el| {
                                     el.child(
                                         div()
                                             .ml_auto()
-                                            .px(px(6.0))
+                                            .min_w(px(18.0))
+                                            .px(px(5.5))
+                                            .py(px(0.5))
                                             .rounded(px(999.0))
-                                            .bg(palette.sys_orange_soft)
+                                            .bg(palette.sys_blue)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .font_family(theme::FONT_MONO)
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_size(px(10.5))
-                                            .text_color(palette.sys_orange)
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_size(px(10.0))
+                                            .text_color(theme::color(0xffffff))
                                             .child(row.unread.to_string()),
                                     )
                                 })
@@ -751,15 +827,16 @@ fn render_host_section(
                             let bar_pct = row.context_percent.map(f64::from);
                             let col = context_color(bar_pct, palette);
                             micro = micro
-                                .child(capsule_bar(
-                                    Some(42.0),
+                                .child(div().flex_1().min_w(px(36.0)).child(capsule_bar(
+                                    None,
                                     3.5,
                                     bar_pct.unwrap_or(28.0),
                                     col,
                                     palette.ring_track,
-                                ))
+                                )))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .font_family(theme::FONT_MONO)
                                         .text_size(px(10.0))
                                         .text_color(if row.context_danger {
@@ -1072,42 +1149,5 @@ fn mini_action(
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .on_click(on_click)
         .child(label)
-        .into_any_element()
-}
-
-fn shortcut_button(
-    id: &'static str,
-    keys_label: &'static str,
-    title: &'static str,
-    palette: &ThemePalette,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(
-            div()
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(5.0))
-                .bg(palette.pill_bg)
-                .border_1()
-                .border_color(palette.pill_border)
-                .font_family(theme::FONT_MONO)
-                .text_size(px(10.0))
-                .text_color(palette.text_primary)
-                .child(keys_label),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(palette.text_secondary)
-                .child(title),
-        )
         .into_any_element()
 }

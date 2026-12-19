@@ -156,6 +156,7 @@ async fn reconnect_snapshot_resize_and_control_transfer_work() {
     ui1.request(
         Request::DesktopRegister {
             app_id: Some("app-a".to_owned()),
+            theme: None,
         },
         Duration::from_secs(5),
     )
@@ -230,6 +231,7 @@ async fn reconnect_snapshot_resize_and_control_transfer_work() {
     ui2.request(
         Request::DesktopRegister {
             app_id: Some("app-b".to_owned()),
+            theme: None,
         },
         Duration::from_secs(5),
     )
@@ -254,6 +256,7 @@ async fn reconnect_snapshot_resize_and_control_transfer_work() {
         .request(
             Request::DesktopRegister {
                 app_id: Some("app-a".to_owned()),
+                theme: None,
             },
             Duration::from_secs(5),
         )

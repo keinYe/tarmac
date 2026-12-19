@@ -3,11 +3,11 @@
 use std::f32::consts::PI;
 
 use gpui::{
-    AnyElement, Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, StrokeOptions,
-    Window, canvas, div, point, prelude::*, px,
+    AnyElement, Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, SharedString,
+    StrokeOptions, Window, canvas, div, point, prelude::*, px,
 };
 
-use crate::theme::with_alpha;
+use crate::theme::{self, with_alpha};
 use crate::widgets::clamp_percent;
 
 /// Converts a `0.0..=100.0` percentage into a clockwise sweep angle in degrees (`0.0..=360.0`).
@@ -157,6 +157,46 @@ pub fn progress_ring(
                 },
             )
             .size_full(),
+        )
+        .into_any_element()
+}
+
+/// Renders a single circular progress ring with a centered monospaced label overlaid inside.
+#[allow(clippy::too_many_arguments)]
+pub fn progress_ring_labeled(
+    size_px: f32,
+    stroke_px: f32,
+    percent: Option<f64>,
+    fill_color: Hsla,
+    track_color: Hsla,
+    label: impl Into<SharedString>,
+    label_color: Hsla,
+    font_size_px: f32,
+) -> AnyElement {
+    div()
+        .relative()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
+        .child(progress_ring(
+            size_px,
+            stroke_px,
+            percent,
+            fill_color,
+            track_color,
+        ))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(font_size_px))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(label_color)
+                .child(label.into()),
         )
         .into_any_element()
 }

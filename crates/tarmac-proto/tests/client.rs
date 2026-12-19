@@ -81,7 +81,10 @@ fn ids_increase_and_results_match_by_id_while_events_queue() {
     assert_eq!(client.request(Request::List).unwrap(), json!("one"));
     let registered: DesktopRegistered = result_as(
         client
-            .request(Request::DesktopRegister { app_id: None })
+            .request(Request::DesktopRegister {
+                app_id: None,
+                theme: None,
+            })
             .unwrap(),
     )
     .unwrap();
@@ -91,6 +94,7 @@ fn ids_increase_and_results_match_by_id_while_events_queue() {
             desktops: 1,
             usage_stats_version: None,
             git_history_version: None,
+            terminal_theme_version: None,
         }
     );
     assert_eq!(client.next_event().unwrap(), resync());

@@ -470,3 +470,59 @@ fn synchronized_updates_wait_for_their_end_or_deadline_and_survive_snapshots() {
     assert!(term.sync_deadline().is_none());
     assert!(term.screen_text(0, true).text.contains("insidemore"));
 }
+
+#[test]
+fn theme_sync_answers_osc_color_queries_and_mode_2031() {
+    use crate::TerminalTheme;
+
+    let mut term = authoritative(40, 6);
+    assert_eq!(term.theme(), TerminalTheme::Dark);
+
+    // Default dark OSC 11 background query.
+    let dark_bg = String::from_utf8(term.advance(b"\x1b]11;?\x07")).unwrap();
+    assert!(
+        dark_bg.contains("1212/1414/1717"),
+        "unexpected dark OSC 11: {dark_bg:?}"
+    );
+
+    // DECRQM for mode 2031 reports disabled (2) before enabling.
+    assert_eq!(term.advance(b"\x1b[?2031$p"), b"\x1b[?2031;2$y");
+    // CSI ?996n queries current color scheme: 1 = dark.
+    assert_eq!(term.advance(b"\x1b[?996n"), b"\x1b[?997;1n");
+
+    // Switching before enabling Mode 2031 updates OSC answers without emitting unsolicited bytes.
+    assert!(term.set_theme(TerminalTheme::Light).is_empty());
+    let light_bg = String::from_utf8(term.advance(b"\x1b]11;?\x07")).unwrap();
+    assert!(
+        light_bg.contains("fafa/fafa/fafa"),
+        "unexpected light OSC 11: {light_bg:?}"
+    );
+    let light_fg = String::from_utf8(term.advance(b"\x1b]10;?\x07")).unwrap();
+    assert!(
+        light_fg.contains("1c1c/1c1c/1e1e"),
+        "unexpected light OSC 10: {light_fg:?}"
+    );
+    assert_eq!(term.advance(b"\x1b[?996n"), b"\x1b[?997;2n");
+
+    // Enable Mode 2031 across chunk boundaries and verify DECRQM + theme change reports.
+    assert!(term.advance(b"\x1b[?1004;20").is_empty());
+    assert!(term.advance(b"31h").is_empty());
+    assert_eq!(term.advance(b"\x1b[?2031$p"), b"\x1b[?2031;1$y");
+    assert_eq!(term.set_theme(TerminalTheme::Dark), b"\x1b[?997;1n");
+    assert!(term.set_theme(TerminalTheme::Dark).is_empty());
+    assert_eq!(term.set_theme(TerminalTheme::Light), b"\x1b[?997;2n");
+
+    // Disabling Mode 2031 or RIS suppresses reports again.
+    assert!(term.advance(b"\x1b[?2031l").is_empty());
+    assert_eq!(term.advance(b"\x1b[?2031$p"), b"\x1b[?2031;2$y");
+    assert!(term.set_theme(TerminalTheme::Dark).is_empty());
+
+    // Non-authoritative mirror never produces replies.
+    let mut mirror = Terminal::new(Mode::NonAuthoritative, 40, 6).unwrap();
+    assert!(
+        mirror
+            .advance(b"\x1b[?2031h\x1b[?996n\x1b]11;?\x07")
+            .is_empty()
+    );
+    assert!(mirror.set_theme(TerminalTheme::Light).is_empty());
+}

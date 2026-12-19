@@ -57,6 +57,7 @@ pub struct HostView {
     pub remote_home: Option<String>,
     pub usage_stats_version: Option<u32>,
     pub git_history_version: Option<u32>,
+    pub terminal_theme_version: Option<u32>,
 }
 
 impl HostView {
@@ -72,6 +73,7 @@ impl HostView {
             remote_home: None,
             usage_stats_version: None,
             git_history_version: None,
+            terminal_theme_version: None,
         }
     }
 }
@@ -364,6 +366,7 @@ pub enum RemoteCommand {
     RevokeKey {
         draft: HostDraft,
     },
+    SetTheme(tarmac_proto::TerminalTheme),
     Shutdown,
 }
 
@@ -434,6 +437,7 @@ enum HostWorkerMsg {
     Reconnect,
     Disconnect(Option<String>),
     UpdateConfig(HostConfig),
+    SetTheme(tarmac_proto::TerminalTheme),
     Stop,
     Rpc(HostRpc),
 }
@@ -539,9 +543,16 @@ async fn run_manager(
 ) {
     let mut workers: HashMap<String, (HostConfig, mpsc::UnboundedSender<HostWorkerMsg>)> =
         HashMap::new();
+    let mut current_theme = tarmac_proto::TerminalTheme::Dark;
 
     for cfg in initial_hosts {
-        let tx = spawn_host_worker(cfg.clone(), app_id.clone(), options.clone(), upd_tx.clone());
+        let tx = spawn_host_worker(
+            cfg.clone(),
+            app_id.clone(),
+            current_theme,
+            options.clone(),
+            upd_tx.clone(),
+        );
         workers.insert(cfg.id.clone(), (cfg, tx));
     }
 
@@ -552,6 +563,12 @@ async fn run_manager(
                     let _ = tx.send(HostWorkerMsg::Stop);
                 }
                 break;
+            }
+            RemoteCommand::SetTheme(theme) => {
+                current_theme = theme;
+                for (_, tx) in workers.values() {
+                    let _ = tx.send(HostWorkerMsg::SetTheme(theme));
+                }
             }
             RemoteCommand::SyncHosts(next) => {
                 let next_ids: std::collections::HashSet<String> =
@@ -578,6 +595,7 @@ async fn run_manager(
                             let tx = spawn_host_worker(
                                 cfg.clone(),
                                 app_id.clone(),
+                                current_theme,
                                 options.clone(),
                                 upd_tx.clone(),
                             );
@@ -873,17 +891,26 @@ fn forward_rpc(
 fn spawn_host_worker(
     config: HostConfig,
     app_id: String,
+    initial_theme: tarmac_proto::TerminalTheme,
     options: ConnectOptions,
     upd_tx: mpsc::UnboundedSender<RemoteUpdate>,
 ) -> mpsc::UnboundedSender<HostWorkerMsg> {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(run_host_worker(config, app_id, options, rx, upd_tx));
+    tokio::spawn(run_host_worker(
+        config,
+        app_id,
+        initial_theme,
+        options,
+        rx,
+        upd_tx,
+    ));
     tx
 }
 
 async fn run_host_worker(
     mut config: HostConfig,
     app_id: String,
+    mut current_theme: tarmac_proto::TerminalTheme,
     options: ConnectOptions,
     mut rx: mpsc::UnboundedReceiver<HostWorkerMsg>,
     upd_tx: mpsc::UnboundedSender<RemoteUpdate>,
@@ -894,12 +921,22 @@ async fn run_host_worker(
     let host_id = config.id.clone();
 
     loop {
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                HostWorkerMsg::SetTheme(theme) => current_theme = theme,
+                HostWorkerMsg::Stop => return,
+                HostWorkerMsg::Disconnect(_) => manual_stop = true,
+                HostWorkerMsg::UpdateConfig(cfg) => config = cfg,
+                HostWorkerMsg::Reconnect | HostWorkerMsg::Rpc(_) => {}
+            }
+        }
         if manual_stop {
             retry_error = None;
             let mut stopped = HostView::from_config(config.clone());
             stopped.state = HostState::Stopped;
             let _ = upd_tx.send(RemoteUpdate::HostChanged(stopped));
-            match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+            match wait_while_idle(&host_id, &mut rx, &mut config, &mut current_theme, &upd_tx).await
+            {
                 IdleAction::Reconnect => {
                     manual_stop = false;
                     attempt = 0;
@@ -922,7 +959,15 @@ async fn run_host_worker(
                     view.error = Some(err.message);
                     view.remote_version = err.remote_version;
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+                    match wait_while_idle(
+                        &host_id,
+                        &mut rx,
+                        &mut config,
+                        &mut current_theme,
+                        &upd_tx,
+                    )
+                    .await
+                    {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -935,7 +980,15 @@ async fn run_host_worker(
                     view.error = Some(err.message);
                     view.remote_version = err.remote_version;
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+                    match wait_while_idle(
+                        &host_id,
+                        &mut rx,
+                        &mut config,
+                        &mut current_theme,
+                        &upd_tx,
+                    )
+                    .await
+                    {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -947,7 +1000,15 @@ async fn run_host_worker(
                     view.state = HostState::MissingBinary;
                     view.error = Some(err.message);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+                    match wait_while_idle(
+                        &host_id,
+                        &mut rx,
+                        &mut config,
+                        &mut current_theme,
+                        &upd_tx,
+                    )
+                    .await
+                    {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -963,7 +1024,16 @@ async fn run_host_worker(
                     retry_error.clone_from(&view.error);
                     view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
+                    match wait_backoff(
+                        delay_ms,
+                        &host_id,
+                        &mut rx,
+                        &mut config,
+                        &mut current_theme,
+                        &upd_tx,
+                    )
+                    .await
+                    {
                         BackoffAction::RetryNow => attempt = 0,
                         BackoffAction::TimerElapsed => {}
                         BackoffAction::Disconnect(reason) => {
@@ -971,7 +1041,15 @@ async fn run_host_worker(
                             v.state = HostState::Stopped;
                             v.error = reason;
                             let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
-                            match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+                            match wait_while_idle(
+                                &host_id,
+                                &mut rx,
+                                &mut config,
+                                &mut current_theme,
+                                &upd_tx,
+                            )
+                            .await
+                            {
                                 IdleAction::Reconnect => {
                                     attempt = 0;
                                     retry_error = None;
@@ -994,7 +1072,15 @@ async fn run_host_worker(
                     view.state = HostState::LegacyDaemon;
                     view.error = Some(err.message);
                     let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                    match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+                    match wait_while_idle(
+                        &host_id,
+                        &mut rx,
+                        &mut config,
+                        &mut current_theme,
+                        &upd_tx,
+                    )
+                    .await
+                    {
                         IdleAction::Reconnect => {
                             attempt = 0;
                             continue;
@@ -1009,7 +1095,16 @@ async fn run_host_worker(
                 retry_error.clone_from(&view.error);
                 view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
+                match wait_backoff(
+                    delay_ms,
+                    &host_id,
+                    &mut rx,
+                    &mut config,
+                    &mut current_theme,
+                    &upd_tx,
+                )
+                .await
+                {
                     BackoffAction::RetryNow => attempt = 0,
                     BackoffAction::TimerElapsed => {}
                     BackoffAction::Disconnect(_) => manual_stop = true,
@@ -1024,6 +1119,7 @@ async fn run_host_worker(
             .request(
                 Request::DesktopRegister {
                     app_id: Some(app_id.clone()),
+                    theme: Some(current_theme),
                 },
                 CALL_TIMEOUT,
             )
@@ -1039,7 +1135,16 @@ async fn run_host_worker(
                 retry_error.clone_from(&view.error);
                 view.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(view));
-                match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
+                match wait_backoff(
+                    delay_ms,
+                    &host_id,
+                    &mut rx,
+                    &mut config,
+                    &mut current_theme,
+                    &upd_tx,
+                )
+                .await
+                {
                     BackoffAction::RetryNow => attempt = 0,
                     BackoffAction::TimerElapsed => {}
                     BackoffAction::Disconnect(_) => manual_stop = true,
@@ -1051,6 +1156,7 @@ async fn run_host_worker(
         let registered = result_as::<tarmac_proto::DesktopRegistered>(registered_value).ok();
         let usage_stats_version = registered.as_ref().and_then(|r| r.usage_stats_version);
         let git_history_version = registered.as_ref().and_then(|r| r.git_history_version);
+        let terminal_theme_version = registered.as_ref().and_then(|r| r.terminal_theme_version);
 
         attempt = 0;
         view.state = HostState::Connected;
@@ -1062,6 +1168,7 @@ async fn run_host_worker(
         view.remote_home = Some(conn.header.home.clone());
         view.usage_stats_version = usage_stats_version;
         view.git_history_version = git_history_version;
+        view.terminal_theme_version = terminal_theme_version;
         let _ = upd_tx.send(RemoteUpdate::HostChanged(view.clone()));
 
         let prefixed: Vec<SessionInfo> = sessions
@@ -1076,10 +1183,12 @@ async fn run_host_worker(
         let caps = HostCapabilities {
             usage: usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION),
             git_history: git_history_version == Some(tarmac_proto::GIT_HISTORY_VERSION),
+            terminal_theme: terminal_theme_version == Some(tarmac_proto::TERMINAL_THEME_VERSION),
         };
         let session_end = drive_connected_host(
             &config.id,
             caps,
+            &mut current_theme,
             &conn.client,
             &conn.header.shell,
             &mut conn.events,
@@ -1097,7 +1206,9 @@ async fn run_host_worker(
                 v.state = HostState::Stopped;
                 v.error = reason;
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
-                match wait_while_idle(&host_id, &mut rx, &mut config, &upd_tx).await {
+                match wait_while_idle(&host_id, &mut rx, &mut config, &mut current_theme, &upd_tx)
+                    .await
+                {
                     IdleAction::Reconnect => attempt = 0,
                     IdleAction::Stop => break,
                 }
@@ -1117,7 +1228,16 @@ async fn run_host_worker(
                 retry_error.clone_from(&v.error);
                 v.retry_at_ms = Some(now_ms() + delay_ms as i64);
                 let _ = upd_tx.send(RemoteUpdate::HostChanged(v));
-                match wait_backoff(delay_ms, &host_id, &mut rx, &mut config, &upd_tx).await {
+                match wait_backoff(
+                    delay_ms,
+                    &host_id,
+                    &mut rx,
+                    &mut config,
+                    &mut current_theme,
+                    &upd_tx,
+                )
+                .await
+                {
                     BackoffAction::RetryNow => attempt = 0,
                     BackoffAction::TimerElapsed => {}
                     BackoffAction::Disconnect(_) => manual_stop = true,
@@ -1158,11 +1278,14 @@ fn remote_create_options(shell: &BridgeShell, cwd: String) -> CreateOptions {
 struct HostCapabilities {
     usage: bool,
     git_history: bool,
+    terminal_theme: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive_connected_host(
     host_id: &str,
     caps: HostCapabilities,
+    current_theme: &mut tarmac_proto::TerminalTheme,
     client: &AsyncClient,
     shell: &BridgeShell,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
@@ -1194,6 +1317,12 @@ async fn drive_connected_host(
                     HostWorkerMsg::Disconnect(reason) => return ConnectedEnd::ManualDisconnect(reason),
                     HostWorkerMsg::Reconnect => return ConnectedEnd::ReconnectNow(None),
                     HostWorkerMsg::UpdateConfig(cfg) => return ConnectedEnd::ReconnectNow(Some(cfg)),
+                    HostWorkerMsg::SetTheme(theme) => {
+                        *current_theme = theme;
+                        if caps.terminal_theme {
+                            let _ = client.request(Request::SetTheme { theme }, CALL_TIMEOUT).await;
+                        }
+                    }
                     HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, caps, client, shell, rpc, upd_tx).await,
                 }
             }
@@ -1487,6 +1616,7 @@ async fn wait_while_idle(
     host_id: &str,
     rx: &mut mpsc::UnboundedReceiver<HostWorkerMsg>,
     config: &mut HostConfig,
+    current_theme: &mut tarmac_proto::TerminalTheme,
     upd_tx: &mpsc::UnboundedSender<RemoteUpdate>,
 ) -> IdleAction {
     while let Some(msg) = rx.recv().await {
@@ -1496,6 +1626,9 @@ async fn wait_while_idle(
             HostWorkerMsg::UpdateConfig(cfg) => {
                 *config = cfg;
                 return IdleAction::Reconnect;
+            }
+            HostWorkerMsg::SetTheme(theme) => {
+                *current_theme = theme;
             }
             HostWorkerMsg::Disconnect(_) => {}
             HostWorkerMsg::Rpc(HostRpc::UsageRequest { ticket, .. }) => {
@@ -1529,6 +1662,7 @@ async fn wait_backoff(
     host_id: &str,
     rx: &mut mpsc::UnboundedReceiver<HostWorkerMsg>,
     config: &mut HostConfig,
+    current_theme: &mut tarmac_proto::TerminalTheme,
     upd_tx: &mpsc::UnboundedSender<RemoteUpdate>,
 ) -> BackoffAction {
     let timer = tokio::time::sleep(Duration::from_millis(delay_ms));
@@ -1543,6 +1677,9 @@ async fn wait_backoff(
                     Some(HostWorkerMsg::UpdateConfig(cfg)) => {
                         *config = cfg;
                         return BackoffAction::RetryNow;
+                    }
+                    Some(HostWorkerMsg::SetTheme(theme)) => {
+                        *current_theme = theme;
                     }
                     Some(HostWorkerMsg::Disconnect(reason)) => return BackoffAction::Disconnect(reason),
                     Some(HostWorkerMsg::Rpc(HostRpc::UsageRequest { ticket, .. })) => {
@@ -1592,6 +1729,7 @@ mod tests {
             HostCapabilities {
                 usage: false,
                 git_history: false,
+                terminal_theme: false,
             },
             &client,
             &BridgeShell {
@@ -1626,6 +1764,7 @@ mod tests {
             HostCapabilities {
                 usage: false,
                 git_history: false,
+                terminal_theme: false,
             },
             &client,
             &BridgeShell {
@@ -1672,6 +1811,7 @@ mod tests {
             HostCapabilities {
                 usage: true,
                 git_history: true,
+                terminal_theme: true,
             },
             &client,
             &BridgeShell {
@@ -1716,8 +1856,16 @@ mod tests {
         .unwrap();
         tx.send(HostWorkerMsg::Stop).unwrap();
         let (updates_tx, mut updates_rx) = mpsc::unbounded_channel();
+        let mut current_theme = tarmac_proto::TerminalTheme::Dark;
         assert!(matches!(
-            wait_while_idle("host-b", &mut rx, &mut config, &updates_tx).await,
+            wait_while_idle(
+                "host-b",
+                &mut rx,
+                &mut config,
+                &mut current_theme,
+                &updates_tx,
+            )
+            .await,
             IdleAction::Stop
         ));
         let RemoteUpdate::UsageResult {

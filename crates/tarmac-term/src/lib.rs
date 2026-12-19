@@ -21,6 +21,7 @@ mod tests;
 pub use alacritty_terminal;
 pub use chunker::OutputChunker;
 pub use log::{OutputLog, RETAIN_BYTES, Record, SUBSCRIBER_BYTES, Subscriber};
+pub use palette::TerminalTheme;
 pub use screen::ScreenText;
 pub use snapshot::{MAX_SNAPSHOT_BYTES, SNAPSHOT_FORMAT};
 pub use terminal::{Listener, Mode, Terminal};

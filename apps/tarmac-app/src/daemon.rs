@@ -278,6 +278,7 @@ pub enum DaemonCommand {
         ticket: u64,
         request: Request,
     },
+    SetTheme(tarmac_proto::TerminalTheme),
     ShutdownLegacy,
     RequestExit,
     ConfirmExitSessions,
@@ -381,16 +382,22 @@ impl DaemonBridge {
     }
 }
 
+struct HandshakeCaps {
+    usage: bool,
+    git_history: bool,
+    terminal_theme: bool,
+}
+
 async fn connect_and_handshake(
     data_dir: &Path,
     app_id: &str,
+    theme: tarmac_proto::TerminalTheme,
 ) -> Result<
     (
         AsyncClient,
         mpsc::UnboundedReceiver<ServerEvent>,
         Vec<SessionInfo>,
-        bool,
-        bool,
+        HandshakeCaps,
     ),
     ConnectOutcome,
 > {
@@ -466,6 +473,7 @@ async fn connect_and_handshake(
         .request(
             Request::DesktopRegister {
                 app_id: Some(app_id.to_owned()),
+                theme: Some(theme),
             },
             CONNECT_TIMEOUT,
         )
@@ -478,19 +486,18 @@ async fn connect_and_handshake(
         }
     };
 
-    let usage_supported = registered
-        .as_ref()
-        .is_some_and(|v| v.usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION));
-    let git_history_supported = registered
-        .as_ref()
-        .is_some_and(|v| v.git_history_version == Some(tarmac_proto::GIT_HISTORY_VERSION));
-    Ok((
-        client,
-        events,
-        sessions,
-        usage_supported,
-        git_history_supported,
-    ))
+    let caps = HandshakeCaps {
+        usage: registered
+            .as_ref()
+            .is_some_and(|v| v.usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION)),
+        git_history: registered
+            .as_ref()
+            .is_some_and(|v| v.git_history_version == Some(tarmac_proto::GIT_HISTORY_VERSION)),
+        terminal_theme: registered.as_ref().is_some_and(|v| {
+            v.terminal_theme_version == Some(tarmac_proto::TERMINAL_THEME_VERSION)
+        }),
+    };
+    Ok((client, events, sessions, caps))
 }
 
 fn classify_handshake_error(err: ClientError) -> ConnectOutcome {
@@ -531,24 +538,37 @@ async fn run_bridge(
     upd_tx: mpsc::UnboundedSender<DaemonUpdate>,
 ) {
     let mut machine = ConnectionMachine::new();
+    let mut current_theme = tarmac_proto::TerminalTheme::Dark;
     let _ = upd_tx.send(DaemonUpdate::Connecting);
 
     loop {
+        // Pick up any queued SetTheme sent right after start() before the first handshake.
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                DaemonCommand::SetTheme(theme) => current_theme = theme,
+                DaemonCommand::ConfirmQuitAppOnly | DaemonCommand::ConfirmExitSessions => {
+                    machine.commit_quit();
+                    let _ = upd_tx.send(DaemonUpdate::QuitApp);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if machine.quitting {
             break;
         }
-        match connect_and_handshake(&data_dir, &app_id).await {
-            Ok((client, mut events, sessions, usage_supported, git_history_supported)) => {
+        match connect_and_handshake(&data_dir, &app_id, current_theme).await {
+            Ok((client, mut events, sessions, caps)) => {
                 machine.on_connect_outcome(ConnectOutcome::Ready);
                 let _ = upd_tx.send(DaemonUpdate::Connected);
-                let _ = upd_tx.send(DaemonUpdate::UsageCapability(usage_supported));
-                let _ = upd_tx.send(DaemonUpdate::GitHistoryCapability(git_history_supported));
+                let _ = upd_tx.send(DaemonUpdate::UsageCapability(caps.usage));
+                let _ = upd_tx.send(DaemonUpdate::GitHistoryCapability(caps.git_history));
                 let _ = upd_tx.send(DaemonUpdate::SessionList(sessions));
 
                 let disconnected = run_connected_session(
                     &client,
-                    usage_supported,
-                    git_history_supported,
+                    caps,
+                    &mut current_theme,
                     &mut events,
                     &mut cmd_rx,
                     &upd_tx,
@@ -564,13 +584,20 @@ async fn run_bridge(
                         if let ConnectionState::Reconnecting(ref msg) = machine.state {
                             let _ = upd_tx.send(DaemonUpdate::Reconnecting(msg.clone()));
                         }
-                        if wait_reconnect_or_command(&mut cmd_rx, &upd_tx).await {
+                        if wait_reconnect_or_command(&mut cmd_rx, &upd_tx, &mut current_theme).await
+                        {
                             break;
                         }
                     }
                     ConnectAction::StopForLegacy => {
-                        if wait_until_retry_or_close(&data_dir, &mut cmd_rx, &upd_tx, &mut machine)
-                            .await
+                        if wait_until_retry_or_close(
+                            &data_dir,
+                            &mut cmd_rx,
+                            &upd_tx,
+                            &mut machine,
+                            &mut current_theme,
+                        )
+                        .await
                         {
                             break;
                         }
@@ -583,8 +610,14 @@ async fn run_bridge(
                 match (&machine.state, action) {
                     (ConnectionState::LegacyDaemon(msg), ConnectAction::StopForLegacy) => {
                         let _ = upd_tx.send(DaemonUpdate::LegacyDaemon(msg.clone()));
-                        if wait_until_retry_or_close(&data_dir, &mut cmd_rx, &upd_tx, &mut machine)
-                            .await
+                        if wait_until_retry_or_close(
+                            &data_dir,
+                            &mut cmd_rx,
+                            &upd_tx,
+                            &mut machine,
+                            &mut current_theme,
+                        )
+                        .await
                         {
                             break;
                         }
@@ -595,13 +628,15 @@ async fn run_bridge(
                         } else {
                             let _ = upd_tx.send(DaemonUpdate::Reconnecting(msg.clone()));
                         }
-                        if wait_reconnect_or_command(&mut cmd_rx, &upd_tx).await {
+                        if wait_reconnect_or_command(&mut cmd_rx, &upd_tx, &mut current_theme).await
+                        {
                             break;
                         }
                     }
                     (ConnectionState::Reconnecting(msg), _) => {
                         let _ = upd_tx.send(DaemonUpdate::Reconnecting(msg.clone()));
-                        if wait_reconnect_or_command(&mut cmd_rx, &upd_tx).await {
+                        if wait_reconnect_or_command(&mut cmd_rx, &upd_tx, &mut current_theme).await
+                        {
                             break;
                         }
                     }
@@ -614,8 +649,8 @@ async fn run_bridge(
 
 async fn run_connected_session(
     client: &AsyncClient,
-    usage_supported: bool,
-    git_history_supported: bool,
+    caps: HandshakeCaps,
+    current_theme: &mut tarmac_proto::TerminalTheme,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<DaemonCommand>,
     upd_tx: &mpsc::UnboundedSender<DaemonUpdate>,
@@ -706,6 +741,7 @@ async fn run_connected_session(
                     DaemonCommand::GitHistory { ticket, request } => {
                         let git_client = client.clone();
                         let git_tx = upd_tx.clone();
+                        let git_history_supported = caps.git_history;
                         tokio::spawn(async move {
                             let result = if git_history_supported {
                                 git_client
@@ -724,6 +760,7 @@ async fn run_connected_session(
                     DaemonCommand::UsageRequest { ticket, request } => {
                         let usage_client = client.clone();
                         let usage_tx = upd_tx.clone();
+                        let usage_supported = caps.usage;
                         tokio::spawn(async move {
                             let result = if usage_supported {
                                 usage_client.request(request, CONNECT_TIMEOUT).await
@@ -732,6 +769,14 @@ async fn run_connected_session(
                             };
                             let _ = usage_tx.send(DaemonUpdate::UsageResult { ticket, result });
                         });
+                    }
+                    DaemonCommand::SetTheme(theme) => {
+                        *current_theme = theme;
+                        if caps.terminal_theme {
+                            let _ = client
+                                .request(Request::SetTheme { theme }, CONNECT_TIMEOUT)
+                                .await;
+                        }
                     }
                     DaemonCommand::ShutdownLegacy => {}
                     DaemonCommand::RequestExit => {
@@ -798,6 +843,7 @@ async fn run_connected_session(
 async fn wait_reconnect_or_command(
     cmd_rx: &mut mpsc::UnboundedReceiver<DaemonCommand>,
     upd_tx: &mpsc::UnboundedSender<DaemonUpdate>,
+    current_theme: &mut tarmac_proto::TerminalTheme,
 ) -> bool {
     let sleep = tokio::time::sleep(RECONNECT_DELAY);
     tokio::pin!(sleep);
@@ -807,6 +853,9 @@ async fn wait_reconnect_or_command(
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
                     None => return true,
+                    Some(DaemonCommand::SetTheme(theme)) => {
+                        *current_theme = theme;
+                    }
                     Some(DaemonCommand::RequestExit) => {
                         let _ = upd_tx.send(DaemonUpdate::PromptExitUnavailable("daemon 未连接".to_owned()));
                     }
@@ -911,9 +960,13 @@ async fn wait_until_retry_or_close(
     cmd_rx: &mut mpsc::UnboundedReceiver<DaemonCommand>,
     upd_tx: &mpsc::UnboundedSender<DaemonUpdate>,
     machine: &mut ConnectionMachine,
+    current_theme: &mut tarmac_proto::TerminalTheme,
 ) -> bool {
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
+            DaemonCommand::SetTheme(theme) => {
+                *current_theme = theme;
+            }
             DaemonCommand::RequestExit
             | DaemonCommand::ConfirmQuitAppOnly
             | DaemonCommand::ConfirmExitSessions => {

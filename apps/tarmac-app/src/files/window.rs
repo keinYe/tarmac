@@ -18,7 +18,7 @@ use crate::app::{
 use crate::files::{SideView, ui::FileOp, view};
 use crate::remote::config::LOCAL_HOST;
 use crate::sidebar::icons;
-use crate::theme::{self, ThemePalette};
+use crate::theme::{self, ThemePalette, with_alpha};
 use crate::titlebar::model::{exceeds_drag_threshold, shows_client_window_controls};
 
 pub const FILE_WINDOW_TITLEBAR_HEIGHT: f32 = 40.0;
@@ -35,6 +35,7 @@ struct FileTitlebarMeta {
     host_label: String,
     host_online: bool,
     is_local: bool,
+    can_insert_ref: bool,
 }
 
 impl FileWindowView {
@@ -123,6 +124,7 @@ impl FileWindowView {
             host_label,
             host_online,
             is_local,
+            can_insert_ref,
         } = meta;
         let style = tarmac_sys::env::titlebar_style();
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -230,6 +232,8 @@ impl FileWindowView {
                     .child(self.key.root.clone()),
             );
 
+        let app_insert = self.app.clone();
+        let insert_key = self.key.clone();
         let app_git = self.app.clone();
         let git_host = self.key.host.clone();
         let git_root = self.key.root.clone();
@@ -302,6 +306,43 @@ impl FileWindowView {
             .gap(px(4.0))
             .flex_shrink_0()
             .h_full()
+            .child(
+                div()
+                    .id("file-win-insert-ref")
+                    .flex()
+                    .items_center()
+                    .h(px(25.0))
+                    .px(px(9.0))
+                    .rounded(px(999.0))
+                    .bg(if can_insert_ref {
+                        palette.sys_blue_soft
+                    } else {
+                        palette.pill_bg
+                    })
+                    .border_1()
+                    .border_color(if can_insert_ref {
+                        with_alpha(palette.sys_blue, 0.34)
+                    } else {
+                        palette.pill_border
+                    })
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if can_insert_ref {
+                        palette.sys_blue
+                    } else {
+                        palette.text_tertiary
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, _, cx| {
+                        let k = insert_key.clone();
+                        app_insert.update(cx, |app, cx| app.files_insert_active_reference(&k, cx));
+                    })
+                    .child("插入路径引用到当前会话"),
+            )
             .child(
                 div()
                     .id("file-win-open-git")
@@ -465,85 +506,113 @@ impl Focusable for FileWindowView {
 impl Render for FileWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key.clone();
-        let (palette, branch, host_label, host_online, is_local, body, overlay, refocus) =
-            self.app.update(cx, |app_view, app_cx| {
+        let (
+            palette,
+            branch,
+            host_label,
+            host_online,
+            is_local,
+            can_insert_ref,
+            body,
+            overlay,
+            toast,
+            refocus,
+        ) = self.app.update(cx, |app_view, app_cx| {
+            app_view
+                .files_ui
+                .sync_for(&key, &mut app_view.state.files, window, app_cx);
+            if app_view
+                .files_ui
+                .palette_stale_for(&key, &app_view.state.files)
+            {
                 app_view
                     .files_ui
-                    .sync_for(&key, &mut app_view.state.files, window, app_cx);
-                if app_view
-                    .files_ui
-                    .palette_stale_for(&key, &app_view.state.files)
-                {
-                    app_view
-                        .files_ui
-                        .rank_palette(&app_view.state.files, app_cx);
-                }
-                if app_view
-                    .state
-                    .files
-                    .project_view(&key)
-                    .is_some_and(|p| p.side_view == SideView::Search)
-                {
-                    app_view.files_ui.sync_search_input_for(
-                        &key,
-                        &app_view.state.files,
-                        window,
-                        app_cx,
-                    );
-                }
-                app_view.prepare_markdown_for(&key, app_cx);
-                app_view.flush_files();
+                    .rank_palette(&app_view.state.files, app_cx);
+            }
+            if app_view
+                .state
+                .files
+                .project_view(&key)
+                .is_some_and(|p| p.side_view == SideView::Search)
+            {
+                app_view.files_ui.sync_search_input_for(
+                    &key,
+                    &app_view.state.files,
+                    window,
+                    app_cx,
+                );
+            }
+            app_view.prepare_markdown_for(&key, app_cx);
+            app_view.flush_files();
 
-                let refocus = if app_view.files_ui.refocus_window.as_ref() == Some(&key) {
-                    app_view.files_ui.refocus_window = None;
-                    true
-                } else {
-                    false
-                };
+            let refocus = if app_view.files_ui.refocus_window.as_ref() == Some(&key) {
+                app_view.files_ui.refocus_window = None;
+                true
+            } else {
+                false
+            };
 
-                let palette = app_view.state.palette();
-                let is_local = key.host == LOCAL_HOST;
-                let (host_label, host_online) = if is_local {
-                    ("本机".to_owned(), true)
-                } else {
-                    let name = app_view
-                        .state
-                        .host_view(&key.host)
-                        .map(|h| h.config.name.clone())
-                        .unwrap_or_else(|| key.host.clone());
-                    let online = !app_view.state.is_host_disconnected(&key.host);
-                    (name, online)
-                };
-                let branch = app_view
+            let palette = app_view.state.palette();
+            let is_local = key.host == LOCAL_HOST;
+            let (host_label, host_online) = if is_local {
+                ("本机".to_owned(), true)
+            } else {
+                let name = app_view
                     .state
-                    .files
-                    .project_view(&key)
-                    .and_then(|p| p.branch.clone())
-                    .or_else(|| {
-                        if is_local {
-                            app_view.state.branches.get(&key.root).cloned()
-                        } else {
-                            app_view
-                                .state
-                                .remote_branches
-                                .get(&(key.host.clone(), key.root.clone()))
-                                .cloned()
-                        }
-                    });
-                let body =
-                    view::render_for(&key, &app_view.state, &app_view.files_ui, window, app_cx);
-                let overlay = app_view.render_file_window_overlays(&key, app_cx);
-                (
-                    palette,
-                    branch,
-                    host_label,
-                    host_online,
-                    is_local,
-                    body,
-                    overlay,
-                    refocus,
-                )
-            });
+                    .host_view(&key.host)
+                    .map(|h| h.config.name.clone())
+                    .unwrap_or_else(|| key.host.clone());
+                let online = !app_view.state.is_host_disconnected(&key.host);
+                (name, online)
+            };
+            let branch = app_view
+                .state
+                .files
+                .project_view(&key)
+                .and_then(|p| p.branch.clone())
+                .or_else(|| {
+                    if is_local {
+                        app_view.state.branches.get(&key.root).cloned()
+                    } else {
+                        app_view
+                            .state
+                            .remote_branches
+                            .get(&(key.host.clone(), key.root.clone()))
+                            .cloned()
+                    }
+                });
+            let has_active_tab = app_view
+                .state
+                .files
+                .project_view(&key)
+                .and_then(|p| p.active_tab())
+                .is_some();
+            let has_live_target = app_view
+                .files_targets(&key.host)
+                .iter()
+                .any(|t| t.disabled.is_none());
+            let can_insert_ref = has_active_tab && has_live_target;
+            let toast = app_view
+                .state
+                .toast_notice
+                .as_ref()
+                .filter(|(_, until)| *until > std::time::Instant::now())
+                .map(|(msg, _)| msg.clone());
+            let body = view::render_for(&key, &app_view.state, &app_view.files_ui, window, app_cx);
+            let overlay = app_view.render_file_window_overlays(&key, app_cx);
+            (
+                palette,
+                branch,
+                host_label,
+                host_online,
+                is_local,
+                can_insert_ref,
+                body,
+                overlay,
+                toast,
+                refocus,
+            )
+        });
 
         if refocus {
             window.focus(&self.focus, cx);
@@ -556,6 +625,7 @@ impl Render for FileWindowView {
                 host_label,
                 host_online,
                 is_local,
+                can_insert_ref,
             },
             window,
             cx,
@@ -687,5 +757,23 @@ impl Render for FileWindowView {
             .child(titlebar)
             .child(body)
             .when_some(overlay, |el, ov| el.child(ov))
+            .when_some(toast, |el, msg| {
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(16.0))
+                        .bottom(px(16.0))
+                        .px(px(13.0))
+                        .py(px(8.5))
+                        .rounded(px(10.0))
+                        .bg(palette.popover_bg)
+                        .border_1()
+                        .border_color(palette.popover_border)
+                        .shadow_lg()
+                        .text_size(px(12.0))
+                        .text_color(palette.text_primary)
+                        .child(msg),
+                )
+            })
     }
 }

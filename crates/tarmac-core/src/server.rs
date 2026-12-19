@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -150,6 +150,7 @@ impl Daemon {
             now_ms: options.now_ms,
             peers: StdMutex::new(HashMap::new()),
             sessions: StdMutex::new(HashMap::new()),
+            terminal_theme: AtomicU8::new(0),
             persist_notify: Notify::new(),
         });
         let registry = RegistryStore::new(data_dir.clone(), serde_json::Map::new());
@@ -712,10 +713,13 @@ impl Daemon {
                 let list = self.list();
                 serde_json::to_value(list).map_err(|e| e.to_string())
             }
-            Request::DesktopRegister { app_id } => {
+            Request::DesktopRegister { app_id, theme } => {
                 peer.set_desktop(true);
                 if let Some(id) = app_id.filter(|s| s.len() <= 64) {
                     peer.set_app_id(Some(id));
+                }
+                if let Some(theme) = theme {
+                    self.services.set_terminal_theme(theme);
                 }
                 let desktops = self
                     .services
@@ -729,8 +733,13 @@ impl Daemon {
                     desktops,
                     usage_stats_version: Some(tarmac_proto::USAGE_STATS_VERSION),
                     git_history_version: Some(tarmac_proto::GIT_HISTORY_VERSION),
+                    terminal_theme_version: Some(tarmac_proto::TERMINAL_THEME_VERSION),
                 })
                 .map_err(|e| e.to_string())
+            }
+            Request::SetTheme { theme } => {
+                self.services.set_terminal_theme(theme);
+                Ok(Value::Null)
             }
             Request::DesktopExit { confirmed } => {
                 if !peer.is_desktop() {

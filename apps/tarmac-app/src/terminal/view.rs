@@ -30,7 +30,7 @@ use crate::daemon::{DaemonBridge, DaemonCommand};
 use crate::remote::config::{LOCAL_HOST, split_id};
 use crate::remote::hosts::{RemoteCommand, RemoteHostManager};
 use crate::remote::upload::{format_uploaded_paths, normalize_clipboard_image};
-use crate::theme::{self, FONT_CJK, FONT_MONO, FONT_SYMBOLS};
+use crate::theme::{FONT_CJK, FONT_MONO, FONT_SYMBOLS, ThemeMode, ThemePalette};
 
 pub const FONT_SIZE: f32 = 16.0;
 pub const LETTER_SPACING: f32 = 0.5;
@@ -104,6 +104,7 @@ pub struct TerminalPaneView {
     ctrl: bool,
     /// The App, asked whether a path exists in the session's project and to open it.
     app: Option<WeakEntity<TarmacAppView>>,
+    pub(crate) theme_mode: ThemeMode,
 }
 
 /// A project path shown in the terminal: viewport row, columns `start..end`, and where to go.
@@ -163,11 +164,19 @@ impl TerminalPaneView {
             hover: None,
             ctrl: false,
             app: None,
+            theme_mode: ThemeMode::Dark,
         }
     }
 
     pub fn set_app(&mut self, app: WeakEntity<TarmacAppView>) {
         self.app = Some(app);
+    }
+
+    pub fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        if self.theme_mode != mode {
+            self.theme_mode = mode;
+            cx.notify();
+        }
     }
 
     /// The text of a viewport row and the column of each of its characters.
@@ -917,10 +926,12 @@ impl Focusable for TerminalPaneView {
 
 impl Render for TerminalPaneView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let term_pal = palette::TerminalPalette::for_mode(self.theme_mode);
+        let ui_pal = ThemePalette::for_mode(self.theme_mode);
         div()
             .relative()
             .size_full()
-            .bg(palette::to_hsla(palette::BACKGROUND))
+            .bg(palette::to_hsla(term_pal.background))
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::on_key_down))
@@ -944,12 +955,12 @@ impl Render for TerminalPaneView {
                         .bottom(px(14.0))
                         .px(px(10.0))
                         .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(theme::color(theme::RAISE))
+                        .rounded(px(8.0))
+                        .bg(ui_pal.popover_bg)
                         .border_1()
-                        .border_color(theme::color(theme::APPROVAL))
+                        .border_color(ui_pal.sys_red)
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::APPROVAL))
+                        .text_color(ui_pal.sys_red)
                         .child(err),
                 )
             })

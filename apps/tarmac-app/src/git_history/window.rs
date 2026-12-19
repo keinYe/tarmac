@@ -10,12 +10,13 @@ use gpui::{
 };
 use tarmac_sys::env::TitlebarStyle;
 
+use super::model::{GitShowState, commit_reference};
 use super::view;
 use crate::app::TarmacAppView;
 use crate::files::ProjectKey;
 use crate::remote::config::LOCAL_HOST;
 use crate::sidebar::icons;
-use crate::theme::{self, ThemePalette};
+use crate::theme::{self, ThemePalette, with_alpha};
 use crate::titlebar::model::{exceeds_drag_threshold, shows_client_window_controls};
 
 pub const GIT_WINDOW_TITLEBAR_HEIGHT: f32 = 40.0;
@@ -32,6 +33,7 @@ struct GitTitlebarMeta {
     host_label: String,
     host_online: bool,
     is_local: bool,
+    selected_commit_ref: Option<String>,
 }
 
 impl GitHistoryWindowView {
@@ -67,6 +69,7 @@ impl GitHistoryWindowView {
             host_label,
             host_online,
             is_local,
+            selected_commit_ref,
         } = meta;
 
         let (pill_bg, pill_fg, dot_col) = if is_local {
@@ -97,7 +100,7 @@ impl GitHistoryWindowView {
                     .path(icons::BRANCH)
                     .size(px(14.0))
                     .flex_shrink_0()
-                    .text_color(palette.sys_purple),
+                    .text_color(palette.sys_mint),
             )
             .child(
                 div()
@@ -118,14 +121,16 @@ impl GitHistoryWindowView {
                         .px(px(7.0))
                         .py(px(1.5))
                         .rounded(px(6.0))
-                        .bg(palette.sys_green_soft)
+                        .bg(palette.pill_bg)
+                        .border_1()
+                        .border_color(palette.pill_border)
                         .flex_shrink_0()
                         .child(
                             div()
                                 .font_family(theme::FONT_MONO)
                                 .text_size(px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(palette.sys_green)
+                                .text_color(palette.text_secondary)
                                 .child(b),
                         ),
                 )
@@ -225,6 +230,9 @@ impl GitHistoryWindowView {
 
         let hover_bg = palette.fill_hover;
         let hover_fg = palette.text_primary;
+        let app_insert = self.app.clone();
+        let insert_host = self.key.host.clone();
+        let can_insert = selected_commit_ref.is_some();
         let app_refresh = self.app.clone();
         let key_refresh = self.key.clone();
         let app_files = self.app.clone();
@@ -238,6 +246,48 @@ impl GitHistoryWindowView {
             .gap(px(4.0))
             .flex_shrink_0()
             .h_full()
+            .child(
+                div()
+                    .id("git-win-insert-ref")
+                    .flex()
+                    .items_center()
+                    .h(px(25.0))
+                    .px(px(9.0))
+                    .rounded(px(999.0))
+                    .bg(if can_insert {
+                        palette.sys_blue_soft
+                    } else {
+                        palette.pill_bg
+                    })
+                    .border_1()
+                    .border_color(if can_insert {
+                        with_alpha(palette.sys_blue, 0.34)
+                    } else {
+                        palette.pill_border
+                    })
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if can_insert {
+                        palette.sys_blue
+                    } else {
+                        palette.text_tertiary
+                    })
+                    .when(can_insert, |el| el.cursor_pointer())
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .when_some(selected_commit_ref, |el, cite| {
+                        el.on_click(move |_, _, cx| {
+                            let h = insert_host.clone();
+                            let c = cite.clone();
+                            app_insert.update(cx, |app, cx| {
+                                app.git_history_insert_reference(&h, c, cx);
+                            });
+                        })
+                    })
+                    .child("插入提交引用到当前会话"),
+            )
             .child(
                 div()
                     .id("git-win-refresh")
@@ -462,7 +512,19 @@ impl Render for GitHistoryWindowView {
                         .cloned()
                 }
             });
-            let body = view::render_for(&key, &app_view.state, hist, utc_offset, app_cx);
+            let selected_commit_ref = hist.and_then(|h| match h.selected_detail() {
+                Some(GitShowState::Ready(detail)) => Some(commit_reference(detail, None)),
+                _ => None,
+            });
+            let body = view::render_for(
+                &key,
+                &app_view.state,
+                hist,
+                &host_label,
+                branch.as_deref(),
+                utc_offset,
+                app_cx,
+            );
             let toast = app_view
                 .state
                 .toast_notice
@@ -476,6 +538,7 @@ impl Render for GitHistoryWindowView {
                     host_label,
                     host_online,
                     is_local,
+                    selected_commit_ref,
                 },
                 body,
                 toast,

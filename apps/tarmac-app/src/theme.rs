@@ -16,15 +16,6 @@ pub const TITLEBAR_HEIGHT: f32 = 44.0;
 pub const SIDEBAR_WIDTH: f32 = 292.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 312.0;
 
-pub const BG: u32 = 0x111216;
-pub const RAISE: u32 = 0x1a1c22;
-pub const LINE: u32 = 0x262b31;
-
-pub const TEXT: u32 = 0xe4e7ea;
-pub const FAINT: u32 = 0x7d858e;
-pub const ACCENT: u32 = 0x0a84ff;
-
-pub const APPROVAL: u32 = 0xff453a;
 pub const EXITED: u32 = 0x626a73;
 
 pub const CLAUDE: u32 = 0xe8835f;
@@ -67,10 +58,17 @@ impl ThemeMode {
     pub const fn is_dark(self) -> bool {
         matches!(self, ThemeMode::Dark)
     }
+
+    pub const fn to_proto_theme(self) -> tarmac_proto::TerminalTheme {
+        match self {
+            ThemeMode::Dark => tarmac_proto::TerminalTheme::Dark,
+            ThemeMode::Light => tarmac_proto::TerminalTheme::Light,
+        }
+    }
 }
 
 /// Apple Sequoia-inspired semantic palette for Dark and Light appearance modes.
-/// The terminal canvas stays high-contrast dark in both modes to preserve ANSI readability.
+/// Both chrome and terminal canvas adapt cleanly to Dark and Light modes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemePalette {
     pub mode: ThemeMode,
@@ -140,7 +138,7 @@ impl ThemePalette {
             titlebar_bg: rgba(0x18191e, 0.96),
             sidebar_bg: rgba(0x16171c, 0.96),
             inspector_bg: rgba(0x16171c, 0.96),
-            terminal_bg: color(0x0d0e12),
+            terminal_bg: color(0x121417),
             surface_1: color(0x1a1c22),
             surface_2: color(0x22252d),
             surface_3: color(0x2b2f39),
@@ -201,7 +199,7 @@ impl ThemePalette {
             titlebar_bg: rgba(0xf6f6f8, 0.96),
             sidebar_bg: rgba(0xeeeff3, 0.96),
             inspector_bg: rgba(0xf4f5f8, 0.96),
-            terminal_bg: color(0x15171c),
+            terminal_bg: color(0xfafafa),
             surface_1: color(0xffffff),
             surface_2: color(0xf2f3f7),
             surface_3: color(0xe7e8ee),
@@ -288,16 +286,16 @@ mod tests {
     }
 
     #[test]
-    fn dark_and_light_palettes_preserve_contrast_and_keep_terminal_dark() {
+    fn dark_and_light_palettes_preserve_contrast_and_adapt_terminal_canvas() {
         let dark = ThemePalette::for_mode(ThemeMode::Dark);
         let light = ThemePalette::for_mode(ThemeMode::Light);
         assert!(dark.win_bg.l < 0.2);
         assert!(light.win_bg.l > 0.9);
         assert!(dark.text_primary.l > 0.8);
         assert!(light.text_primary.l < 0.2);
-        // Terminal canvas stays high-contrast dark in both modes.
+        // Terminal canvas follows appearance mode with high contrast in both modes.
         assert!(dark.terminal_bg.l < 0.15);
-        assert!(light.terminal_bg.l < 0.15);
+        assert!(light.terminal_bg.l > 0.92);
         // Heatmap ramp increases alpha/intensity cleanly.
         assert_eq!(dark.heat.len(), 5);
         assert_eq!(light.heat.len(), 5);

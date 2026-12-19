@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ use tarmac_sys::process::{
 };
 use tarmac_term::{
     Error as TermError, Mode, OutputChunker, OutputLog, Record, SNAPSHOT_FORMAT, Subscriber,
-    Terminal,
+    Terminal, TerminalTheme,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 
@@ -72,10 +73,45 @@ pub struct DaemonServices {
     pub now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub peers: StdMutex<HashMap<u64, Arc<PeerHandle>>>,
     pub sessions: StdMutex<HashMap<String, Arc<SessionContext>>>,
+    pub terminal_theme: AtomicU8,
     pub persist_notify: Notify,
 }
 
+pub fn proto_to_term_theme(theme: tarmac_proto::TerminalTheme) -> TerminalTheme {
+    match theme {
+        tarmac_proto::TerminalTheme::Dark => TerminalTheme::Dark,
+        tarmac_proto::TerminalTheme::Light => TerminalTheme::Light,
+    }
+}
+
 impl DaemonServices {
+    pub fn terminal_theme(&self) -> TerminalTheme {
+        match self.terminal_theme.load(Ordering::Acquire) {
+            1 => TerminalTheme::Light,
+            _ => TerminalTheme::Dark,
+        }
+    }
+
+    pub fn set_terminal_theme(&self, theme: tarmac_proto::TerminalTheme) {
+        let val = match theme {
+            tarmac_proto::TerminalTheme::Dark => 0,
+            tarmac_proto::TerminalTheme::Light => 1,
+        };
+        self.terminal_theme.store(val, Ordering::Release);
+        let term_theme = proto_to_term_theme(theme);
+        let sessions: Vec<Arc<SessionContext>> = {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect()
+        };
+        for session in sessions {
+            session.set_terminal_theme(term_theme);
+        }
+    }
+
     pub fn now(&self) -> u64 {
         (self.now_ms)()
     }
@@ -428,8 +464,9 @@ impl SessionContext {
             None
         };
 
-        let term = Terminal::new(Mode::Authoritative, options.cols, options.rows)
+        let mut term = Terminal::new(Mode::Authoritative, options.cols, options.rows)
             .map_err(|e| e.to_string())?;
+        let _ = term.set_theme(services.terminal_theme());
         let spawned = spawn_pty(
             &options.command,
             &options.args,
@@ -804,6 +841,19 @@ impl SessionContext {
         }
         if let Some((peer_id, events)) = events_to_send {
             self.deliver_events(peer_id, events);
+        }
+    }
+
+    pub fn set_terminal_theme(&self, theme: TerminalTheme) {
+        let reply = {
+            let mut guard = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_mut()
+                .map(|term_state| term_state.terminal.set_theme(theme))
+                .unwrap_or_default()
+        };
+        if !reply.is_empty() {
+            self.write_pty_raw(&reply);
         }
     }
 

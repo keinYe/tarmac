@@ -64,19 +64,22 @@ fn desktop_registered_advertises_camel_case_capability_and_reads_legacy_shape() 
         desktops: 1,
         usage_stats_version: Some(USAGE_STATS_VERSION),
         git_history_version: Some(GIT_HISTORY_VERSION),
+        terminal_theme_version: Some(TERMINAL_THEME_VERSION),
     })
     .unwrap();
     assert_eq!(
         current,
-        json!({"desktops": 1, "usageStatsVersion": 1, "gitHistoryVersion": 1})
+        json!({"desktops": 1, "usageStatsVersion": 1, "gitHistoryVersion": 1, "terminalThemeVersion": 1})
     );
     let legacy: DesktopRegistered = serde_json::from_value(json!({"desktops": 1})).unwrap();
     assert_eq!(legacy.usage_stats_version, None);
     assert_eq!(legacy.git_history_version, None);
+    assert_eq!(legacy.terminal_theme_version, None);
     let usage_only: DesktopRegistered =
         serde_json::from_value(json!({"desktops": 2, "usageStatsVersion": 1})).unwrap();
     assert_eq!(usage_only.usage_stats_version, Some(1));
     assert_eq!(usage_only.git_history_version, None);
+    assert_eq!(usage_only.terminal_theme_version, None);
 }
 
 fn session_info() -> SessionInfo {
@@ -209,12 +212,22 @@ fn every_request_round_trips_with_v3_field_names() {
         (
             Request::DesktopRegister {
                 app_id: Some("app".to_owned()),
+                theme: Some(TerminalTheme::Light),
             },
-            json!({"type": "desktop-register", "appId": "app"}),
+            json!({"type": "desktop-register", "appId": "app", "theme": "light"}),
         ),
         (
-            Request::DesktopRegister { app_id: None },
+            Request::DesktopRegister {
+                app_id: None,
+                theme: None,
+            },
             json!({"type": "desktop-register"}),
+        ),
+        (
+            Request::SetTheme {
+                theme: TerminalTheme::Dark,
+            },
+            json!({"type": "set-theme", "theme": "dark"}),
         ),
         (
             Request::DesktopExit {
@@ -617,6 +630,7 @@ fn result_values_keep_their_v3_shapes() {
             desktops: 2,
             usage_stats_version: None,
             git_history_version: None,
+            terminal_theme_version: None,
         })
         .unwrap(),
         json!({"desktops": 2})

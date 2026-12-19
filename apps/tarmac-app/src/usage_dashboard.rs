@@ -12,6 +12,7 @@ use tarmac_proto::{
 
 use crate::app::TarmacAppView;
 use crate::remote::config::LOCAL_HOST;
+use crate::sidebar::{icons, model::Brand};
 use crate::state::AppState;
 use crate::theme::{self, ThemePalette, with_alpha};
 use crate::time;
@@ -20,7 +21,7 @@ use crate::widgets::{
     bars::{capsule_bar, segmented_bar},
     chrome::{inset_group, pill_badge},
     quota_color,
-    ring::concentric_rings,
+    ring::{concentric_rings, progress_ring},
 };
 
 /// Minimum heatmap cell size; cells grow so the year fills the card width.
@@ -734,8 +735,14 @@ pub fn render(
         .child(render_filters(dashboard, state, &palette, cx));
 
     let status = render_status(dashboard, state, &palette);
-    let visual_highlights = render_visual_highlights(totals, state, narrow, &palette);
-    let metric_cards = render_metrics(totals, narrow, &palette);
+    let bento_top = render_bento_top(
+        totals,
+        summary_count,
+        queried_count,
+        state,
+        narrow,
+        &palette,
+    );
     let stacked = narrow || dashboard.view == DashboardView::Year;
     let primary = if dashboard.view == DashboardView::Day {
         render_day_details(dashboard, state, &palette, cx)
@@ -816,8 +823,7 @@ pub fn render(
         )
         .child(toolbar)
         .child(status)
-        .child(visual_highlights)
-        .child(metric_cards)
+        .child(bento_top)
         .child(primary)
         .child(lower)
         .child(
@@ -852,251 +858,377 @@ pub fn render(
         .into_any_element()
 }
 
-/// Top Apple visual highlight row: cache-hit concentric rings, macOS Storage-style token
-/// breakdown segmented bar, and live session account quota dual-ring card (when present).
-fn render_visual_highlights(
+/// Top Apple Bento row: left Hero Token card (concentric cache/output ring + total + Storage
+/// segmented bar + 4-cell breakdown grid) and right Live Session Quota dual-ring card.
+fn render_bento_top(
     totals: UsageTotals,
+    summary_count: usize,
+    queried_count: usize,
     state: &AppState,
     narrow: bool,
     palette: &ThemePalette,
 ) -> AnyElement {
     let (cache_hit, output_share, non_cached) = usage_ratios(totals.usage);
 
-    // 1. Cache Hit & Output Share Concentric Rings
-    let rings_card = inset_group(palette)
-        .flex_1()
-        .min_w(px(if narrow { 240.0 } else { 260.0 }))
-        .p(px(14.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(14.0))
-                .child(concentric_rings(
-                    62.0,
-                    5.5,
-                    (Some(cache_hit), palette.sys_teal),
-                    Some((Some(output_share), palette.sys_orange)),
-                    palette.ring_track,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child("缓存效率与输出占比"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .w(px(7.0))
-                                        .h(px(7.0))
-                                        .rounded(px(4.0))
-                                        .bg(palette.sys_teal),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(palette.text_secondary)
-                                        .child(format!("缓存命中 {:.0}%", cache_hit)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .w(px(7.0))
-                                        .h(px(7.0))
-                                        .rounded(px(4.0))
-                                        .bg(palette.sys_orange),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(palette.text_secondary)
-                                        .child(format!("输出占比 {:.0}%", output_share)),
-                                ),
-                        ),
-                ),
-        );
-
-    // 2. macOS Storage-style Token Breakdown Segmented Bar
     let segs = [
         (non_cached, palette.sys_blue),
-        (totals.usage.cache_read_tokens, palette.sys_teal),
+        (totals.usage.cache_read_tokens, palette.sys_mint),
         (totals.usage.cache_write_tokens, palette.sys_purple),
         (totals.usage.output_tokens, palette.sys_orange),
     ];
-    let legend_dot = |label: &'static str, value: u64, col: gpui::Hsla| {
+
+    let hero_ring = div()
+        .relative()
+        .w(px(94.0))
+        .h(px(94.0))
+        .flex_shrink_0()
+        .child(concentric_rings(
+            94.0,
+            7.5,
+            (Some(cache_hit), palette.sys_mint),
+            Some((Some(output_share), palette.sys_blue)),
+            palette.ring_track,
+        ))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(15.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(palette.text_primary)
+                        .child(format!("{:.0}%", cache_hit)),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(palette.text_tertiary)
+                        .child("缓存命中"),
+                ),
+        );
+
+    let mini_cell = |index: usize, label: &'static str, value: u64, dot: gpui::Hsla| {
         div()
+            .id(format!("usage-metric-{index}"))
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(3.5)).bg(col))
+            .flex_col()
+            .flex_1()
+            .min_w(px(108.0))
+            .gap(px(4.0))
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(9.0))
+            .bg(palette.surface_2)
+            .border_1()
+            .border_color(palette.hairline)
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(palette.text_secondary)
-                    .child(format!("{label} {}", format_tokens(value))),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(div().w(px(7.0)).h(px(7.0)).rounded(px(2.5)).bg(dot))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(palette.text_secondary)
+                            .child(label),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(14.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(format_tokens(value)),
             )
     };
-    let storage_card = inset_group(palette)
-        .flex_1()
-        .min_w(px(if narrow { 280.0 } else { 340.0 }))
-        .p(px(14.0))
-        .gap(px(10.0))
+
+    let host_summary = if queried_count > 0 {
+        format!(
+            "{} 条记录 · {summary_count}/{queried_count} 台主机已就绪",
+            grouped(totals.record_count)
+        )
+    } else {
+        format!("{} 条记录", grouped(totals.record_count))
+    };
+
+    let hero_card = inset_group(palette)
+        .when(!narrow, |el| el.flex_grow(1.55).flex_basis(px(460.0)))
+        .p(px(16.0))
+        .gap(px(14.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child("Token 构成分布"),
+                        .text_color(palette.text_secondary)
+                        .child("区间总用量与 Token 构成"),
                 )
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(12.5))
+                        .text_size(px(11.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(palette.sys_blue)
-                        .child(format!(
-                            "{} tokens",
-                            format_tokens(totals.usage.total_tokens)
-                        )),
+                        .text_color(palette.sys_green)
+                        .child(format!("缓存命中率 {:.1}%", cache_hit)),
                 ),
         )
-        .child(segmented_bar(None, 9.0, &segs, palette.ring_track))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(16.0))
+                .child(hero_ring)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(28.0))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(palette.text_primary)
+                                .child(format_tokens(totals.usage.total_tokens)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(palette.text_secondary)
+                                .child(host_summary),
+                        )
+                        .child(div().pt(px(6.0)).child(segmented_bar(
+                            None,
+                            9.0,
+                            &segs,
+                            palette.ring_track,
+                        ))),
+                ),
+        )
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(10.0))
-                .child(legend_dot("新输入", non_cached, palette.sys_blue))
-                .child(legend_dot(
-                    "缓存读",
-                    totals.usage.cache_read_tokens,
-                    palette.sys_teal,
+                .gap(px(8.0))
+                .child(mini_cell(
+                    0,
+                    "输入(含缓存)",
+                    totals.usage.input_tokens,
+                    palette.sys_blue,
                 ))
-                .child(legend_dot(
-                    "缓存写",
+                .child(mini_cell(
+                    1,
+                    "缓存读取",
+                    totals.usage.cache_read_tokens,
+                    palette.sys_mint,
+                ))
+                .child(mini_cell(
+                    2,
+                    "缓存写入",
                     totals.usage.cache_write_tokens,
                     palette.sys_purple,
                 ))
-                .child(legend_dot(
+                .child(mini_cell(
+                    3,
                     "输出",
                     totals.usage.output_tokens,
                     palette.sys_orange,
                 )),
         );
 
-    // 3. Optional Live Session Quota Dual-Ring Card (shown only when active session reports quota)
-    let utc_offset = state
-        .curr_system
-        .as_ref()
-        .and_then(|s| s.utc_offset)
-        .unwrap_or(0);
+    // Right Bento card: Live Session Account Quota Dual-Ring Card
+    let selected_host = state.selected_host_id();
+    let utc_offset = if selected_host == LOCAL_HOST {
+        state.curr_system.as_ref().and_then(|s| s.utc_offset)
+    } else {
+        state
+            .remote_system
+            .get(selected_host)
+            .and_then(|(_, c)| c.as_ref())
+            .and_then(|s| s.utc_offset)
+    }
+    .unwrap_or(0);
     let live_usage = token_usage_model(state.selected_session(), time::now_ms(), utc_offset);
-    let quota_card = live_usage
-        .as_ref()
-        .filter(|u| !u.windows.is_empty())
-        .map(|u| {
+    let active_subtitle = state
+        .selected_session()
+        .and_then(|s| {
+            s.foreground
+                .as_ref()
+                .and_then(|fg| fg.provider)
+                .or_else(|| s.agent.as_ref().map(|a| a.provider))
+        })
+        .map(|p| {
+            format!(
+                "{} · {}",
+                provider_label(p),
+                host_label(state, selected_host)
+            )
+        })
+        .unwrap_or_else(|| "当前活动会话".to_owned());
+
+    let quota_body = match live_usage.as_ref().filter(|u| !u.windows.is_empty()) {
+        Some(u) => {
             let outer_pct = u.windows[0].used_percent as f64;
             let outer = (Some(outer_pct), quota_color(outer_pct, palette));
             let inner = u.windows.get(1).map(|w| {
                 let p = w.used_percent as f64;
                 (Some(p), quota_color(p, palette))
             });
-            let mut details = div()
+            let mut bars = div().flex().flex_col().flex_1().min_w_0().gap(px(12.0));
+            for w in u.windows.iter().take(2) {
+                let pct = w.used_percent as f64;
+                let col = quota_color(pct, palette);
+                bars = bars.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(palette.text_secondary)
+                                        .child(w.period.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme::FONT_MONO)
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(col)
+                                        .child(format!("{}%", w.used_percent)),
+                                ),
+                        )
+                        .child(capsule_bar(None, 5.5, pct, col, palette.ring_track))
+                        .when(!w.reset.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(palette.text_tertiary)
+                                    .child(format!("复位：{}", w.reset)),
+                            )
+                        }),
+                );
+            }
+            div()
                 .flex()
-                .flex_col()
-                .gap(px(4.0))
+                .flex_row()
+                .items_center()
+                .gap(px(16.0))
                 .flex_1()
-                .min_w_0()
+                .child(concentric_rings(
+                    104.0,
+                    8.5,
+                    outer,
+                    inner,
+                    palette.ring_track,
+                ))
+                .child(bars)
+        }
+        None => div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(14.0))
+            .flex_1()
+            .child(progress_ring(
+                84.0,
+                7.0,
+                None,
+                palette.text_tertiary,
+                palette.ring_track,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(palette.text_secondary)
+                            .child("当前会话未上报账户配额"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(palette.text_tertiary)
+                            .child("切换到已接入配额回报的 Agent 会话后自动显示 5h / 7d 实时配额圆环。"),
+                    ),
+            ),
+    };
+
+    let quota_card = inset_group(palette)
+        .when(!narrow, |el| el.flex_grow(1.0).flex_basis(px(300.0)))
+        .p(px(16.0))
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child("当前会话实时配额"),
-                );
-            for w in u.windows.iter().take(2) {
-                let col = quota_color(w.used_percent as f64, palette);
-                details = details.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .text_size(px(11.0))
-                        .child(
-                            div()
-                                .text_color(palette.text_secondary)
-                                .child(w.period.clone()),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(col)
-                                .child(format!("已用 {}%", w.used_percent)),
-                        ),
-                );
-            }
-            inset_group(palette)
-                .flex_1()
-                .min_w(px(240.0))
-                .p(px(14.0))
+                        .text_color(palette.text_secondary)
+                        .child("实时账户配额圆环"),
+                )
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(14.0))
-                        .child(concentric_rings(
-                            62.0,
-                            5.5,
-                            outer,
-                            inner,
-                            palette.ring_track,
-                        ))
-                        .child(details),
-                )
-        });
+                        .text_size(px(11.0))
+                        .text_color(palette.text_tertiary)
+                        .child(active_subtitle),
+                ),
+        )
+        .child(quota_body);
 
-    div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(10.0))
-        .child(rings_card)
-        .child(storage_card)
-        .when_some(quota_card, |el, card| el.child(card))
-        .into_any_element()
+    if narrow {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(hero_card)
+            .child(quota_card)
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(12.0))
+            .child(hero_card)
+            .child(quota_card)
+            .into_any_element()
+    }
 }
 
 fn render_filters(
@@ -1376,56 +1508,6 @@ fn render_status(
         .gap(px(8.0))
         .child(items)
         .into_any_element()
-}
-
-fn render_metrics(totals: UsageTotals, narrow: bool, palette: &ThemePalette) -> AnyElement {
-    let values = [
-        ("总 Token", totals.usage.total_tokens, palette.sys_blue),
-        (
-            "输入 · 含缓存",
-            totals.usage.input_tokens,
-            palette.text_primary,
-        ),
-        ("输出", totals.usage.output_tokens, palette.sys_orange),
-        ("缓存读取", totals.usage.cache_read_tokens, palette.sys_teal),
-        (
-            "缓存写入",
-            totals.usage.cache_write_tokens,
-            palette.sys_purple,
-        ),
-    ];
-    let mut row = div().flex().flex_row().flex_wrap().gap(px(8.0));
-    for (index, (label, value, color)) in values.into_iter().enumerate() {
-        row = row.child(
-            div()
-                .id(format!("usage-metric-{index}"))
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(if narrow { 130.0 } else { 172.0 }))
-                .gap(px(5.0))
-                .p(px(12.0))
-                .rounded(px(11.0))
-                .bg(palette.surface_1)
-                .border_1()
-                .border_color(palette.hairline)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(palette.text_secondary)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(20.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(format_tokens(value)),
-                ),
-        );
-    }
-    row.into_any_element()
 }
 
 fn render_calendar(
@@ -1879,6 +1961,46 @@ fn render_selected_summary(
     card.into_any_element()
 }
 
+struct RankRow {
+    label: String,
+    value: u64,
+    bar_color: gpui::Hsla,
+    brand: Option<(Brand, u32)>,
+}
+
+fn provider_brand(provider: Provider) -> Brand {
+    match provider {
+        Provider::Claude => Brand::Claude,
+        Provider::Codex => Brand::Codex,
+        Provider::Kimi => Brand::Kimi,
+        Provider::Agy => Brand::Agy,
+    }
+}
+
+fn provider_brand_hex(provider: Provider, palette: &ThemePalette) -> u32 {
+    match provider {
+        Provider::Claude => theme::CLAUDE,
+        Provider::Codex => {
+            if palette.mode.is_dark() {
+                theme::CODEX
+            } else {
+                0x4b5563
+            }
+        }
+        Provider::Kimi => theme::KIMI,
+        Provider::Agy => theme::AGY,
+    }
+}
+
+fn provider_bar_color(provider: Provider, palette: &ThemePalette) -> gpui::Hsla {
+    match provider {
+        Provider::Claude => palette.brand_claude,
+        Provider::Codex => palette.sys_blue,
+        Provider::Kimi => palette.brand_kimi,
+        Provider::Agy => palette.brand_agy,
+    }
+}
+
 fn render_breakdowns(
     dashboard: &DashboardState,
     state: &AppState,
@@ -1886,7 +2008,7 @@ fn render_breakdowns(
     palette: &ThemePalette,
 ) -> AnyElement {
     let mut project_totals = BTreeMap::<(String, String), u64>::new();
-    let mut agent_totals = BTreeMap::<String, u64>::new();
+    let mut agent_totals = HashMap::<Provider, u64>::new();
     for (host, summary) in &dashboard.summaries {
         for project in &summary.by_project {
             let path = project
@@ -1900,25 +2022,39 @@ fn render_breakdowns(
             *total = total.saturating_add(project.totals.usage.total_tokens);
         }
         for agent in &summary.by_agent {
-            let total = agent_totals
-                .entry(provider_label(agent.provider).to_owned())
-                .or_default();
+            let total = agent_totals.entry(agent.provider).or_default();
             *total = total.saturating_add(agent.totals.usage.total_tokens);
         }
     }
     let project_card = render_rank_card(
-        "按项目",
+        "按项目用量分布",
+        "占比进度条",
         project_totals
             .into_iter()
-            .map(|((host, path), total)| (format!("{host} · {path}"), total))
+            .map(|((host, path), total)| RankRow {
+                label: format!("{host} · {path}"),
+                value: total,
+                bar_color: palette.sys_blue,
+                brand: None,
+            })
             .collect(),
-        palette.sys_blue,
         palette,
     );
     let agent_card = render_rank_card(
-        "按 Agent",
-        agent_totals.into_iter().collect(),
-        palette.sys_purple,
+        "按 Agent 用量分布",
+        "按品牌区分",
+        agent_totals
+            .into_iter()
+            .map(|(provider, total)| RankRow {
+                label: provider_label(provider).to_owned(),
+                value: total,
+                bar_color: provider_bar_color(provider, palette),
+                brand: Some((
+                    provider_brand(provider),
+                    provider_brand_hex(provider, palette),
+                )),
+            })
+            .collect(),
         palette,
     );
     if narrow {
@@ -1942,16 +2078,16 @@ fn render_breakdowns(
 
 fn render_rank_card(
     title: &'static str,
-    mut items: Vec<(String, u64)>,
-    bar_color: gpui::Hsla,
+    subtitle: &'static str,
+    mut items: Vec<RankRow>,
     palette: &ThemePalette,
 ) -> AnyElement {
-    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    items.sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.label.cmp(&b.label)));
     let top = items.len().min(6);
-    let max = items.first().map_or(1, |(_, value)| (*value).max(1));
+    let max = items.first().map_or(1, |row| row.value.max(1));
     let sum = items
         .iter()
-        .fold(0u64, |sum, (_, value)| sum.saturating_add(*value));
+        .fold(0u64, |sum, row| sum.saturating_add(row.value));
     let mut card = inset_group(palette)
         .flex_1()
         .min_w_0()
@@ -1974,7 +2110,7 @@ fn render_rank_card(
                     div()
                         .text_size(px(10.5))
                         .text_color(palette.text_tertiary)
-                        .child("Token · 占比"),
+                        .child(subtitle),
                 ),
         );
     if items.is_empty() {
@@ -1985,12 +2121,12 @@ fn render_rank_card(
                 .child("暂无分布数据"),
         );
     }
-    for (label, value) in items.into_iter().take(top) {
-        let rel_pct = value as f64 / max as f64 * 100.0;
+    for row in items.into_iter().take(top) {
+        let rel_pct = row.value as f64 / max as f64 * 100.0;
         let share_pct = if sum == 0 {
             0
         } else {
-            (value as f64 / sum as f64 * 100.0).round() as u64
+            (row.value as f64 / sum as f64 * 100.0).round() as u64
         };
         card = card.child(
             div()
@@ -2007,26 +2143,38 @@ fn render_rank_card(
                         .text_size(px(11.0))
                         .child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
                                 .flex_1()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_color(palette.text_primary)
-                                .child(label),
+                                .when_some(row.brand, |el, (brand, hex)| {
+                                    el.child(icons::brand_icon(brand, 14.0, hex, false))
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_color(palette.text_primary)
+                                        .child(row.label),
+                                ),
                         )
                         .child(
                             div()
                                 .font_family(theme::FONT_MONO)
                                 .text_size(px(10.5))
                                 .text_color(palette.text_secondary)
-                                .child(format!("{} · {}%", format_tokens(value), share_pct)),
+                                .child(format!("{} · {}%", format_tokens(row.value), share_pct)),
                         ),
                 )
                 .child(capsule_bar(
                     None,
                     5.5,
                     rel_pct,
-                    bar_color,
+                    row.bar_color,
                     palette.ring_track,
                 )),
         );

@@ -23,7 +23,7 @@ use crate::widgets::bars::{effort_color, effort_meter};
 
 pub use view::TerminalPaneView;
 
-/// Pure view-model for the 34 px compact bar above the active terminal canvas.
+/// Pure view-model for the 38 px compact bar above the active terminal canvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalSubbarModel {
     pub host_id: String,
@@ -32,6 +32,7 @@ pub struct TerminalSubbarModel {
     pub is_agent: bool,
     pub model: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    pub model_source: &'static str,
     pub root: String,
     pub project_name: String,
     pub branch: String,
@@ -70,6 +71,13 @@ pub fn terminal_subbar_model(sess: &SessionInfo, branch: &str) -> TerminalSubbar
     } else {
         (None, None)
     };
+    let model_source = match provider {
+        Some(Provider::Claude) => "statusLine / transcript",
+        Some(Provider::Codex) => "rollout turn_context",
+        Some(Provider::Agy) => "statusLine / transcript",
+        Some(Provider::Kimi) => "wire.jsonl",
+        None => "",
+    };
     let root = live_dir(sess).to_owned();
     let project_name = base_name(&root);
     TerminalSubbarModel {
@@ -79,6 +87,7 @@ pub fn terminal_subbar_model(sess: &SessionInfo, branch: &str) -> TerminalSubbar
         is_agent,
         model,
         reasoning_effort,
+        model_source,
         root,
         project_name,
         branch: branch.to_owned(),
@@ -120,9 +129,9 @@ fn render_subbar(
         model.is_agent && (model.model.is_some() || model.reasoning_effort.is_some());
 
     let bar_bg = if palette.mode.is_dark() {
-        theme::rgba(0x14151a, 0.96)
+        theme::rgba(0x16181d, 0.96)
     } else {
-        palette.surface_1
+        palette.surface_2
     };
     let on_dark_surface = palette.mode.is_dark();
 
@@ -139,8 +148,8 @@ fn render_subbar(
                 .flex_row()
                 .items_center()
                 .gap(px(5.0))
-                .h(px(22.0))
-                .px(px(8.0))
+                .h(px(24.0))
+                .px(px(9.0))
                 .rounded(px(999.0))
                 .bg(with_alpha(b_col, 0.16))
                 .flex_shrink_0()
@@ -155,25 +164,44 @@ fn render_subbar(
         );
 
     if show_model_capsule {
+        let model_toast = {
+            let m_name = model.model.as_deref().unwrap_or("模型未知");
+            let eff_txt = match model.reasoning_effort {
+                Some(e) => format!(" · 推理 {}", e.display_label()),
+                None => " · 推理级别未上报".to_owned(),
+            };
+            format!("模型 {m_name}{eff_txt}（来源：{}）", model.model_source)
+        };
+        let cap_hover_bg = palette.fill_active;
+        let cap_hover_border = palette.hairline_strong;
         let mut cap = div()
             .id("terminal-model-capsule")
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
-            .h(px(22.0))
-            .px(px(8.0))
+            .gap(px(7.0))
+            .h(px(24.0))
+            .px(px(9.0))
             .rounded(px(999.0))
             .bg(palette.pill_bg)
             .border_1()
             .border_color(palette.pill_border)
-            .flex_shrink_0();
+            .flex_shrink_0()
+            .cursor_pointer()
+            .hover(move |s| s.bg(cap_hover_bg).border_color(cap_hover_border))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.git_history_toast(model_toast.clone(), cx);
+            }));
         if let Some(ref model_name) = model.model {
             cap = cap.child(
                 div()
                     .font_family(theme::FONT_MONO)
                     .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
                     .max_w(px(220.0))
                     .overflow_hidden()
@@ -181,12 +209,16 @@ fn render_subbar(
                     .child(model_name.clone()),
             );
         }
+        if model.model.is_some() && model.reasoning_effort.is_some() {
+            cap = cap.child(div().w(px(1.0)).h(px(11.0)).bg(palette.hairline_strong));
+        }
         if let Some(effort) = model.reasoning_effort {
             let e_col = effort_color(effort, palette);
             cap = cap
                 .child(effort_meter(effort, palette, on_dark_surface))
                 .child(
                     div()
+                        .font_family(theme::FONT_MONO)
                         .text_size(px(10.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(e_col)
@@ -245,13 +277,14 @@ fn render_subbar(
         );
     }
 
-    let hover_bg = palette.fill_hover;
-    let hover_fg = palette.text_primary;
+    let chip_hover_bg = palette.sys_blue_soft;
+    let chip_hover_border = with_alpha(palette.sys_blue, 0.42);
+    let chip_hover_fg = palette.sys_blue;
     let right = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(6.0))
         .flex_shrink_0()
         .when(has_root, |el| {
             el.child(
@@ -260,14 +293,21 @@ fn render_subbar(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
+                    .px(px(9.0))
+                    .rounded(px(999.0))
+                    .bg(palette.pill_bg)
+                    .border_1()
+                    .border_color(palette.pill_border)
                     .text_size(px(11.0))
                     .text_color(palette.text_secondary)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    .hover(move |s| {
+                        s.bg(chip_hover_bg)
+                            .border_color(chip_hover_border)
+                            .text_color(chip_hover_fg)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -281,7 +321,7 @@ fn render_subbar(
                             .size(px(12.0))
                             .text_color(palette.text_secondary),
                     )
-                    .child("Git 历史"),
+                    .child("Git 窗口"),
             )
             .child(
                 div()
@@ -289,14 +329,21 @@ fn render_subbar(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
+                    .px(px(9.0))
+                    .rounded(px(999.0))
+                    .bg(palette.pill_bg)
+                    .border_1()
+                    .border_color(palette.pill_border)
                     .text_size(px(11.0))
                     .text_color(palette.text_secondary)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    .hover(move |s| {
+                        s.bg(chip_hover_bg)
+                            .border_color(chip_hover_border)
+                            .text_color(chip_hover_fg)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -306,11 +353,11 @@ fn render_subbar(
                     }))
                     .child(
                         svg()
-                            .path(icons::FOLDER)
+                            .path(icons::EXTERNAL_WINDOW)
                             .size(px(12.0))
                             .text_color(palette.text_secondary),
                     )
-                    .child("文件"),
+                    .child("文件窗口"),
             )
         });
 
@@ -321,8 +368,8 @@ fn render_subbar(
         .items_center()
         .justify_between()
         .gap(px(10.0))
-        .h(px(34.0))
-        .px(px(12.0))
+        .h(px(38.0))
+        .px(px(14.0))
         .bg(bar_bg)
         .border_b_1()
         .border_color(palette.hairline)
@@ -407,7 +454,7 @@ pub fn render(
                 .child(entity.clone())
                 .into_any_element()
         } else {
-            overlay_card_plain("正在打开终端会话…", &sess.cwd)
+            overlay_card_plain("正在打开终端会话…", &sess.cwd, &palette)
         }
     } else {
         let subtitle = match &state.connection {
@@ -417,7 +464,7 @@ pub fn render(
             ConnectionState::LegacyDaemon(_) => "请先选择升级旧版 daemon 或退出",
             ConnectionState::ShuttingDown => "正在退出…",
         };
-        overlay_card_plain("尚未打开会话", subtitle)
+        overlay_card_plain("尚未打开会话", subtitle, &palette)
     };
 
     div()
@@ -433,7 +480,7 @@ pub fn render(
         .into_any_element()
 }
 
-fn overlay_card_plain(title: &str, detail: &str) -> AnyElement {
+fn overlay_card_plain(title: &str, detail: &str, palette: &ThemePalette) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -445,13 +492,13 @@ fn overlay_card_plain(title: &str, detail: &str) -> AnyElement {
             div()
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme::rgba(0xebebf5, 0.72))
+                .text_color(palette.text_secondary)
                 .child(title.to_owned()),
         )
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(theme::rgba(0xebebf5, 0.45))
+                .text_color(palette.text_tertiary)
                 .child(detail.to_owned()),
         )
         .into_any_element()
@@ -476,13 +523,13 @@ fn overlay_card(
             div()
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::rgba(0xffffff, 0.92))
+                .text_color(palette.text_primary)
                 .child(title.to_owned()),
         )
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(theme::rgba(0xebebf5, 0.65))
+                .text_color(palette.text_secondary)
                 .child(detail.to_owned()),
         )
         .when_some(action, |el, (id, label, primary)| {
@@ -506,17 +553,21 @@ fn action_button(
         .bg(if primary {
             palette.sys_blue
         } else {
-            theme::rgba(0xffffff, 0.08)
+            palette.surface_2
         })
         .border_1()
         .border_color(if primary {
             palette.sys_blue
         } else {
-            theme::rgba(0xffffff, 0.14)
+            palette.hairline_strong
         })
         .text_size(px(12.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme::rgba(0xffffff, 0.96))
+        .text_color(if primary {
+            theme::color(0xffffff)
+        } else {
+            palette.text_primary
+        })
         .cursor_pointer()
         .on_click(on_click)
         .child(label.to_owned())
@@ -574,6 +625,7 @@ fn render_exited_or_restore(
                         }),
                     ),
                 ],
+                palette,
             )
         }
         Some(RestoreDecision::ShellOnly { reason, cwd }) => {
@@ -603,6 +655,7 @@ fn render_exited_or_restore(
                         }),
                     ),
                 ],
+                palette,
             )
         }
         Some(RestoreDecision::DirMissing { cwd }) => {
@@ -619,6 +672,7 @@ fn render_exited_or_restore(
                         this.close_session(sid.clone(), iid.clone(), cx);
                     }),
                 )],
+                palette,
             )
         }
         None => {
@@ -627,12 +681,17 @@ fn render_exited_or_restore(
                 sess.cwd,
                 sess.exit_code.unwrap_or(-1)
             );
-            overlay_card_plain("此会话已退出", &detail)
+            overlay_card_plain("此会话已退出", &detail, palette)
         }
     }
 }
 
-fn overlay_actions(title: &str, detail: &str, buttons: Vec<AnyElement>) -> AnyElement {
+fn overlay_actions(
+    title: &str,
+    detail: &str,
+    buttons: Vec<AnyElement>,
+    palette: &ThemePalette,
+) -> AnyElement {
     let mut row = div().flex().flex_row().items_center().gap(px(8.0));
     for btn in buttons {
         row = row.child(btn);
@@ -649,13 +708,13 @@ fn overlay_actions(title: &str, detail: &str, buttons: Vec<AnyElement>) -> AnyEl
             div()
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::rgba(0xffffff, 0.92))
+                .text_color(palette.text_primary)
                 .child(title.to_owned()),
         )
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(theme::rgba(0xebebf5, 0.65))
+                .text_color(palette.text_secondary)
                 .child(detail.to_owned()),
         )
         .child(row)
