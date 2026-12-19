@@ -6,13 +6,17 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::{Map, Value};
-use tarmac_proto::{HookEnvelope, Provider, RateLimits, RateWindow, TokenUsage, UsageScope};
+use tarmac_proto::{
+    ContextUsage, HookEnvelope, Provider, RateLimits, RateWindow, ReasoningEffort, TokenUsage,
+    UsageScope,
+};
 
 use super::time::{format_iso, parse_iso};
 use crate::usage::history::{
     ConversationKey, HistorySource, RecordKey, RecordTime, UsageCounts, UsageRecord, project_path,
 };
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
+use crate::{SessionMetadata, context_from_counts, parse_reasoning_effort};
 
 /// The largest integer a JavaScript number holds exactly (v3 `Number.isSafeInteger`).
 const SAFE_INTEGER: i64 = (1 << 53) - 1;
@@ -50,6 +54,7 @@ impl Counts {
             total_tokens: self.total,
             scope: None,
             rate_limits: None,
+            context: None,
         }
     }
 }
@@ -154,6 +159,10 @@ struct State {
     totals: Option<Counts>,
     /// The adopted limits and the record time they were observed at.
     limits: Option<(i64, RateLimits)>,
+    latest_model: Option<String>,
+    latest_effort: Option<ReasoningEffort>,
+    context_limit: Option<u64>,
+    latest_context_used: Option<u64>,
     /// Sticky until the file is replaced: the record contradicts the session or is invalid.
     failure: Option<String>,
 }
@@ -175,6 +184,10 @@ impl RolloutUsage {
                 expected,
                 totals: None,
                 limits: None,
+                latest_model: None,
+                latest_effort: None,
+                context_limit: None,
+                latest_context_used: None,
                 failure: None,
             },
         })
@@ -186,7 +199,54 @@ impl State {
         self.session = self.expected.clone();
         self.totals = None;
         self.limits = None;
+        self.latest_model = None;
+        self.latest_effort = None;
+        self.context_limit = None;
+        self.latest_context_used = None;
         self.failure = None;
+    }
+
+    fn context(&self) -> Option<ContextUsage> {
+        self.latest_context_used
+            .map(|used| context_from_counts(used, self.context_limit, None))
+    }
+
+    fn absorb_model_and_effort(&mut self, payload: &Map<String, Value>) {
+        if let Some(model) = payload
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            self.latest_model = Some(model.to_owned());
+        }
+        let effort = payload
+            .get("effort")
+            .or_else(|| payload.get("reasoning_effort"))
+            .or_else(|| payload.get("reasoningEffort"))
+            .or_else(|| {
+                payload
+                    .get("collaboration_mode")
+                    .and_then(Value::as_object)
+                    .and_then(|cm| cm.get("settings"))
+                    .and_then(Value::as_object)
+                    .and_then(|settings| {
+                        settings
+                            .get("reasoning_effort")
+                            .or_else(|| settings.get("effort"))
+                    })
+            })
+            .and_then(Value::as_str)
+            .and_then(parse_reasoning_effort);
+        if let Some(effort) = effort {
+            self.latest_effort = Some(effort);
+        }
+        if let Some(limit) = safe_integer(payload.get("model_context_window"))
+            .and_then(|limit| u64::try_from(limit).ok())
+            .filter(|&limit| limit > 0)
+        {
+            self.context_limit = Some(limit);
+        }
     }
 
     fn line(&mut self, bytes: &[u8]) {
@@ -221,6 +281,22 @@ impl State {
         if kind == Some("session_meta") {
             return self.identify(payload.and_then(|payload| payload.get("id")));
         }
+        if kind == Some("turn_context") {
+            if let Some(payload) = payload {
+                self.absorb_model_and_effort(payload);
+            }
+            return Ok(());
+        }
+        if kind == Some("event_msg")
+            && let Some(payload) = payload
+            && matches!(
+                payload.get("type").and_then(Value::as_str),
+                Some("thread_settings_applied" | "task_started")
+            )
+        {
+            self.absorb_model_and_effort(payload);
+            return Ok(());
+        }
         let Some(payload) = payload.filter(|payload| {
             kind == Some("event_msg")
                 && payload.get("type").and_then(Value::as_str) == Some("token_count")
@@ -231,12 +307,21 @@ impl State {
             return Err(UsageError::Invalid("token 记录缺少会话关联".into()));
         }
         self.limits(&row, payload);
-        let Some(usage) = payload
-            .get("info")
-            .and_then(Value::as_object)
-            .and_then(|info| info.get("total_token_usage"))
-            .and_then(Value::as_object)
-        else {
+        let Some(info) = payload.get("info").and_then(Value::as_object) else {
+            return Ok(());
+        };
+        if let Some(limit) = safe_integer(info.get("model_context_window"))
+            .and_then(|limit| u64::try_from(limit).ok())
+            .filter(|&limit| limit > 0)
+        {
+            self.context_limit = Some(limit);
+        }
+        if let Some(last) = info.get("last_token_usage").and_then(Value::as_object)
+            && let Ok(last_counts) = token_counts(last)
+        {
+            self.latest_context_used = Some(last_counts.input);
+        }
+        let Some(usage) = info.get("total_token_usage").and_then(Value::as_object) else {
             return Ok(());
         };
         self.totals = Some(rollout_counts(usage)?);
@@ -309,6 +394,7 @@ impl UsageReader for RolloutUsage {
         };
         let mut usage = totals.usage(session, &self.agent_run_id);
         usage.rate_limits = state.limits.as_ref().map(|(_, limits)| limits.clone());
+        usage.context = state.context();
         Ok(Some(usage))
     }
 
@@ -320,6 +406,14 @@ impl UsageReader for RolloutUsage {
             .skip(1)
             .find(|path| path.file_name().is_some_and(|name| name == "sessions"))?;
         HistorySource::new(Provider::Codex, sessions.parent()?, file, session)
+    }
+
+    fn session_meta(&self) -> SessionMetadata {
+        SessionMetadata {
+            model: self.state.latest_model.clone(),
+            reasoning_effort: self.state.latest_effort,
+            context: self.state.context(),
+        }
     }
 }
 

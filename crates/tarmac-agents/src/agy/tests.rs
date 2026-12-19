@@ -993,6 +993,11 @@ fn planner_steps_are_summed_once_with_cache_reads_in_input_on_the_exact_conversa
             total_tokens: 28633,
             scope: None,
             rate_limits: None,
+            context: Some(tarmac_proto::ContextUsage {
+                used_tokens: 14304,
+                limit_tokens: None,
+                used_percent: None,
+            }),
         })
     );
     append(&file, &step(json!(4), 2966, 11338, 351));
@@ -1089,4 +1094,38 @@ fn transcript_lookup_requires_the_exact_brain_file_of_the_conversation() {
     assert!(reader(&env, Some("conv-1"), None).is_some());
     assert!(reader(&env, Some("conv-2"), None).is_none());
     assert!(reader(&env, None, None).is_none());
+}
+
+#[test]
+fn agy_status_line_and_transcript_split_model_effort_and_context() {
+    use tarmac_proto::{ContextUsage, ReasoningEffort};
+
+    let status: Payload = serde_json::from_str(include_str!("fixtures/statusline.json")).unwrap();
+    let meta = Agy.status_line_meta(&status).unwrap();
+    assert_eq!(meta.model.as_deref(), Some("Gemini 4 Neon"));
+    assert_eq!(meta.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(meta.context, None);
+
+    let dir = temp_dir();
+    let file = brain_file(dir.path(), "s");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, TRANSCRIPT).unwrap();
+    let env = AgentEnv::new(dir.path(), dir.path());
+    let mut usage = reader(&env, Some("s"), Some(&file)).unwrap();
+    let polled = usage.poll().unwrap().unwrap();
+    assert_eq!(
+        polled.context,
+        Some(ContextUsage {
+            used_tokens: 14304,
+            limit_tokens: None,
+            used_percent: None,
+        })
+    );
+    let transcript_meta = usage.session_meta();
+    assert_eq!(transcript_meta.model.as_deref(), Some("gemini-3.8-flash"));
+    assert_eq!(
+        transcript_meta.reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+    assert_eq!(transcript_meta.context, polled.context);
 }

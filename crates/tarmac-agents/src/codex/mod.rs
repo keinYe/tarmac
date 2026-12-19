@@ -198,6 +198,55 @@ fn profile(process: &ProcessEntry) -> Option<String> {
     })
 }
 
+/// `-m`/`--model` before `--`, the last one winning.
+fn cli_model(process: &ProcessEntry) -> Option<String> {
+    let argv = process.argv.as_deref()?;
+    let mut model: Option<String> = None;
+    let mut index = 1;
+    while let Some(arg) = argv.get(index) {
+        match arg.as_str() {
+            "--" => break,
+            "-m" | "--model" => {
+                index += 1;
+                if let Some(value) = argv
+                    .get(index)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                {
+                    model = Some(value.clone());
+                }
+            }
+            arg if arg.starts_with("--model=") => {
+                model = Some(arg["--model=".len()..].to_owned()).filter(|value| !value.is_empty());
+            }
+            arg if arg.starts_with("-m")
+                && arg.as_bytes().get(2).is_some_and(|&next| next != b'-') =>
+            {
+                model = Some(arg[2..].to_owned());
+            }
+            "-c"
+            | "--config"
+            | "-p"
+            | "--profile"
+            | "-C"
+            | "--cd"
+            | "-i"
+            | "--image"
+            | "--remote"
+            | "--remote-auth-token-env"
+            | "--enable"
+            | "--disable"
+            | "-a"
+            | "--ask-for-approval"
+            | "-s"
+            | "--sandbox"
+            | "--add-dir" => index += 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    model
+}
+
 /// v3 `codexApprovalOnScreen`: one of the overlay's questions together with a `Yes,`/`No,`
 /// option line among the last 20 non-empty lines. Model output that merely quotes a question is
 /// not enough.
@@ -433,6 +482,10 @@ impl Agent for Codex {
 
     fn approval_on_screen(&self, lines: &[&str]) -> bool {
         approval_on_screen(lines)
+    }
+
+    fn process_model(&self, process: &ProcessEntry) -> Option<String> {
+        is_codex(process).then(|| cli_model(process)).flatten()
     }
 
     fn resume_command(&self, agent_session_id: &str, profile: Option<&str>) -> Option<Vec<String>> {

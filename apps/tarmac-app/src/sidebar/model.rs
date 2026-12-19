@@ -2,13 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tarmac_proto::{Activity, Provider, SessionInfo};
+use tarmac_proto::{Activity, Provider, ReasoningEffort, SessionInfo};
 
 use crate::remote::config::{LOCAL_HOST, remote_id, split_id};
 use crate::remote::hosts::{HostState, HostView};
 use crate::state::AppState;
+use crate::titlebar::model::build_context_model;
 
 pub const RECENT_LIMIT: usize = 10;
+pub const UNIFIED_RECENT_LIMIT: usize = 14;
 pub const APPROVAL_HINT: &str = "需要你选择，切过去处理";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,11 @@ pub struct SessionRow {
     pub hint: bool,
     pub unread: u64,
     pub unknown_state: bool,
+    pub context_percent: Option<u8>,
+    pub context_label: Option<String>,
+    pub context_danger: bool,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +64,17 @@ pub struct SidebarGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentProject {
+    pub path: String,
+    pub name: String,
+}
+
+/// Unified recent project entry merging local and remote hosts for the bottom sidebar section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnifiedRecentProject {
+    pub host_id: String,
+    pub host_name: String,
+    pub is_local: bool,
+    pub host_online: bool,
     pub path: String,
     pub name: String,
 }
@@ -240,6 +258,38 @@ pub fn session_row(info: &SessionInfo, active: bool) -> SessionRow {
         last_input(info)
     };
     let unread = if foreign { 0 } else { info.history.unread };
+    let valid_ctx = (!foreign)
+        .then(|| {
+            info.usage
+                .as_ref()
+                .filter(|u| {
+                    provider.is_some_and(|p| u.provider == p)
+                        && info
+                            .foreground
+                            .as_ref()
+                            .is_some_and(|fg| u.agent_run_id == fg.pid.to_string())
+                })
+                .and_then(|u| u.context.as_ref())
+                .map(build_context_model)
+        })
+        .flatten();
+    let (context_percent, context_label, context_danger) = match valid_ctx {
+        Some(ctx) => (
+            ctx.used_percent.map(|p| p.round().clamp(0.0, 100.0) as u8),
+            Some(format!("Ctx {}", ctx.compact_pill)),
+            ctx.warn_compact,
+        ),
+        None => (None, None, false),
+    };
+    let (model, reasoning_effort) = if foreign {
+        (None, None)
+    } else {
+        info.agent
+            .as_ref()
+            .filter(|a| Some(a.provider) == provider)
+            .map(|a| (a.model.clone(), a.reasoning_effort))
+            .unwrap_or((None, None))
+    };
 
     SessionRow {
         session_id: info.session_id.clone(),
@@ -252,6 +302,11 @@ pub fn session_row(info: &SessionInfo, active: bool) -> SessionRow {
         hint,
         unread,
         unknown_state: false,
+        context_percent,
+        context_label,
+        context_danger,
+        reasoning_effort,
+        model,
     }
 }
 
@@ -388,6 +443,97 @@ pub fn host_sections_model(state: &AppState) -> Vec<HostSidebarSection> {
         &state.collapsed,
     ));
     sections
+}
+
+/// Merges local and remote recent projects into one recency-ordered list, excluding any project
+/// currently open in a live session on the same host (`docs/app-rust-spec.md` §10.2).
+pub fn unified_recent_projects(state: &AppState) -> Vec<UnifiedRecentProject> {
+    let mut open_keys: HashSet<(String, String)> = HashSet::new();
+    for s in &state.sessions {
+        if s.alive {
+            let host = split_id(&s.session_id).0.to_owned();
+            open_keys.insert((host, live_dir(s).to_owned()));
+        }
+    }
+
+    // Build per-host metadata & available recent lists.
+    let mut host_lists: Vec<(String, String, bool, bool, Vec<String>)> = Vec::new();
+    host_lists.push((
+        LOCAL_HOST.to_owned(),
+        "本机".to_owned(),
+        true,
+        true,
+        state.recent_projects.clone(),
+    ));
+    for host in &state.hosts {
+        let hid = &host.config.id;
+        let list = state
+            .remote_recent_projects
+            .get(hid)
+            .cloned()
+            .unwrap_or_default();
+        host_lists.push((
+            hid.clone(),
+            host.config.name.clone(),
+            false,
+            host.state == HostState::Connected,
+            list,
+        ));
+    }
+
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut result = Vec::new();
+
+    let push_if_valid = |host_id: &str,
+                         path: &str,
+                         host_lists: &[(String, String, bool, bool, Vec<String>)],
+                         open_keys: &HashSet<(String, String)>,
+                         seen: &mut HashSet<(String, String)>,
+                         result: &mut Vec<UnifiedRecentProject>| {
+        if result.len() >= UNIFIED_RECENT_LIMIT {
+            return;
+        }
+        let key = (host_id.to_owned(), path.to_owned());
+        if open_keys.contains(&key) || !seen.insert(key) {
+            return;
+        }
+        let Some((_, host_name, is_local, host_online, _)) =
+            host_lists.iter().find(|(id, _, _, _, _)| id == host_id)
+        else {
+            return;
+        };
+        result.push(UnifiedRecentProject {
+            host_id: host_id.to_owned(),
+            host_name: host_name.clone(),
+            is_local: *is_local,
+            host_online: *host_online,
+            path: path.to_owned(),
+            name: base_name(path),
+        });
+    };
+
+    // First honor explicit cross-host touch order.
+    for (hid, path) in &state.recent_order {
+        let exists_in_store = host_lists
+            .iter()
+            .find(|(id, _, _, _, _)| id == hid)
+            .is_some_and(|(_, _, _, _, list)| list.iter().any(|p| p == path));
+        if exists_in_store {
+            push_if_valid(hid, path, &host_lists, &open_keys, &mut seen, &mut result);
+        }
+    }
+
+    // Then interleave remaining per-host recent items by recency rank.
+    let max_len = host_lists.iter().map(|l| l.4.len()).max().unwrap_or(0);
+    for rank in 0..max_len {
+        for (hid, _, _, _, list) in &host_lists {
+            if let Some(path) = list.get(rank) {
+                push_if_valid(hid, path, &host_lists, &open_keys, &mut seen, &mut result);
+            }
+        }
+    }
+
+    result
 }
 
 pub fn sidebar_model(
@@ -558,6 +704,8 @@ mod tests {
             reason: None,
             turn_id: None,
             pending_tools: Vec::new(),
+            model: None,
+            reasoning_effort: None,
         });
         let perm_row = session_row(&perm, false);
         assert_eq!(perm_row.activity, Some(Activity::Permission));
@@ -597,6 +745,8 @@ mod tests {
             reason: None,
             turn_id: None,
             pending_tools: Vec::new(),
+            model: None,
+            reasoning_effort: None,
         });
         let row = session_row(&kimi, false);
         assert_eq!(row.brand, Brand::Kimi);
@@ -765,5 +915,105 @@ mod tests {
                 cwd: "/p/app".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn unified_recent_projects_merges_hosts_respects_touch_order_and_marks_offline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("tarmac-app/m0");
+        let mut state = AppState::new(&data_dir, "/p/local".to_owned());
+
+        let mut online_host = HostView::from_config(crate::remote::config::HostConfig {
+            id: "h-on".to_owned(),
+            name: "ubuntu-dev".to_owned(),
+            address: "10.0.0.2".to_owned(),
+            user: None,
+            port: None,
+            command: None,
+            ssh_compression: None,
+        });
+        online_host.state = HostState::Connected;
+
+        let mut offline_host = HostView::from_config(crate::remote::config::HostConfig {
+            id: "h-off".to_owned(),
+            name: "gpu-box".to_owned(),
+            address: "10.0.0.3".to_owned(),
+            user: None,
+            port: None,
+            command: None,
+            ssh_compression: None,
+        });
+        offline_host.state = HostState::Stopped;
+        state.hosts = vec![online_host, offline_host];
+
+        state.recent_projects = vec!["/local/open".to_owned(), "/local/old".to_owned()];
+        state
+            .remote_recent_projects
+            .insert("h-on".to_owned(), vec!["/remote/a".to_owned()]);
+        state
+            .remote_recent_projects
+            .insert("h-off".to_owned(), vec!["/remote/gpu".to_owned()]);
+        state.record_recent_touch("h-on", "/remote/a");
+
+        // `/local/open` has a live session so it must be excluded from unified history.
+        let mut live = sample_info();
+        live.foreground.as_mut().unwrap().cwd = "/local/open".to_owned();
+        state.sessions = vec![live];
+
+        let unified = unified_recent_projects(&state);
+        assert_eq!(unified.len(), 3);
+        assert_eq!(unified[0].host_id, "h-on");
+        assert_eq!(unified[0].path, "/remote/a");
+        assert!(unified[0].host_online);
+        assert!(!unified[0].is_local);
+
+        let local_item = unified.iter().find(|u| u.is_local).unwrap();
+        assert_eq!(local_item.path, "/local/old");
+        assert_eq!(local_item.host_name, "本机");
+
+        let off_item = unified.iter().find(|u| u.host_id == "h-off").unwrap();
+        assert!(!off_item.host_online);
+        assert_eq!(off_item.host_name, "gpu-box");
+    }
+
+    #[test]
+    fn session_row_populates_context_meter_and_reasoning_effort() {
+        use tarmac_proto::{ContextUsage, TokenUsage};
+
+        let mut info = sample_info();
+        info.usage = Some(TokenUsage {
+            provider: Provider::Codex,
+            agent_session_id: "a".to_owned(),
+            agent_run_id: "43".to_owned(),
+            input_tokens: 1000,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            total_tokens: 1100,
+            scope: None,
+            rate_limits: None,
+            context: Some(ContextUsage {
+                used_tokens: 223_000,
+                limit_tokens: Some(256_000),
+                used_percent: Some(87.0),
+            }),
+        });
+        info.agent = Some(AgentView {
+            provider: Provider::Codex,
+            agent_session_id: "a".to_owned(),
+            agent_run_id: "43".to_owned(),
+            activity: Activity::Working,
+            reason: None,
+            turn_id: None,
+            pending_tools: Vec::new(),
+            model: Some("gpt-5.3-codex".to_owned()),
+            reasoning_effort: Some(ReasoningEffort::XHigh),
+        });
+        let row = session_row(&info, true);
+        assert_eq!(row.context_percent, Some(87));
+        assert_eq!(row.context_label.as_deref(), Some("Ctx 87%"));
+        assert!(row.context_danger);
+        assert_eq!(row.reasoning_effort, Some(ReasoningEffort::XHigh));
+        assert_eq!(row.model.as_deref(), Some("gpt-5.3-codex"));
     }
 }

@@ -12,7 +12,9 @@ use tarmac_proto::{Provider, RateLimits};
 use tarmac_sys::process::ProcessEntry;
 
 use crate::usage::UsageReader;
-use crate::{Agent, AgentEnv, Identity, Payload, UsageContext, config::HookConfig, hook};
+use crate::{
+    Agent, AgentEnv, Identity, Payload, SessionMetadata, UsageContext, config::HookConfig, hook,
+};
 
 pub(crate) use record::transcript_usage;
 pub use record::{AccountQuota, AgentsCommand, ClaudeCli, Transcript, account_of, discover};
@@ -87,6 +89,10 @@ impl Agent for Claude {
         let transcript = payload.get("transcript_path").and_then(Value::as_str)?;
         let observed_at = i64::try_from(observed_at_ms).ok()?;
         record::snapshot_limits(payload, session, Path::new(transcript), Some(observed_at))
+    }
+
+    fn status_line_meta(&self, payload: &Payload) -> Option<SessionMetadata> {
+        record::snapshot_meta(payload)
     }
 
     fn account_key(&self, ctx: &UsageContext<'_>, status_line: Option<&Payload>) -> Option<String> {

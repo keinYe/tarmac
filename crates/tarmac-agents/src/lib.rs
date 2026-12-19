@@ -23,13 +23,90 @@ mod test_support;
 use std::path::Path;
 
 use serde_json::{Map, Value};
-use tarmac_proto::{Provider, RateLimits};
+use tarmac_proto::{ContextUsage, Provider, RateLimits, ReasoningEffort};
 use tarmac_sys::process::{AgentClassifier, ProcessEntry};
 
 pub use env::AgentEnv;
 
 /// A hook payload: one JSON object.
 pub type Payload = Map<String, Value>;
+
+/// Optional live metadata extracted from statusLine snapshots, transcripts or CLI flags.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionMetadata {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub context: Option<ContextUsage>,
+}
+
+/// Parses a raw reasoning effort string into the normalized 4-level enum; unknown values return
+/// `None` instead of guessing.
+pub fn parse_reasoning_effort(raw: &str) -> Option<ReasoningEffort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" | "minimal" => Some(ReasoningEffort::Low),
+        "medium" | "med" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" | "x-high" | "x_high" | "extra_high" | "extra-high" | "max" => {
+            Some(ReasoningEffort::XHigh)
+        }
+        _ => None,
+    }
+}
+
+/// Splits an optional parenthesized or trailing `-<effort>` / `_<effort>` reasoning suffix off a
+/// model label (for example `"Gemini 4 Neon (High)"` or `"gemini-3.8-flash-medium"`).
+pub fn split_model_and_effort(raw: &str) -> (Option<String>, Option<ReasoningEffort>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if let Some(open) = trimmed.rfind('(')
+        && trimmed.ends_with(')')
+        && open > 0
+    {
+        let inner = &trimmed[open + 1..trimmed.len() - 1];
+        if let Some(effort) = parse_reasoning_effort(inner) {
+            let base = trimmed[..open].trim();
+            if !base.is_empty() {
+                return (Some(base.to_owned()), Some(effort));
+            }
+        }
+    }
+    if let Some(sep) = trimmed.rfind(['-', '_'])
+        && sep > 0
+        && sep + 1 < trimmed.len()
+    {
+        let tail = &trimmed[sep + 1..];
+        if let Some(effort) = parse_reasoning_effort(tail) {
+            let base = trimmed[..sep].trim();
+            if !base.is_empty() {
+                return (Some(base.to_owned()), Some(effort));
+            }
+        }
+    }
+    (Some(trimmed.to_owned()), None)
+}
+
+/// Builds a [`ContextUsage`] from validated counts, computing `used_percent` only when a positive
+/// limit is known or explicitly reported.
+pub fn context_from_counts(
+    used_tokens: u64,
+    limit_tokens: Option<u64>,
+    used_percent: Option<f64>,
+) -> ContextUsage {
+    let limit_tokens = limit_tokens.filter(|&limit| limit > 0);
+    let used_percent = used_percent
+        .filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct))
+        .or_else(|| {
+            limit_tokens
+                .map(|limit| ((used_tokens as f64 / limit as f64) * 100.0).clamp(0.0, 100.0))
+        });
+    ContextUsage {
+        used_tokens,
+        limit_tokens,
+        used_percent,
+    }
+}
 
 /// Who a process is (v3 `providerFromProcess` and `codexProfile`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +180,16 @@ pub trait Agent: Sync {
 
     /// Rate limits carried by a statusLine payload.
     fn status_line_limits(&self, _payload: &Payload, _observed_at_ms: u64) -> Option<RateLimits> {
+        None
+    }
+
+    /// Model, reasoning effort and context usage carried by a statusLine payload.
+    fn status_line_meta(&self, _payload: &Payload) -> Option<SessionMetadata> {
+        None
+    }
+
+    /// Explicit model flag passed on the agent's launch command line, when available.
+    fn process_model(&self, _process: &ProcessEntry) -> Option<String> {
         None
     }
 

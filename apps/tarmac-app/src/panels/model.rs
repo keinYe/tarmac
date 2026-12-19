@@ -1,8 +1,56 @@
 //! Right panel view model (ported from `apps/desktop/src/panels.ts` `historyModel`).
 
-use tarmac_proto::{Activity, SessionInfo};
+use tarmac_proto::{Activity, ReasoningEffort, SessionInfo};
 
 use crate::time::format_time_hhmm;
+use crate::titlebar::model::{TokenUsageView, token_usage_model};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectorModel {
+    pub history: HistoryModel,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub usage: Option<TokenUsageView>,
+}
+
+pub fn inspector_model(
+    info: Option<&SessionInfo>,
+    now_ms: i64,
+    utc_offset_minutes: i32,
+) -> InspectorModel {
+    let history = history_model(info, utc_offset_minutes);
+    let Some(info) = info else {
+        return InspectorModel {
+            history,
+            model: None,
+            reasoning_effort: None,
+            usage: None,
+        };
+    };
+    let fg_provider = info.foreground.as_ref().and_then(|fg| fg.provider);
+    let foreign = info
+        .agent
+        .as_ref()
+        .is_some_and(|agent| Some(agent.provider) != fg_provider);
+    let (model, reasoning_effort) = if fg_provider.is_some() && !foreign {
+        let m = info
+            .agent
+            .as_ref()
+            .and_then(|a| a.model.clone())
+            .filter(|s| !s.trim().is_empty());
+        let e = info.agent.as_ref().and_then(|a| a.reasoning_effort);
+        (m, e)
+    } else {
+        (None, None)
+    };
+    let usage = token_usage_model(Some(info), now_ms, utc_offset_minutes);
+    InspectorModel {
+        history,
+        model,
+        reasoning_effort,
+        usage,
+    }
+}
 
 pub fn activity_label(activity: Activity) -> &'static str {
     match activity {
@@ -229,7 +277,61 @@ mod tests {
             reason: None,
             turn_id: None,
             pending_tools: Vec::new(),
+            model: None,
+            reasoning_effort: None,
         });
         assert!(history_model(Some(&foreign), 0).records.is_empty());
+    }
+
+    #[test]
+    fn inspector_model_exposes_model_effort_context_tokens_and_hides_for_foreign_or_shell() {
+        use tarmac_proto::{ContextUsage, TokenUsage};
+
+        let mut info = base_info();
+        info.agent = Some(AgentView {
+            provider: Provider::Codex,
+            agent_session_id: "a1".to_owned(),
+            agent_run_id: "43".to_owned(),
+            activity: Activity::Waiting,
+            reason: None,
+            turn_id: None,
+            pending_tools: Vec::new(),
+            model: Some("gpt-5.4".to_owned()),
+            reasoning_effort: Some(ReasoningEffort::XHigh),
+        });
+        info.usage = Some(TokenUsage {
+            provider: Provider::Codex,
+            agent_session_id: "a1".to_owned(),
+            agent_run_id: "43".to_owned(),
+            total_tokens: 120_000,
+            input_tokens: 100_000,
+            output_tokens: 20_000,
+            cache_read_tokens: 80_000,
+            cache_write_tokens: 0,
+            scope: None,
+            rate_limits: None,
+            context: Some(ContextUsage {
+                used_tokens: 150_000,
+                limit_tokens: Some(200_000),
+                used_percent: Some(75.0),
+            }),
+        });
+
+        let model = inspector_model(Some(&info), 1_700_000_000_000, 0);
+        assert_eq!(model.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(model.reasoning_effort, Some(ReasoningEffort::XHigh));
+        let usage = model.usage.as_ref().expect("usage present");
+        assert_eq!(usage.cache_hit_percent, Some(80.0));
+        assert_eq!(
+            usage.context.as_ref().and_then(|c| c.used_percent),
+            Some(75.0)
+        );
+
+        // Native shell clears model & effort.
+        let mut shell = info.clone();
+        shell.foreground.as_mut().unwrap().provider = None;
+        let shell_model = inspector_model(Some(&shell), 1_700_000_000_000, 0);
+        assert_eq!(shell_model.model, None);
+        assert_eq!(shell_model.reasoning_effort, None);
     }
 }

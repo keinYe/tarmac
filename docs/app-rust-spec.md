@@ -218,26 +218,33 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 ### 10.2 窗口、字体与主题
 
-- Linux 窗口标识（Wayland `app_id`／X11 `WM_CLASS`）为 `tarmac`。自绘 36 px 顶栏、272 px 左栏、自适应中栏与可切换的 300 px 右栏。配色统一定义在 `apps/tarmac-app/src/theme.rs`。
-- 启动时加载 `apps/tarmac-app/assets/fonts/` 中的四份原始字体，查找顺序见第 12 节。标题栏保留 MiSans 使用声明悬停提示，见 [字体说明](design/fonts.md)。
-- 本机快捷键：`Ctrl+Shift+N` 在当前会话目录（无会话时取 App 当前工作目录）新建 Shell；`Ctrl+Shift+H` 切换右栏显示。
+- 交互与视觉规格见 [apple-ui-redesign.html](design/apple-ui-redesign.html) 。Linux 窗口标识（Wayland `app_id`／X11 `WM_CLASS`）为 `tarmac`。主窗口采用 44 px 统一顶栏、292 px 左栏、自适应中栏终端与可切换的 312 px 右栏检查器。
+- **双主题与图形化进度**：`apps/tarmac-app/src/theme.rs` 提供 Apple 风格的深色与浅色两套语义色板（`ThemeMode` 持久化于 `ui-state.json` 的可选 `themeMode` 字段，默认深色；终端画布保持高对比深色）。百分比与构成类指标统一使用进度圆环或胶囊进度条呈现（`apps/tarmac-app/src/widgets/`）：
+  - 标题栏收口为四枚交互胶囊：`Context` 上下文圆环（`<60%` 正常、`60–84%` 关注、`≥85%` 提醒压缩；上限未知时降级为虚线圆环＋绝对值）、`Token` 累计分段构成条、`账户配额` 双圆环（`<50%`／`50–79%`／`≥80%`）、`系统监控`（CPU 圆环＋内存胶囊条＋网速）；点击弹出毛玻璃质感 Popover 查看明细。
+  - 左栏会话行底部展示当前 Context 占用水位条与推理等级简标；底部「历史项目」区将本机与全部远程主机的历史项目合并按最近使用排列，每行右侧用主机来源胶囊（本机／在线远程／离线远程）标记归属。
+  - 终端顶部子栏展示当前 Agent 徽标、当前模型与 4 格推理强度胶囊（缺失推理级别时仅显模型名，原生 Shell 隐藏）、当前路径及独立 Git／文件窗口快捷按钮。
+  - 右栏升级为检查器（Inspector），顶部分段切换「输入记录」与「诊断与配额」，诊断区以进度条和分组圆角列表展示 Context、模型／推理、缓存命中率与配额健康度。
+- 启动时加载 `apps/tarmac-app/assets/fonts/` 中的五份原始字体（含 `Symbols Nerd Font Mono`），查找顺序见第 12 节。标题栏保留 MiSans 使用声明悬停提示，见 [字体说明](design/fonts.md)。
+- 本机快捷键：`Ctrl+Shift+N` 在当前会话目录（无会话时取 App 当前工作目录）新建 Shell；`Ctrl+Shift+H` 切换右栏检查器显示。
 
 ### 10.3 状态模型、连接状态机与关闭生命周期
 
-- **UI 状态文件**：`<数据目录父目录>/ui-state.json` 保存当前选中会话 ID，原子写入（`0700` 目录、`0600` 临时文件后 `rename`），容忍并保留未知字段；JSON 损坏时不静默覆盖并报错，保持与 4.2 一致。
+- **UI 状态文件**：`<数据目录父目录>/ui-state.json` 保存当前选中会话 ID、外观主题（`themeMode`）、通知静音与文件窗口持久化状态，原子写入（`0700` 目录、`0600` 临时文件后 `rename`），容忍并保留未知字段；JSON 损坏时不静默覆盖并报错，保持与 4.2 一致。
 - **后台驻留与恢复上限**：每个存活会话在界面侧持有一个常驻的 `tarmac_term::Terminal(Mode::NonAuthoritative)`（只被动接收快照与输出流，不应答终端查询）；同一会话在未进入 `ready` 前连续遭遇流故障或断连超过 3 次（`PANE_RETRIES = 3`）后停止自动重连，仅在用户主动点击时重置并重连。
 - **daemon 连接状态机**：
   - 首次连接按 `TARMAC_DATA_DIR`（未设置则取 `default_data_dir`）解析端点，握手顺序为：`auth`（Windows `token_required` 时）→ `list` → `desktop-register { appId }`（每次启动生成的 UUID v4）。
   - 首次未发现存活监听器时只拉起一次同级 `tarmac` 可执行文件（`TARMAC_BIN` 或 `current_exe()` 同目录下的 `tarmac`）以 `daemon --data-dir <dir>` 后台启动，随后按 500 ms 间隔重试连接。
   - 若对方返回协议 v3 帧（`ClientError::is_legacy_daemon()`），立即切换到 `LegacyDaemon` 状态并停止自动重连与拉起新 daemon，界面弹出二选一提示（「结束旧会话并升级」／「退出继续用旧版」），绝不自动终止旧会话。
-  - 关闭窗口时执行 `exit_desktop` 语义：发送 `desktop-exit`；`detached` 立即退出；`confirmation-required` 弹出确认后发 `desktop-exit { confirmed: true }`、关闭重连并等待 daemon 断开；daemon 不可达时提示「取消」／「仅退出 App」。
+  - **多窗口关闭生命周期**：App 区分唯一的主会话窗口与附属独立窗口（项目文件窗口、Git 历史窗口）。关闭任一附属独立窗口只检查该窗口自身的未保存改动（仅文件窗口适用）并释放其监听与窗口句柄，**不得退出 App 或触发 `desktop-exit`**。只有关闭主会话窗口时才汇总全部已打开文件窗口的未保存改动，关闭全部附属窗口后执行 `exit_desktop` 语义：发送 `desktop-exit`；`detached` 立即退出；`confirmation-required` 弹出确认后发 `desktop-exit { confirmed: true }`、关闭重连并等待 daemon 断开；daemon 不可达时提示「取消」／「仅退出 App」。
 
-### 10.4 模块职责划分（G5 检查点 2～5）
+### 10.4 模块职责划分（G5 检查点 2～5 及 UI 重设计扩展）
 
-- 共享契约由 `src/theme.rs`、`src/state.rs`、`src/daemon.rs`、`src/app.rs` 与 `src/main.rs` 定义；其余模块各自独立演进：
-  - `src/terminal/`：GPUI 终端渲染与输入视图、键盘编码、IME 预编辑、选区复制粘贴与后台 `TerminalStream`；
-  - `src/sidebar/`：项目目录分组与折叠、未读/状态点、历史项目（`projects.json` 读取与两次点击清空）、新建会话入口；
-  - `src/panels/` 与 `src/titlebar/`：右栏输入记录与诊断、标题栏 token/配额展示及系统采样展示（`system`）；
+- 共享契约由 `src/theme.rs`、`src/widgets/`、`src/state.rs`、`src/daemon.rs`、`src/app.rs` 与 `src/main.rs` 定义；其余模块各自独立演进：
+  - `src/widgets/`：纯 GPUI 图形化进度与界面原语（进度圆环与同心双环、胶囊条、分段构成条、推理强度指示器、差异比例条、分段控件与 Popover 容器）；
+  - `src/terminal/`：GPUI 终端渲染与输入视图、顶部模型／推理子栏、键盘编码、IME 预编辑、选区复制粘贴与后台 `TerminalStream`；
+  - `src/sidebar/`：项目目录分组与折叠、项目行 Git／文件双独立窗口入口、未读／状态点与 Context 水位条、本机与远程统一的历史项目区、新建会话入口；
+  - `src/panels/` 与 `src/titlebar/`：右栏检查器（输入记录与诊断／配额分段）、44 px 标题栏四枚仪表胶囊、Popover 与系统采样展示；
+  - `src/files/` 与 `src/git_history/`：按项目独立的项目文件窗口与只读 Git 历史窗口（见第 15 节）；
   - `src/cards/`：hooks 安装／旧条目升级／撤销卡片、Shell 启动文件卡片、退出确认与旧 daemon 升级提示、添加/编辑/移除远程主机及单文件推送确认对话框；
   - `src/remote/`：远程主机配置（`hosts.json`）、`russh` 首次连接与测试 SSH 服务端、`ssh -G` 别名解析、系统 `ssh` 隧道连接 `tarmac bridge`、单文件自动推送及远程剪贴板/拖放图片分片上传；
   - `src/notify/`：桌面通知去抖、前台抑制、静音与点击路由纯逻辑控制器（零平台代码）。
@@ -321,9 +328,16 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 | `fs-watch` | `root`、`paths`、`coalesceMs` | `{}`；用新集合替换本连接对该项目的监听集合，`paths` 为空时撤销本连接对该根目录的监听，即使该项目已离开会话注册表；每项目最多 512 条；`coalesceMs` 限制在 50～5000 |
 | `git-status` | `root` | `{available, branch?, files: [{path, status: "M"\|"U"\|"D"}], truncated}`；暂存与未暂存合并对比 HEAD，未跟踪算 `U`，不识别重命名；最多 5000 条 |
 | `git-diff` | `root`、`path` | `{diff, binary, truncated}`：统一 diff 文本（3 行上下文，≤ 2 MiB）；未跟踪文件为全新增 |
+| `git-log` | `root`、`allBranches`、`limit?`（1～200，默认 100）、`after?`（分页锚点 hash） | `{available, branch?, commits: [{hash, parents, refs: [{name, kind: "head"\|"branch"\|"remote"\|"tag"}], author, timestampSec, subject, onCurrent}], nextAfter?, truncated}`；按拓扑与时间序返回项目所在仓库的提交历史（`allBranches` 不含 `refs/stash`），只读；`after` 指向的提交已不存在时返回 `not-found` |
+| `git-show` | `root`、`hash`（7～40 位小写十六进制） | `{hash, parents, author, timestampSec, subject, body?, files: [{path, status: "A"\|"M"\|"D"\|"R", added, removed, diff, binary, truncated}], truncated}`；只含项目目录内的文件改动，`path` 相对项目根（项目根是仓库子目录时不返回目录外的文件）；总响应 diff 上限 2 MiB，只读 |
 | `fs-search` | `root`、`searchId`、`query`、`regex`、`caseSensitive` | `{}`；结果以事件返回（14.4）；同一连接新的搜索会取消旧的 |
 | `fs-search-cancel` | `searchId` | `{}` |
 | `fs-index` | `root` | `{paths, truncated}`：不含被忽略文件与 `.git` 的全部文件相对路径，最多 50000 条 |
+
+- **v5 可选扩展与兼容**：
+  - `desktop-register` 的成功结果新增可选能力字段 `gitHistoryVersion: 1`（与第 16.4 节 `usageStatsVersion` 同机制）。App 仅向本次注册声明了 `gitHistoryVersion: 1` 的连接发送 `git-log`／`git-show`；缺少该字段的旧 v5 daemon 上，Git 历史窗口明确提示「该主机版本不支持 Git 历史查询」，不触发未知请求断连。
+  - `TokenUsage` 新增可选字段 `context?: {usedTokens, limitTokens?, usedPercent?}`；`AgentView` 新增可选字段 `model?: string` 与 `reasoningEffort?: "low" | "medium" | "high" | "xhigh"`。上述字段均采用 `skip_serializing_if = "Option::is_none"` 且读取时允许缺失，不影响旧版客户端／daemon 解析，也不改变 `tarmac ctl` 既有字段语义。
+  - `git-log` 与 `git-show` 的 `hash`／`after` 参数在 daemon 严格校验为 7～40 位 ASCII 十六进制字符且不得以 `-` 开头，防止参数注入；仅限 14.2 规定的会话项目目录，不包含任何 Git 写操作或 worktree 操作。
 
 - 读取流程：先 `fs-stat`；`size > 50 MiB` 不读取（`fs-read` 返回 `too-large`）；否则按 1 MiB 分片读取，任一分片的 `version` 与首片不同，客户端从头重读。
 - 写入的 `baseVersion` 与磁盘上当前内容的 `version` 不同时返回 `changed`，不写入。
@@ -348,26 +362,26 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 - `crates/tarmac-sys`：路径规范化与越界判定、原子写入、回收站与可用性判断（`trash` 5.4.0）。平台差异只在这里。
 - `crates/tarmac-core`：v5 请求分发、读写与文件操作、监听（`notify` 8.2.x）、Git（调用系统 `git`）、搜索与索引（`ignore` 0.4、`grep-searcher` 0.1、`grep-regex` 0.1）。
-- Git 调用：状态用 `git -c core.fsmonitor=false -c status.renames=false status --porcelain=v2 -z --untracked-files=all`，diff 用 `git -c core.fsmonitor=false diff HEAD --no-color --no-ext-diff --no-textconv -U3 -- <path>`；环境设 `GIT_OPTIONAL_LOCKS=0`、`GIT_TERMINAL_PROMPT=0`、`LC_ALL=C`，Windows 不弹控制台窗口。找不到 `git`、不是仓库时 `available: false`；仓库还没有 HEAD 时所有文件按 `U` 报告。
+- Git 调用：状态用 `git -c core.fsmonitor=false -c status.renames=false status --porcelain=v2 -z --untracked-files=all`，工作区 diff 用 `git -c core.fsmonitor=false diff HEAD --no-color --no-ext-diff --no-textconv -U3 -- <path>`，提交历史用 `git -c core.fsmonitor=false log --topo-order --decorate=full --format=...`（`allBranches` 为真时加 `--exclude=refs/stash --all`，否则取 `HEAD`，修订参数后一律跟 `--`；带 `after` 时流式读取到锚点后的一页即结束进程），单次提交修改用 `git -c core.fsmonitor=false show --relative --no-color --no-ext-diff --no-textconv --format=... --patch -U3 <hash> --`（在项目根执行，`--relative` 排除项目目录外的改动并输出相对项目根的路径）；环境设 `GIT_OPTIONAL_LOCKS=0`、`GIT_TERMINAL_PROMPT=0`、`LC_ALL=C`，Windows 不弹控制台窗口。找不到 `git`、不是仓库或空仓库无提交时返回 `available: false` 或空列表；不执行任何 Git 写命令。
 - 搜索遵守 `.gitignore`、`.ignore` 与全局忽略规则，跳过 `.git/` 与二进制文件。
 
-## 15. 项目文件浏览界面（0.4.0）
+## 15. 项目文件窗口与独立 Git 历史窗口
 
-> 0.4.0 规格，实现中。交互以原型 [file-mode.html](design/file-mode.html) 为准；本节写实现必须遵守的规则。
+> 交互以最新原型 [apple-ui-redesign.html](design/apple-ui-redesign.html) 为准（原嵌入式原型 [file-mode.html](design/file-mode.html) 保留为 0.4.0 历史参考）；本节写实现必须遵守的规则。
 
-### 15.1 布局与入口
+### 15.1 布局、独立窗口与入口
 
-- Agents 栏始终显示。中栏在「会话终端」与「项目文件浏览」之间切换；进入文件浏览时右栏（输入记录）隐藏，回到终端后恢复原状态。
-- 项目以 `(主机, 项目根)` 标识，项目根是左栏分组的会话工作目录。
-- 入口：双击左栏项目行；项目行悬停时右侧的文件按钮；项目行右键菜单「浏览文件」。单击项目行仍为折叠／展开；双击时第二次点击撤销第一次造成的折叠，再打开文件浏览。
-- 项目行右键菜单另有「关闭文件浏览」（有未保存文件时先按 15.6 处理）与「复制项目路径」。打开过文件浏览的项目，文件夹图标改为打开状态并高亮；当前正在浏览的项目整行高亮。
-- 可同时打开多个项目，各自保留标签、当前标签、展开的目录、侧栏视图与搜索词。
-- 回到终端：文件浏览区右上角的「返回终端」与 `Esc` 回到该项目最近使用的会话（没有则为该项目最新的会话）；点左栏任一会话直接切到它的终端。`Ctrl+Shift+E` 在当前会话终端与其项目文件浏览之间切换。
+- 项目文件浏览与 Git 历史均以**独立桌面窗口**打开（经 GPUI `cx.open_window` 创建），不再嵌入替换主窗口中栏；主窗口始终保持终端与左栏常驻，方便并排对照 Agent 输出与代码／提交修改。
+- 项目以 `(主机, 项目根)` 标识，项目根是左栏分组的会话工作目录。同一项目的同类窗口（文件窗口或 Git 历史窗口）按 `(窗口类型, 主机, 项目根)` 去重，已打开时激活置前，不重复创建。
+- **文件窗口入口**：双击左栏项目行；项目行悬停时右侧的文件窗口图标；项目行右键菜单「打开文件窗口」；终端顶部子栏「文件」按钮；全局快捷键 `Ctrl+Shift+E`（唤起或激活当前会话对应项目的独立文件窗口）。单击项目行仍为折叠／展开；双击时第二次点击撤销第一次造成的折叠，再打开或激活文件窗口。
+- **Git 历史窗口入口**：左栏项目行悬停时右侧（紧邻文件图标左侧）的 Git 历史图标；项目行右键菜单「查看 Git 历史」；终端顶部子栏「Git 历史」按钮；文件窗口标题栏「Git 历史」按钮。
+- 独立窗口使用统一 Apple 风格标题栏（项目名、当前分支胶囊、主机来源胶囊与根目录路径），并提供到同项目另一类窗口的按钮（文件窗口为「Git 历史」，Git 历史窗口为「文件」）。项目行右键菜单「关闭文件窗口」只在该项目的文件窗口打开时可用。关闭任一独立窗口仅释放该窗口自身状态与监听，不退出主窗口或影响 daemon（见 10.3）。
+- 可同时打开多个项目的独立文件窗口与独立 Git 历史窗口；文件窗口仍保留各自的标签、展开目录、侧栏视图与搜索词。
 
 ### 15.2 文件浏览区
 
 - 左侧是可收起的侧栏，分「文件」「变更」「搜索」三个视图；右侧是标签栏、工具栏、内容区与状态栏。
-- 文件树：目录展开时才经 `fs-list` 加载；显示以 `.` 开头的文件，不显示 `.git`；被忽略的条目变淡；文件按 Git 状态着色（M 修改、U 未跟踪），包含改动的目录带圆点。仅当前显示的项目使用 `fs-watch` 监听展开的目录和打开的文件，收到 `fs-changed` 后刷新对应目录与 Git 状态。返回终端或切换到其他项目时取消原项目的监听和搜索，保留标签及未保存内容。再次显示项目或重连时先恢复监听，再核对打开的文件，刷新目录和 Git 状态。未展开的目录不受监听，所以文件浏览显示期间另按固定间隔刷新 Git 状态（本机 5 秒、远程 10 秒，上一次未返回时跳过）。
+- 文件树：目录展开时才经 `fs-list` 加载；显示以 `.` 开头的文件，不显示 `.git`；被忽略的条目变淡；文件按 Git 状态着色（M 修改、U 未跟踪），包含改动的目录带圆点。只有已打开文件窗口的项目使用 `fs-watch` 监听展开的目录和打开的文件（多个窗口各自监听），收到 `fs-changed` 后刷新对应目录与 Git 状态。关闭文件窗口时（有未保存的文件先按 15.6 处理）取消该项目的监听和搜索并释放其状态。打开窗口或重连时先恢复监听，再核对打开的文件，刷新目录和 Git 状态。未展开的目录不受监听，所以文件窗口打开期间另按固定间隔刷新 Git 状态（本机 5 秒、远程 10 秒，上一次未返回时跳过）。
 - 「变更」视图：`git-status` 结果（标签上显示数量），按路径排序，显示文件名、所在目录与 M／U／D 标记，点击以「差异」模式打开该文件；`available: false` 时不显示该视图。
 - 「搜索」视图：`fs-search`，支持文本、正则（`.*`）、区分大小写（`Aa`）；停止输入 250 毫秒后或按 Enter 时搜索，新的搜索先取消上一次；结果按文件分组并高亮匹配，超过上限时提示缩小范围，正则不完整时提示而不报错；点击结果以编辑模式打开文件，跳到对应行并选中匹配。离开搜索视图或关闭项目时停止正在进行的搜索。只搜当前项目，不做跨文件替换。
 - 快速打开：`Ctrl+P` 或文件视图顶部的「搜索文件名」框，基于 `fs-index` 在 App 侧模糊匹配（字符按顺序出现即可，文件名内、连续、词首的匹配优先，最近打开的加分，最多显示 50 个，匹配字符高亮）；`↑`／`↓` 选择，Enter 打开，Esc 关闭。文件列表按项目缓存，收到 `fs-changed` 后标记过期，下次打开时重新读取（读取期间仍用旧列表）。只搜当前项目；无输入时列出最近打开的文件。
@@ -398,19 +412,19 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 - 删除：`fs-project.trash` 为真时确认后移到回收站；为假时确认框写明「永久删除，无法恢复」，确认后以 `mode: "permanent"` 删除。已打开的文件标签标记「已删除」并保留内容。不支持拖拽移动。
 - 插入引用：编辑区右键「插入引用到」、文件树右键「插入路径到」，子菜单列出所有在运行的会话（agent 与 Shell），每项显示名称、所在项目与状态，可用的排在前面。插入文本：会话所在目录与文件的项目根相同时为相对路径，否则为项目根拼接后的绝对路径（按根目录的分隔符风格）；编辑区有选区时附 `:起始行-结束行`，单行为 `:行`（选区止于下一行行首时不计该行），文件树为纯路径；末尾加一个空格。文本经 `RemoteText`（与 `ctl text` 相同的请求，`expectPid` 取会话的前台进程）写入：daemon 按该会话终端当前的括号粘贴模式包裹并去掉正文中的 `\e[201~`，不发送回车；因此未在本窗口打开过的会话也能插入。目标会话与文件不在同一主机、前台进程未知、或本窗口附着时已让出控制（正由另一个窗口控制）时，该项不可选并注明原因；前台进程在插入前变化时提示重试。不提供工具栏或标题栏入口。插入后留在文件浏览，提示条提供「切到 <会话>」。
 - 编辑区右键菜单：剪切、复制、粘贴、全选、复制路径和行号（绝对路径；有选区时附行号范围，无选区时附光标所在行）、插入引用到。
-- 终端路径：按住 `Ctrl` 时，鼠标下形如 `src/a.rs`、`src/a.rs:42`、`src/a.rs:42:7` 或带扩展名的文件名的片段，若在会话所在项目（会话前台进程的目录）的文件列表（`fs-index`，不含被忽略的文件）中，则显示下划线；`Ctrl`＋点击或右键「在文件浏览中打开」时打开该项目的文件浏览并定位到行列，记住这个会话作为「返回终端」的目标。绝对路径、URL、含 `..` 的路径不识别。文件列表在会话的终端面板创建时读取；没有打开文件浏览的项目收不到文件变化，因此每次按下 `Ctrl` 时在后台重读（读取期间沿用旧列表）。不按 `Ctrl` 时终端的选择、复制与滚轮行为不变。
+- 终端路径：按住 `Ctrl` 时，鼠标下形如 `src/a.rs`、`src/a.rs:42`、`src/a.rs:42:7` 或带扩展名的文件名的片段，若在会话所在项目（会话前台进程的目录）的文件列表（`fs-index`，不含被忽略的文件）中，则显示下划线；`Ctrl`＋点击或右键「在文件浏览中打开」时打开或激活该项目的文件窗口并定位到行列，并把这个会话记为该项目最近使用的会话（插入引用的默认目标）。绝对路径、URL、含 `..` 的路径不识别。文件列表在会话的终端面板创建时读取；没有打开文件窗口的项目收不到文件变化，因此每次按下 `Ctrl` 时在后台重读（读取期间沿用旧列表）。不按 `Ctrl` 时终端的选择、复制与滚轮行为不变。
 
 ### 15.6 关闭、退出与持久化
 
 - 关闭有未保存改动的标签：保存／不保存／取消。关闭项目文件浏览：先列出该项目未保存的文件。
 - 退出 App：先列出所有项目中未保存的文件（可逐个勾选保存），处理完再进入 10.3 的退出确认。
-- `ui-state.json` 新增 `fileBrowser`：按 `(主机 id, 项目根)` 保存是否打开、标签（路径与模式，最多 30 个）、当前标签、展开的目录（最多 200 个）、侧栏视图与收起状态、最近使用的会话。重启后恢复，已不存在的文件不再打开。读取时保留未知字段，损坏时按 10.3 处理。
+- `ui-state.json` 新增 `fileBrowser`：按 `(主机 id, 项目根)` 保存打开过文件窗口的项目及其标签（路径与模式，最多 30 个）、当前标签、展开的目录（最多 200 个）、侧栏视图与收起状态、最近使用的会话。重启后不自动重开文件窗口，也不为这些项目发起监听或刷新；再次打开某项目的文件窗口时恢复上述状态，已不存在的文件不再打开。读取时保留未知字段，损坏时按 10.3 处理。
 
 ### 15.7 快捷键
 
 | 按键 | 作用 | 生效范围 |
 |---|---|---|
-| `Ctrl+Shift+E` | 终端与所在项目文件浏览互相切换 | 全局（终端中拦截，不发给 PTY） |
+| `Ctrl+Shift+E` | 打开或激活当前会话所在项目的文件窗口 | 全局（终端中拦截，不发给 PTY） |
 | `Esc` | 依次关闭对话框、跳转框、菜单；都没有时回到终端。焦点在编辑器内时交给编辑器（关闭查找、取消选择），不回到终端 | 文件浏览 |
 | `Ctrl+P` | 快速打开 | 文件浏览 |
 | `Ctrl+Shift+F` | 全文搜索 | 文件浏览 |
@@ -425,9 +439,18 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 ### 15.8 模块划分
 
-- `apps/tarmac-app/src/files/`：`mod.rs`（按项目的状态、请求与结果处理、保存与冲突、持久化，纯逻辑）、`client.rs`（错误码与说明）、`editor.rs`（组件初始化与主题、语言、换行符与 BOM、跳转到行解析）、`preview.rs`（图片格式与尺寸、Markdown 图片引用与网络图片占位）、`diff.rs`（逐行差异，冲突差异与 Git 差异共用）、`ui.rs`（编辑器实体、标签菜单、对话框、缩放与滚动等界面状态）、`view.rs`（渲染）。F5、F6 在此基础上新增 `search`、`ops` 等子模块。终端路径识别放在 `src/terminal/links.rs`。
-- 共享状态只由 `files/mod.rs` 定义；需要 GPUI 实体的状态放 `ui.rs`，不进入 `mod.rs`，便于单测。
-- `apps/tarmac-app` 新增依赖 `gpui-component =0.11.0`（开启 15.3 所需的 tree-sitter 语言特性）与 `similar =2.7.0`（与 gpui-component 所用版本一致），并引用工作区已有的 `reqwest`（只用于用户点击后加载网络图片）；仍不链接 `tarmac-core`。
+- `apps/tarmac-app/src/files/`：`mod.rs`（按项目的状态、请求与结果处理、保存与冲突、持久化，纯逻辑）、`client.rs`（错误码与说明）、`editor.rs`（组件初始化与主题、语言、换行符与 BOM、跳转到行解析）、`preview.rs`（图片格式与尺寸、Markdown 图片引用与网络图片占位）、`diff.rs`（逐行差异，冲突差异、工作区 Git 差异与提交历史差异共用）、`ui.rs`（编辑器实体、标签菜单、对话框、缩放与滚动等界面状态）、`view.rs`（独立文件窗口渲染）、`window.rs`（独立窗口创建、去重聚焦与关闭前未保存检查）。终端路径识别放在 `src/terminal/links.rs`。
+- `apps/tarmac-app/src/git_history/`：`graph.rs`（多泳道点线提交图拓扑布局纯逻辑）、`model.rs`（分页加载、分支范围筛选、文件过滤与旧 daemon 降级状态）、`view.rs`（左右双栏渲染）、`window.rs`（独立 Git 历史窗口创建与去重激活）。
+- 共享状态只由纯逻辑模块定义；需要 GPUI 实体的状态放 `ui.rs`／`window.rs`，便于无头单测。
+- 仍不新增 GPL 依赖，不链接 `tarmac-core`。
+
+### 15.9 独立 Git 历史窗口（只读）
+
+- 窗口为纯左右双栏布局：
+  - **左栏（提交列表）**：顶部提供「全部分支／仅当前分支」分段切换与提交计数；列表每行左侧用 GPUI `canvas` 绘制多泳道点线提交图（直线、分叉、合并连线与圆点；切换「仅当前分支」时收拢为单泳道直线），右侧显示提交标题、分支／`HEAD`／远端／Tag 胶囊、短 Hash、作者与相对时间；滚动到底部可按 `nextAfter` 分页续载。
+  - **右栏（选中提交修改内容）**：顶部卡片显示完整提交信息、可点击复制的完整 Hash、作者、提交时间、变动文件数、`+增 / -删` 视觉比例进度条与单文件快速筛选芯片；主体按文件卡片展示只读 Unified Diff（删除红、新增绿、带行号，超出上限或二进制文件明确标示）。
+- **与会话联动**：提交信息卡片与每个文件卡片均支持将当前提交 Hash 或文件路径（相对项目根）经 `RemoteText` 插入主窗口当前活跃会话（同主机校验规则沿用 15.5）。
+- **只读与降级**：窗口只读，不提供 stage／commit／checkout／rebase／worktree 等写操作。非 Git 仓库或缺少 `git` 时显示空态提示；远程或本机 daemon 未声明 `gitHistoryVersion: 1` 时明确提示版本不支持，不影响其他窗口和会话。
 
 ## 16. Agent Token 用量统计
 
@@ -483,6 +506,6 @@ App 或 CLI 连到同一地址后，如果发现对方是协议 v3（2.2），�
 
 ### 16.5 桌面界面与多主机
 
-- 主页标题栏显示「用量统计」，打开独立页面。「返回会话」回到此前的工作区。年视图为方格日历，月视图为月历，周视图为每日柱状图，日视图为项目与 agent 明细。日期单元显示用量，选择日期可查看当天明细。
+- 主页标题栏显示「用量统计」，打开独立页面。「返回会话」回到此前的工作区。年视图为方格日历，月视图为月历，周视图为每日柱状图，日视图为项目与 agent 明细。日期单元显示用量，选择日期可查看当天明细。Apple 风格重设计后，顶部汇总卡片增加缓存命中率同心圆环、分段式 Token 构成条与当前实时配额双环卡片，「按项目」「按 Agent」排行卡使用带百分比的胶囊进度条。
 - 主机、项目和 agent 筛选作用于全部汇总和明细。同一次刷新给每台主机发送同一组日界，App 按 `(hostId, projectPath)` 合并项目，按 provider 合并 agent。汇总显式标出未计入的离线、超时或不支持主机。没有成功查询到主机时显示不可用。断线重连后重新查询。App 保持主机连接状态与统计状态独立。
 - 项目菜单按主机分页读取全部历史项目，候选独立于当前日期和 agent。默认日期在打开或刷新时取本地今天，用户选定的日期继续保留。

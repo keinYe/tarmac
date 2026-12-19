@@ -269,7 +269,11 @@ pub enum DaemonCommand {
         ticket: u64,
         request: Request,
     },
-    #[allow(dead_code)] // Consumed by the dashboard view in Goal A5.
+    /// A read-only Git history request (`git-log` / `git-show`); guarded by `gitHistoryVersion`.
+    GitHistory {
+        ticket: u64,
+        request: Request,
+    },
     UsageRequest {
         ticket: u64,
         request: Request,
@@ -287,6 +291,7 @@ pub enum DaemonUpdate {
     Connecting,
     Connected,
     UsageCapability(bool),
+    GitHistoryCapability(bool),
     Reconnecting(String),
     LegacyDaemon(String),
     SessionList(Vec<SessionInfo>),
@@ -305,6 +310,10 @@ pub enum DaemonUpdate {
     },
     RequestError(String),
     FileResult {
+        ticket: u64,
+        result: FileResult,
+    },
+    GitHistoryResult {
         ticket: u64,
         result: FileResult,
     },
@@ -380,6 +389,7 @@ async fn connect_and_handshake(
         AsyncClient,
         mpsc::UnboundedReceiver<ServerEvent>,
         Vec<SessionInfo>,
+        bool,
         bool,
     ),
     ConnectOutcome,
@@ -468,12 +478,18 @@ async fn connect_and_handshake(
         }
     };
 
+    let usage_supported = registered
+        .as_ref()
+        .is_some_and(|v| v.usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION));
+    let git_history_supported = registered
+        .as_ref()
+        .is_some_and(|v| v.git_history_version == Some(tarmac_proto::GIT_HISTORY_VERSION));
     Ok((
         client,
         events,
         sessions,
-        registered
-            .is_some_and(|v| v.usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION)),
+        usage_supported,
+        git_history_supported,
     ))
 }
 
@@ -522,15 +538,17 @@ async fn run_bridge(
             break;
         }
         match connect_and_handshake(&data_dir, &app_id).await {
-            Ok((client, mut events, sessions, usage_supported)) => {
+            Ok((client, mut events, sessions, usage_supported, git_history_supported)) => {
                 machine.on_connect_outcome(ConnectOutcome::Ready);
                 let _ = upd_tx.send(DaemonUpdate::Connected);
                 let _ = upd_tx.send(DaemonUpdate::UsageCapability(usage_supported));
+                let _ = upd_tx.send(DaemonUpdate::GitHistoryCapability(git_history_supported));
                 let _ = upd_tx.send(DaemonUpdate::SessionList(sessions));
 
                 let disconnected = run_connected_session(
                     &client,
                     usage_supported,
+                    git_history_supported,
                     &mut events,
                     &mut cmd_rx,
                     &upd_tx,
@@ -597,6 +615,7 @@ async fn run_bridge(
 async fn run_connected_session(
     client: &AsyncClient,
     usage_supported: bool,
+    git_history_supported: bool,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<DaemonCommand>,
     upd_tx: &mpsc::UnboundedSender<DaemonUpdate>,
@@ -682,6 +701,24 @@ async fn run_connected_session(
                                 .await
                                 .map_err(FileError::from);
                             let _ = file_tx.send(DaemonUpdate::FileResult { ticket, result });
+                        });
+                    }
+                    DaemonCommand::GitHistory { ticket, request } => {
+                        let git_client = client.clone();
+                        let git_tx = upd_tx.clone();
+                        tokio::spawn(async move {
+                            let result = if git_history_supported {
+                                git_client
+                                    .request(request, FILE_REQUEST_TIMEOUT)
+                                    .await
+                                    .map_err(FileError::from)
+                            } else {
+                                Err(FileError::new(
+                                    "unsupported",
+                                    "当前本机 daemon 不支持只读 Git 历史，请升级并重启 daemon",
+                                ))
+                            };
+                            let _ = git_tx.send(DaemonUpdate::GitHistoryResult { ticket, result });
                         });
                     }
                     DaemonCommand::UsageRequest { ticket, request } => {
@@ -783,6 +820,9 @@ async fn wait_reconnect_or_command(
                     Some(DaemonCommand::RetryConnect) => return false,
                     Some(DaemonCommand::File { ticket, .. }) => {
                         let _ = upd_tx.send(DaemonUpdate::FileResult { ticket, result: Err(FileError::disconnected()) });
+                    }
+                    Some(DaemonCommand::GitHistory { ticket, .. }) => {
+                        let _ = upd_tx.send(DaemonUpdate::GitHistoryResult { ticket, result: Err(FileError::disconnected()) });
                     }
                     Some(_) => {}
                 }

@@ -13,10 +13,13 @@ use serde_json::Value;
 use tarmac_proto::{Provider, RateLimits};
 use tarmac_sys::process::ProcessEntry;
 
-use crate::{Agent, Identity, Payload, UsageContext, config::HookConfig, hook, usage::UsageReader};
+use crate::{
+    Agent, Identity, Payload, SessionMetadata, UsageContext, config::HookConfig, hook,
+    usage::UsageReader,
+};
 
 use hooks::AgyHooks;
-use quota::{account_of, snapshot_limits};
+use quota::{account_of, snapshot_limits, snapshot_meta};
 pub(crate) use transcript::planner_usage;
 use transcript::{TranscriptReader, transcript_for};
 
@@ -151,6 +154,10 @@ impl Agent for Agy {
 
     fn status_line_limits(&self, payload: &Payload, observed_at_ms: u64) -> Option<RateLimits> {
         snapshot_limits(payload, observed_at_ms)
+    }
+
+    fn status_line_meta(&self, payload: &Payload) -> Option<SessionMetadata> {
+        snapshot_meta(payload)
     }
 
     fn account_key(

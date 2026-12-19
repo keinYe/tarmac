@@ -8,10 +8,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use tarmac_proto::{Provider, TokenUsage};
+use tarmac_proto::{Provider, ReasoningEffort, TokenUsage};
 
 use crate::usage::history::{HistorySource, UsageCounts};
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
+use crate::{SessionMetadata, context_from_counts, split_model_and_effort};
 
 const FILE_NAME: &str = "transcript_full.jsonl";
 const SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -54,6 +55,10 @@ fn matches_session(file: &Path, session_id: &str) -> bool {
 #[derive(Debug, Default)]
 struct Steps {
     steps: HashMap<u64, UsageCounts>,
+    latest_step: Option<u64>,
+    latest_context_used: Option<u64>,
+    latest_model: Option<String>,
+    latest_effort: Option<ReasoningEffort>,
     failure: Option<String>,
 }
 
@@ -89,6 +94,22 @@ impl Steps {
         };
         if let Some((step, counts)) = planner_usage(&row).map_err(|error| error.to_string())? {
             self.steps.insert(step, counts);
+            if self.latest_step.is_none_or(|prev| step >= prev) {
+                self.latest_step = Some(step);
+                self.latest_context_used = Some(counts.input);
+                if let Some(raw_model) = row
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                {
+                    let (model, effort) = split_model_and_effort(raw_model);
+                    if model.is_some() {
+                        self.latest_model = model;
+                    }
+                    self.latest_effort = effort;
+                }
+            }
         }
         Ok(())
     }
@@ -183,6 +204,10 @@ impl UsageReader for TranscriptReader {
         let Some(totals) = self.steps.totals()? else {
             return Ok(None);
         };
+        let context = self
+            .steps
+            .latest_context_used
+            .map(|used| context_from_counts(used, None, None));
         Ok(Some(TokenUsage {
             provider: Provider::Agy,
             agent_session_id: self.session_id.clone(),
@@ -194,6 +219,7 @@ impl UsageReader for TranscriptReader {
             total_tokens: add(totals.input, totals.output)?,
             scope: None,
             rate_limits: None,
+            context,
         }))
     }
 
@@ -205,5 +231,16 @@ impl UsageReader for TranscriptReader {
             file,
             &self.session_id,
         )
+    }
+
+    fn session_meta(&self) -> SessionMetadata {
+        SessionMetadata {
+            model: self.steps.latest_model.clone(),
+            reasoning_effort: self.steps.latest_effort,
+            context: self
+                .steps
+                .latest_context_used
+                .map(|used| context_from_counts(used, None, None)),
+        }
     }
 }

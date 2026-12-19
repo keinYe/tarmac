@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, Render, Task,
-    Window, actions, div, prelude::*, px,
+    AnyWindowHandle, AsyncWindowContext, Bounds, Context, Entity, FocusHandle, Focusable,
+    IntoElement, KeyBinding, KeyDownEvent, Render, Task, TitlebarOptions, WeakEntity, Window,
+    WindowBounds, WindowDecorations, WindowOptions, actions, div, prelude::*, px, size,
 };
 use tarmac_proto::{ServerEvent, SessionInfo};
 use tokio::sync::mpsc;
@@ -20,6 +21,7 @@ use crate::cards::remote::{
 };
 use crate::daemon::{DaemonBridge, DaemonCommand, DaemonUpdate, new_uuid_v4, resolve_data_dir};
 use crate::files::ProjectKey;
+use crate::git_history::model::{GitHistoryStore, GitScope};
 use crate::notify::{ClickOutcome, NotificationController, resolve_click};
 use crate::remote::bridge::ConnectOptions;
 use crate::remote::config::{
@@ -28,14 +30,21 @@ use crate::remote::config::{
 use crate::remote::hosts::{HostState, HostView, RemoteCommand, RemoteHostManager, RemoteUpdate};
 use crate::sidebar::model::live_dir;
 use crate::sidebar::projects::ProjectStore;
-use crate::state::{AppState, ConnectionState, ExitPrompt, ProjectMenu, ProjectMenuKind};
+use crate::state::{
+    AppState, ConnectionState, ExitPrompt, InspectorTab, ProjectMenu, ProjectMenuKind,
+    TitlebarPopover,
+};
 use crate::terminal::TerminalPaneView;
 use crate::time::now_ms;
 use crate::usage_dashboard::{
     DashboardState, DashboardView, FilterMenu, HostAvailability, HostFilter, ProjectFilter,
     UsageQuery,
 };
-use crate::{cards, files, panels, sidebar, terminal, theme, titlebar};
+use crate::windows::{
+    MainCloseDecision, OpenDecision, SecondaryCloseDecision, SecondaryWindowKey, WindowKind,
+    WindowRegistry,
+};
+use crate::{cards, files, git_history, panels, sidebar, terminal, theme, titlebar};
 
 const SYSTEM_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const CLEAR_RECENT_WINDOW: Duration = Duration::from_secs(4);
@@ -80,6 +89,17 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// Updates the view in the main window its background task was spawned in. `update_in` would
+/// use the view's most recently rendered window instead: a secondary window while one is open,
+/// and none at all right after it closes, which would end the task.
+fn update_main<R>(
+    this: &WeakEntity<TarmacAppView>,
+    cx: &mut AsyncWindowContext,
+    f: impl FnOnce(&mut TarmacAppView, &mut Window, &mut Context<TarmacAppView>) -> R,
+) -> gpui::Result<R> {
+    cx.update(|window, cx| this.update(cx, |view, cx| f(view, window, cx)))?
+}
+
 pub struct TarmacAppView {
     pub state: AppState,
     app_root: PathBuf,
@@ -97,10 +117,12 @@ pub struct TarmacAppView {
     exit_pending: bool,
     pub(crate) titlebar_drag_origin: Option<gpui::Point<gpui::Pixels>>,
     pub files_ui: files::ui::FilesUi,
+    pub git_history: GitHistoryStore,
+    pub(crate) windows: WindowRegistry<AnyWindowHandle>,
+    main_window: Option<AnyWindowHandle>,
     dashboard: DashboardState,
     dashboard_open: bool,
     dashboard_previous_focus: Option<FocusHandle>,
-    skip_file_refocus_once: bool,
     _pump: Task<()>,
     _remote_pump: Task<()>,
     _sys_poll: Task<()>,
@@ -141,7 +163,7 @@ impl TarmacAppView {
 
         let _pump = cx.spawn_in(window, async move |this, cx| {
             while let Some(update) = upd_rx.recv().await {
-                let res = this.update_in(cx, |view, window, cx| {
+                let res = update_main(&this, cx, |view, window, cx| {
                     view.apply_update(update, window, cx);
                 });
                 if res.is_err() {
@@ -152,7 +174,7 @@ impl TarmacAppView {
 
         let _remote_pump = cx.spawn_in(window, async move |this, cx| {
             while let Some(update) = rem_rx.recv().await {
-                let res = this.update_in(cx, |view, window, cx| {
+                let res = update_main(&this, cx, |view, window, cx| {
                     view.apply_remote_update(update, window, cx);
                 });
                 if res.is_err() {
@@ -166,7 +188,7 @@ impl TarmacAppView {
         let _sys_poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(SYSTEM_POLL_INTERVAL).await;
-                let res = this.update_in(cx, |view, window, cx| {
+                let res = update_main(&this, cx, |view, window, cx| {
                     view.state.files.expire(Instant::now());
                     view.state.files.tick(Instant::now());
                     view.flush_files();
@@ -198,7 +220,7 @@ impl TarmacAppView {
 
         let _notify_pump = cx.spawn_in(window, async move |this, cx| {
             while let Some(session_id) = notify_click_rx.recv().await {
-                let res = this.update_in(cx, |view, window, cx| {
+                let res = update_main(&this, cx, |view, window, cx| {
                     view.handle_notification_click(&session_id, window, cx);
                 });
                 if res.is_err() {
@@ -223,10 +245,12 @@ impl TarmacAppView {
             allow_quit: false,
             exit_pending: false,
             titlebar_drag_origin: None,
+            git_history: GitHistoryStore::default(),
+            windows: WindowRegistry::new(),
+            main_window: None,
             dashboard: DashboardState::default(),
             dashboard_open: false,
             dashboard_previous_focus: None,
-            skip_file_refocus_once: false,
             files_ui: {
                 // Previews left by an App that did not exit cleanly.
                 files::local::clean_previews(
@@ -248,6 +272,100 @@ impl TarmacAppView {
             self.project_store.clone()
         } else {
             ProjectStore::from_file(self.app_root.join(format!("projects-{host_id}.json")))
+        }
+    }
+
+    pub fn set_main_window(&mut self, handle: AnyWindowHandle) {
+        self.main_window = Some(handle);
+    }
+
+    pub fn close_all_secondary_windows(&mut self, cx: &mut Context<Self>) {
+        for (_, handle) in self.windows.take_all_secondary() {
+            let _ = handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
+
+    pub fn reconcile_closed_secondary_windows(
+        &mut self,
+        live: &[AnyWindowHandle],
+        cx: &mut Context<Self>,
+    ) {
+        let closed = self.windows.prune_closed(live);
+        if closed.is_empty() {
+            return;
+        }
+        for key in closed {
+            match key.kind {
+                WindowKind::Files => self.state.files.close_project(&key.project),
+                WindowKind::GitHistory => self.git_history.close(&key.project),
+            }
+        }
+        self.flush_files();
+        cx.notify();
+    }
+
+    pub fn request_close_file_window(&mut self, key: &ProjectKey, cx: &mut Context<Self>) -> bool {
+        let win_key = SecondaryWindowKey::files(key.clone());
+        match self
+            .windows
+            .on_secondary_close_request(&win_key, &self.state.files.unsaved())
+        {
+            SecondaryCloseDecision::CloseWindowOnly => {
+                self.windows.unregister(&win_key);
+                self.state.files.close_project(key);
+                self.flush_files();
+                cx.notify();
+                true
+            }
+            SecondaryCloseDecision::PromptUnsaved { project, paths } => {
+                self.files_ui.dialog = Some(files::ui::FilesDialog::CloseProject {
+                    key: project,
+                    paths,
+                });
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn close_file_window_handle(&mut self, key: &ProjectKey, cx: &mut Context<Self>) {
+        if let Some(handle) = self
+            .windows
+            .unregister(&SecondaryWindowKey::files(key.clone()))
+        {
+            // A click inside the file window (its unsaved dialog) runs while GPUI has that window
+            // checked out, so updating it now would fail; remove it once this update returns.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            });
+        }
+    }
+
+    /// Closes secondary file windows whose deferred `close_project_after_saves` finished.
+    fn sync_closed_file_windows(&mut self, cx: &mut Context<Self>) {
+        let closed: Vec<ProjectKey> = self
+            .state
+            .files
+            .open_windows
+            .iter()
+            .filter(|k| !self.state.files.projects.contains_key(*k))
+            .cloned()
+            .collect();
+        for key in closed {
+            self.close_file_window_handle(&key, cx);
+        }
+        let stale_windows: Vec<ProjectKey> = self
+            .windows
+            .get_open_file_projects()
+            .into_iter()
+            .filter(|k| !self.state.files.projects.contains_key(k))
+            .collect();
+        for key in stale_windows {
+            self.close_file_window_handle(&key, cx);
         }
     }
 
@@ -273,6 +391,237 @@ impl TarmacAppView {
 
     pub fn toggle_notifications_muted(&mut self, cx: &mut Context<Self>) {
         self.state.toggle_notifications_muted();
+        cx.notify();
+    }
+
+    pub fn toggle_theme_mode(&mut self, cx: &mut Context<Self>) {
+        self.state.toggle_theme_mode();
+        cx.notify();
+    }
+
+    pub fn toggle_popover(&mut self, popover: TitlebarPopover, cx: &mut Context<Self>) {
+        self.state.toggle_popover(popover);
+        cx.notify();
+    }
+
+    pub fn close_popover(&mut self, cx: &mut Context<Self>) {
+        if self.state.open_popover.is_some() {
+            self.state.close_popover();
+            cx.notify();
+        }
+    }
+
+    pub fn set_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
+        if self.state.inspector_tab != tab {
+            self.state.inspector_tab = tab;
+            if tab == InspectorTab::History {
+                self.mark_selected_read();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn notify_offline_recent_host(&mut self, host_name: &str, cx: &mut Context<Self>) {
+        self.toast(format!("远程主机「{host_name}」当前离线，请先重连"));
+        cx.notify();
+    }
+
+    fn is_git_history_supported(&self, host_id: &str) -> bool {
+        if host_id == LOCAL_HOST {
+            self.state.local_git_history_supported
+        } else {
+            self.state.host_view(host_id).is_some_and(|h| {
+                h.state == HostState::Connected
+                    && h.git_history_version == Some(tarmac_proto::GIT_HISTORY_VERSION)
+            })
+        }
+    }
+
+    fn flush_git_history(&mut self) {
+        for out in self.git_history.drain_outbox() {
+            if out.host == LOCAL_HOST {
+                self.bridge.send(DaemonCommand::GitHistory {
+                    ticket: out.ticket,
+                    request: out.request,
+                });
+            } else {
+                self.remote_mgr.send(RemoteCommand::GitHistory {
+                    host_id: out.host,
+                    ticket: out.ticket,
+                    request: out.request,
+                });
+            }
+        }
+    }
+
+    /// Opens or focuses the independent read-only Git History window for `(host_id, root)`.
+    pub fn open_git_history(
+        &mut self,
+        host_id: String,
+        root: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.project_menu = None;
+        self.state.close_popover();
+        let key = ProjectKey::new(host_id, root);
+        let supported = self.is_git_history_supported(&key.host);
+        self.git_history.open(key.clone(), supported);
+        self.flush_git_history();
+
+        let win_key = SecondaryWindowKey::git_history(key.clone());
+        match self.windows.open_or_focus(&win_key) {
+            OpenDecision::Focus(handle) => {
+                let _ = handle.update(cx, |_, win, _| win.activate_window());
+            }
+            OpenDecision::Create => {
+                let app_entity = cx.entity();
+                let title = format!("{} — Tarmac Git 历史", key.name());
+                // `open_window` draws the first frame at once and the window's render reads this
+                // view, so open it after this update has returned the view to the app.
+                cx.defer(move |cx| {
+                    let bounds = Bounds::centered(None, size(px(1160.0), px(740.0)), cx);
+                    let mut created_view = None;
+                    let opened = cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            titlebar: Some(TitlebarOptions {
+                                title: Some(title.into()),
+                                appears_transparent: true,
+                                ..Default::default()
+                            }),
+                            app_id: Some("tarmac".to_owned()),
+                            app_owns_titlebar_drag: true,
+                            window_decorations: Some(WindowDecorations::Client),
+                            window_min_size: Some(size(px(760.0), px(460.0))),
+                            ..Default::default()
+                        },
+                        |win, cx| {
+                            let view = cx.new(|cx| {
+                                git_history::window::GitHistoryWindowView::new(
+                                    app_entity.clone(),
+                                    key.clone(),
+                                    cx,
+                                )
+                            });
+                            created_view = Some(view.clone());
+                            cx.new(|cx| gpui_component::Root::new(view, win, cx))
+                        },
+                    );
+                    match opened {
+                        Ok(handle) => {
+                            let view = created_view.expect("git history window view created");
+                            let _ = handle.update(cx, |_, win, cx| {
+                                let close_view = view.clone();
+                                win.on_window_should_close(cx, move |win, cx| {
+                                    close_view.update(cx, |v, cx| v.should_close_window(win, cx))
+                                });
+                                win.focus(&view.read(cx).focus_handle(cx), cx);
+                                win.activate_window();
+                            });
+                            app_entity.update(cx, |this, _| {
+                                this.windows.register(win_key, handle.into())
+                            });
+                        }
+                        Err(err) => app_entity.update(cx, |this, cx| {
+                            this.toast(format!("无法打开 Git 历史窗口：{err}"));
+                            cx.notify();
+                        }),
+                    }
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn close_git_history_state(&mut self, key: &ProjectKey, cx: &mut Context<Self>) {
+        self.windows
+            .unregister(&SecondaryWindowKey::git_history(key.clone()));
+        self.git_history.close(key);
+        cx.notify();
+    }
+
+    pub fn git_history_refresh(&mut self, key: &ProjectKey, cx: &mut Context<Self>) {
+        let supported = self.is_git_history_supported(&key.host);
+        self.git_history.refresh(key, supported);
+        self.flush_git_history();
+        cx.notify();
+    }
+
+    pub fn git_history_set_scope(
+        &mut self,
+        key: &ProjectKey,
+        scope: GitScope,
+        cx: &mut Context<Self>,
+    ) {
+        let supported = self.is_git_history_supported(&key.host);
+        self.git_history.set_scope(key, scope, supported);
+        self.flush_git_history();
+        cx.notify();
+    }
+
+    pub fn git_history_load_more(&mut self, key: &ProjectKey, cx: &mut Context<Self>) {
+        let supported = self.is_git_history_supported(&key.host);
+        self.git_history.load_more(key, supported);
+        self.flush_git_history();
+        cx.notify();
+    }
+
+    pub fn git_history_select_commit(
+        &mut self,
+        key: &ProjectKey,
+        hash: String,
+        cx: &mut Context<Self>,
+    ) {
+        let supported = self.is_git_history_supported(&key.host);
+        self.git_history.select_commit(key, hash, supported);
+        self.flush_git_history();
+        cx.notify();
+    }
+
+    pub fn git_history_set_filter(
+        &mut self,
+        key: &ProjectKey,
+        path: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_history.set_file_filter(key, path);
+        cx.notify();
+    }
+
+    pub fn git_history_toast(&mut self, message: String, cx: &mut Context<Self>) {
+        self.toast(message);
+        cx.notify();
+    }
+
+    /// Inserts a read-only commit or file reference into the active live same-host session via
+    /// `Request::RemoteText` (without trailing Enter).
+    pub fn git_history_insert_reference(
+        &mut self,
+        host_id: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.files_targets(host_id);
+        let preferred = self
+            .state
+            .selected_session_id
+            .as_deref()
+            .and_then(|sid| {
+                targets
+                    .iter()
+                    .find(|t| t.session_id == sid && t.disabled.is_none())
+            })
+            .or_else(|| targets.iter().find(|t| t.disabled.is_none()));
+        let Some(target) = preferred.cloned() else {
+            self.toast("同主机暂无可接收输入的活跃会话");
+            cx.notify();
+            return;
+        };
+        let label = target.label.clone();
+        self.state.files.insert_text(host_id, &target, text);
+        self.flush_files();
+        self.toast(format!("已插入引用到 {label}（未发送回车）"));
         cx.notify();
     }
 
@@ -344,12 +693,9 @@ impl TarmacAppView {
     }
 
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.state.close_popover();
         self.state.select_session(Some(session_id.clone()));
         self.remember_project_session();
-        if self.state.files.showing.is_some() {
-            self.state.files.hide();
-            self.flush_files();
-        }
         self.pending_focus = Some(session_id);
         self.sync_onboarding_cards();
         self.mark_selected_read();
@@ -366,6 +712,7 @@ impl TarmacAppView {
                 if let Ok(list) = self.project_store.touch(&cwd) {
                     self.state.recent_projects = list;
                 }
+                self.state.record_recent_touch(LOCAL_HOST, &cwd);
                 self.bridge.send(DaemonCommand::CreateSession { cwd });
             }
         } else if !self.state.is_host_disconnected(&host_id) {
@@ -380,6 +727,7 @@ impl TarmacAppView {
                         .remote_recent_projects
                         .insert(host_id.clone(), list);
                 }
+                self.state.record_recent_touch(&host_id, &cwd);
                 cwd
             };
             self.remote_mgr.send(RemoteCommand::CreateSession {
@@ -500,6 +848,7 @@ impl TarmacAppView {
                 if let Ok(list) = self.project_store.touch(&options.cwd) {
                     self.state.recent_projects = list;
                 }
+                self.state.record_recent_touch(LOCAL_HOST, &options.cwd);
                 self.bridge.send(DaemonCommand::CreateWith { options });
             }
         } else if !self.state.is_host_disconnected(&host_id) {
@@ -509,6 +858,7 @@ impl TarmacAppView {
                 self.state
                     .remote_recent_projects
                     .insert(host_id.clone(), list);
+                self.state.record_recent_touch(&host_id, &options.cwd);
             }
             self.remote_mgr
                 .send(RemoteCommand::CreateWith { host_id, options });
@@ -567,16 +917,40 @@ impl TarmacAppView {
             return;
         }
         self.state.clear_recent_armed = None;
-        let keep = live_recent_dirs(&self.state.sessions, &host_id);
-        match self.host_project_store(&host_id).clear(&keep) {
-            Ok(list) => {
-                if host_id == LOCAL_HOST {
-                    self.state.recent_projects = list;
-                } else {
-                    self.state.remote_recent_projects.insert(host_id, list);
+        if host_id == "__all__" {
+            let local_keep = live_recent_dirs(&self.state.sessions, LOCAL_HOST);
+            match self.project_store.clear(&local_keep) {
+                Ok(list) => self.state.recent_projects = list,
+                Err(err) => self.state.last_error = Some(err),
+            }
+            let host_ids: Vec<String> = self
+                .state
+                .hosts
+                .iter()
+                .map(|h| h.config.id.clone())
+                .collect();
+            for hid in host_ids {
+                let keep = live_recent_dirs(&self.state.sessions, &hid);
+                match self.host_project_store(&hid).clear(&keep) {
+                    Ok(list) => {
+                        self.state.remote_recent_projects.insert(hid, list);
+                    }
+                    Err(err) => self.state.last_error = Some(err),
                 }
             }
-            Err(err) => self.state.last_error = Some(err),
+            self.state.recent_order.clear();
+        } else {
+            let keep = live_recent_dirs(&self.state.sessions, &host_id);
+            match self.host_project_store(&host_id).clear(&keep) {
+                Ok(list) => {
+                    if host_id == LOCAL_HOST {
+                        self.state.recent_projects = list;
+                    } else {
+                        self.state.remote_recent_projects.insert(host_id, list);
+                    }
+                }
+                Err(err) => self.state.last_error = Some(err),
+            }
         }
         cx.notify();
     }
@@ -1064,6 +1438,9 @@ impl TarmacAppView {
                     self.refresh_usage_dashboard(cx);
                 }
             }
+            DaemonUpdate::GitHistoryCapability(supported) => {
+                self.state.local_git_history_supported = supported;
+            }
             DaemonUpdate::Reconnecting(msg) => {
                 self.state.connection = ConnectionState::Reconnecting(msg);
                 self.state.files.host_disconnected(LOCAL_HOST);
@@ -1137,7 +1514,12 @@ impl TarmacAppView {
             DaemonUpdate::FileResult { ticket, result } => {
                 self.state.files.on_result(ticket, result);
                 self.flush_files();
+                self.sync_closed_file_windows(cx);
                 self.continue_exit_after_saves(cx);
+            }
+            DaemonUpdate::GitHistoryResult { ticket, result } => {
+                self.git_history.on_result(ticket, result);
+                self.flush_git_history();
             }
             DaemonUpdate::UsageResult { ticket, result } => {
                 self.dashboard.on_usage_result(
@@ -1163,6 +1545,7 @@ impl TarmacAppView {
                     files::local::STALE_PREVIEW_AGE,
                 );
                 self.allow_quit = true;
+                self.close_all_secondary_windows(cx);
                 self.state.connection = ConnectionState::ShuttingDown;
                 self.remote_mgr.send(RemoteCommand::Shutdown);
                 window.remove_window();
@@ -1286,7 +1669,12 @@ impl TarmacAppView {
             RemoteUpdate::FileResult { ticket, result } => {
                 self.state.files.on_result(ticket, result);
                 self.flush_files();
+                self.sync_closed_file_windows(cx);
                 self.continue_exit_after_saves(cx);
+            }
+            RemoteUpdate::GitHistoryResult { ticket, result } => {
+                self.git_history.on_result(ticket, result);
+                self.flush_git_history();
             }
             RemoteUpdate::UploadCompleted {
                 session_id,
@@ -1600,6 +1988,7 @@ impl TarmacAppView {
                         .remote_recent_projects
                         .insert(host_id.to_owned(), list);
                 }
+                self.state.record_recent_touch(host_id, &dir);
             }
         }
     }
@@ -1828,24 +2217,13 @@ impl TarmacAppView {
         }
         if event.keystroke.key == "escape"
             && self.state.host_dialog.is_none()
-            && self.state.files.showing.is_some()
+            && self
+                .files_ui
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.project_key().is_none())
         {
-            // Esc closes the innermost layer: dialog, go-to-line, menus, then the browser.
-            let closed_palette =
-                self.files_ui.palette.take().is_some() || self.files_ui.tree_edit.take().is_some();
-            self.files_ui.refocus_root |= closed_palette;
-            let closed_layer = closed_palette
-                || self.files_ui.go_to.take().is_some()
-                || self.files_ui.tab_menu.take().is_some();
-            if self.files_ui.dialog.is_some() {
-                self.dialog_choice("cancel", cx);
-            } else if !closed_layer {
-                if !self.focus.is_focused(window) {
-                    // Inside the editor Esc closes its search or selection instead.
-                    return;
-                }
-                self.show_terminal(cx);
-            }
+            self.dialog_choice("cancel", cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1876,7 +2254,7 @@ impl TarmacAppView {
 /// Project file browser (docs/app-rust-spec.md section 15).
 impl TarmacAppView {
     /// Sends queued file requests and saves the browsers when something worth keeping changed.
-    fn flush_files(&mut self) {
+    pub(crate) fn flush_files(&mut self) {
         for out in self.state.files.drain_outbox() {
             if out.host == LOCAL_HOST {
                 self.bridge.send(DaemonCommand::File {
@@ -1897,8 +2275,10 @@ impl TarmacAppView {
         if let Some(notice) = std::mem::take(&mut self.state.files.notices).pop() {
             self.toast(notice);
         }
-        if let Some(inserted) = std::mem::take(&mut self.state.files.inserted).pop() {
-            self.files_ui.insert_notice = Some(inserted);
+        if let Some(inserted) = std::mem::take(&mut self.state.files.inserted).pop()
+            && let Some(key) = self.state.files.showing.clone()
+        {
+            self.files_ui.insert_notice.insert(key, inserted);
         }
     }
 
@@ -1920,11 +2300,12 @@ impl TarmacAppView {
         }
     }
 
+    /// Opens or focuses the independent Project Files desktop window for `(host_id, root)`.
     pub fn open_project_files(
         &mut self,
         host_id: String,
         root: String,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = ProjectKey::new(host_id, root);
@@ -1934,9 +2315,72 @@ impl TarmacAppView {
             .filter(|s| Self::project_of(s) == key)
             .map(|s| s.session_id.clone());
         self.state.project_menu = None;
-        self.state.files.open_project(key, session);
+        self.state.close_popover();
+        self.state.files.open_window(key.clone(), session);
         self.flush_files();
-        window.focus(&self.focus, cx);
+
+        let win_key = SecondaryWindowKey::files(key.clone());
+        match self.windows.open_or_focus(&win_key) {
+            OpenDecision::Focus(handle) => {
+                let _ = handle.update(cx, |_, win, _| win.activate_window());
+            }
+            OpenDecision::Create => {
+                let app_entity = cx.entity();
+                let title = format!("{} — Tarmac 文件", key.name());
+                // `open_window` draws the first frame at once and the window's render reads this
+                // view, so open it after this update has returned the view to the app.
+                cx.defer(move |cx| {
+                    let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+                    let mut created_view = None;
+                    let opened = cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            titlebar: Some(TitlebarOptions {
+                                title: Some(title.into()),
+                                appears_transparent: true,
+                                ..Default::default()
+                            }),
+                            app_id: Some("tarmac".to_owned()),
+                            app_owns_titlebar_drag: true,
+                            window_decorations: Some(WindowDecorations::Client),
+                            window_min_size: Some(size(px(640.0), px(420.0))),
+                            ..Default::default()
+                        },
+                        |win, cx| {
+                            let view = cx.new(|cx| {
+                                files::window::FileWindowView::new(
+                                    app_entity.clone(),
+                                    key.clone(),
+                                    cx,
+                                )
+                            });
+                            created_view = Some(view.clone());
+                            cx.new(|cx| gpui_component::Root::new(view, win, cx))
+                        },
+                    );
+                    match opened {
+                        Ok(handle) => {
+                            let view = created_view.expect("file window view created");
+                            let _ = handle.update(cx, |_, win, cx| {
+                                let close_view = view.clone();
+                                win.on_window_should_close(cx, move |win, cx| {
+                                    close_view.update(cx, |v, cx| v.should_close_window(win, cx))
+                                });
+                                win.focus(&view.read(cx).focus_handle(cx), cx);
+                                win.activate_window();
+                            });
+                            app_entity.update(cx, |this, _| {
+                                this.windows.register(win_key, handle.into())
+                            });
+                        }
+                        Err(err) => app_entity.update(cx, |this, cx| {
+                            this.toast(format!("无法打开文件窗口：{err}"));
+                            cx.notify();
+                        }),
+                    }
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -1944,55 +2388,21 @@ impl TarmacAppView {
         self.state.project_menu = None;
         let key = ProjectKey::new(host_id, root);
         if !self.request_close_project_files(key.clone(), cx) {
+            if let Some(handle) = self.windows.get(&SecondaryWindowKey::files(key)) {
+                let _ = handle.update(cx, |_, win, _| win.activate_window());
+            }
             return;
         }
-        let showing = self.state.files.showing.as_ref() == Some(&key);
+        self.close_file_window_handle(&key, cx);
         self.state.files.close_project(&key);
-        if showing {
-            self.return_to_project_session(&key);
-        }
-        self.flush_files();
-        cx.notify();
-    }
-
-    /// Selects the project's last used session, or its newest one.
-    fn return_to_project_session(&mut self, key: &ProjectKey) {
-        let remembered = self
-            .state
-            .files
-            .last_session
-            .get(key)
-            .filter(|id| self.state.sessions.iter().any(|s| &s.session_id == *id))
-            .cloned();
-        let target = remembered.or_else(|| {
-            self.state
-                .sessions
-                .iter()
-                .rev()
-                .find(|s| Self::project_of(s) == *key)
-                .map(|s| s.session_id.clone())
-        });
-        if let Some(id) = target {
-            self.state.select_session(Some(id.clone()));
-            self.pending_focus = Some(id);
-        } else if let Some(id) = self.state.selected_session_id.clone() {
-            self.pending_focus = Some(id);
-        }
-    }
-
-    pub fn show_terminal(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.state.files.showing.clone() {
-            self.return_to_project_session(&key);
-        }
-        self.state.files.hide();
         self.flush_files();
         cx.notify();
     }
 
     pub fn toggle_usage_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.close_popover();
         if self.dashboard_open {
             self.dashboard_open = false;
-            self.skip_file_refocus_once = self.state.files.showing.is_some();
             if let Some(focus) = self.dashboard_previous_focus.take() {
                 window.focus(&focus, cx);
             } else if let Some(session) = self.state.selected_session()
@@ -2196,10 +2606,6 @@ impl TarmacAppView {
     }
 
     pub fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.files.showing.is_some() {
-            self.show_terminal(cx);
-            return;
-        }
         let Some(key) = self.state.selected_session().map(Self::project_of) else {
             self.state.toast_notice = Some((
                 "先在左栏选择一个会话".to_owned(),
@@ -2267,51 +2673,59 @@ impl TarmacAppView {
 
     fn render_project_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let menu = self.state.project_menu.clone()?;
+        let palette = self.state.palette();
+        let hover_bg = palette.sys_blue_soft;
         let item = |id: &'static str, label: &'static str, enabled: bool| {
             div()
                 .id(id)
                 .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(5.0))
-                .text_size(px(12.5))
-                .text_color(theme::color(if enabled {
-                    theme::TEXT
+                .py(px(5.5))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(if enabled {
+                    palette.text_primary
                 } else {
-                    theme::FAINT
-                }))
+                    palette.text_tertiary
+                })
                 .when(enabled, |el| {
-                    el.cursor_pointer().hover(|s| s.bg(theme::accent_tint()))
+                    el.cursor_pointer().hover(move |s| s.bg(hover_bg))
                 })
                 .child(label)
         };
         let list = div()
             .id("project-menu")
-            .min_w(px(180.0))
+            .min_w(px(184.0))
             .p(px(5.0))
-            .rounded(px(8.0))
-            .bg(theme::color(theme::RAISE))
+            .rounded(px(10.0))
+            .bg(palette.popover_bg)
             .border_1()
-            .border_color(theme::color(theme::LINE))
+            .border_color(palette.popover_border)
             .shadow_lg()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let list = match menu.kind {
             ProjectMenuKind::Files => {
                 let key = ProjectKey::new(menu.host.clone(), menu.root.clone());
-                let open = self.state.files.is_open(&key);
+                let open = self.state.files.open_windows.contains(&key);
                 let (h1, r1) = (menu.host.clone(), menu.root.clone());
-                let (h2, r2) = (menu.host, menu.root.clone());
+                let (h2, r2) = (menu.host.clone(), menu.root.clone());
+                let (h3, r3) = (menu.host, menu.root.clone());
                 let root_text = menu.root;
-                list.child(item("pm-open", "浏览文件", true).on_click(cx.listener(
+                list.child(item("pm-open", "打开文件窗口", true).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.open_project_files(h1.clone(), r1.clone(), window, cx);
                     },
                 )))
-                .child(item("pm-close", "关闭文件浏览", open).when(open, |el| {
+                .child(item("pm-git", "查看 Git 历史", true).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.open_git_history(h2.clone(), r2.clone(), window, cx);
+                    },
+                )))
+                .child(item("pm-close", "关闭文件窗口", open).when(open, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_project_files(h2.clone(), r2.clone(), cx);
+                        this.close_project_files(h3.clone(), r3.clone(), cx);
                     }))
                 }))
-                .child(div().h(px(1.0)).my(px(4.0)).bg(theme::color(theme::LINE)))
+                .child(div().h(px(1.0)).my(px(4.0)).bg(palette.hairline))
                 .child(item("pm-copy", "复制项目路径", true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(root_text.clone()));
@@ -2385,40 +2799,7 @@ impl Render for TarmacAppView {
         {
             self.reconcile_panes(window, cx);
         }
-        if self.state.files.showing.is_some() {
-            self.files_ui.sync(&mut self.state.files, window, cx);
-            if self.files_ui.palette_stale(&self.state.files) {
-                self.files_ui.rank_palette(&self.state.files, cx);
-            }
-            if self
-                .state
-                .files
-                .showing_view()
-                .is_some_and(|p| p.side_view == files::SideView::Search)
-            {
-                self.files_ui
-                    .sync_search_input(&self.state.files, window, cx);
-            }
-            self.prepare_markdown(cx);
-            self.flush_files();
-            if !self.dashboard_open {
-                // Keys such as Esc reach the file browser through the root view. Focus is taken
-                // back only when it is nowhere or on a terminal that is hidden now; an editor or
-                // input that just took it is not on screen yet and must keep it.
-                self.pending_focus = None;
-                let restore_focus = std::mem::take(&mut self.skip_file_refocus_once);
-                let stray = match window.focused(cx) {
-                    None => true,
-                    Some(focused) => self
-                        .pane_views
-                        .values()
-                        .any(|pane| pane.read(cx).focus_handle(cx) == focused),
-                };
-                if !restore_focus && (stray || std::mem::take(&mut self.files_ui.refocus_root)) {
-                    window.focus(&self.focus, cx);
-                }
-            }
-        } else if !self.dashboard_open
+        if !self.dashboard_open
             && let Some(sid) = self.pending_focus.take()
             && let Some(view) = self.pane_views.get(&sid)
         {
@@ -2426,6 +2807,8 @@ impl Render for TarmacAppView {
             window.focus(&handle, cx);
         }
 
+        let palette = self.state.palette();
+        let popover = titlebar::render_popover(&self.state, window, cx);
         let modal = cards::render(&self.state, window, cx);
         let now = Instant::now();
         if self
@@ -2443,18 +2826,24 @@ impl Render for TarmacAppView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme::color(theme::BG))
-            .text_color(theme::color(theme::TEXT))
+            .bg(palette.win_bg)
+            .text_color(palette.text_primary)
             .font_family(theme::FONT_UI)
             .track_focus(&self.focus)
-            // The root keeps focus between clicks in the file browser; Ctrl+S must work there.
-            .when(self.state.files.showing.is_some(), |el| {
-                el.key_context("FileBrowser")
-            })
             .when(self.state.project_menu.is_some(), |el| {
                 el.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" && this.state.host_dialog.is_none() {
                         this.state.project_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
+            // Capture phase: the focused terminal would otherwise send Esc to the agent.
+            .when(self.state.open_popover.is_some(), |el| {
+                el.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && this.state.host_dialog.is_none() {
+                        this.state.close_popover();
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -2470,18 +2859,6 @@ impl Render for TarmacAppView {
             .on_action(cx.listener(|this, _: &ToggleFiles, window, cx| {
                 this.toggle_files(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SaveFile, _, cx| {
-                this.files_save_active(cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
-                this.files_go_to_line(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
-                this.files_quick_open(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| {
-                this.files_find_in_files(window, cx);
-            }))
             .on_action(
                 cx.listener(|this, open: &files::ui::OpenTerminalPath, window, cx| {
                     this.open_terminal_path(
@@ -2494,40 +2871,6 @@ impl Render for TarmacAppView {
                     );
                 }),
             )
-            .on_action(cx.listener(|this, op: &files::ui::FileOp, window, cx| {
-                this.files_op(op, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RenameSelected, window, cx| {
-                if let Some(path) = this.files_ui.tree_selected.clone() {
-                    this.files_op(
-                        &files::ui::FileOp {
-                            op: "rename".to_owned(),
-                            path,
-                            session: String::new(),
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }))
-            .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
-                if let Some(path) = this.files_ui.tree_selected.clone() {
-                    this.files_op(
-                        &files::ui::FileOp {
-                            op: "delete".to_owned(),
-                            path,
-                            session: String::new(),
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseFileTab, _, cx| {
-                if let Some(index) = this.state.files.showing_view().and_then(|p| p.active) {
-                    this.files_request_close_tab(index, cx);
-                }
-            }))
             .child(titlebar::render(
                 &self.state,
                 self.dashboard_open,
@@ -2544,16 +2887,13 @@ impl Render for TarmacAppView {
                     .min_w_0()
                     .min_h_0()
                     .child(sidebar::render(&self.state, window, cx))
-                    .child(if self.state.files.showing.is_some() {
-                        files::view::render(&self.state, &self.files_ui, window, cx)
-                    } else {
+                    .child(
                         terminal::render(&self.state, &self.pane_views, window, cx)
-                            .into_any_element()
-                    })
-                    .when(
-                        self.state.right_panel_open && self.state.files.showing.is_none(),
-                        |el| el.child(panels::render(&self.state, window, cx)),
+                            .into_any_element(),
                     )
+                    .when(self.state.right_panel_open, |el| {
+                        el.child(panels::render(&self.state, window, cx))
+                    })
                     .into_any_element()
             })
             .when_some(toast, |el, msg| {
@@ -2562,19 +2902,21 @@ impl Render for TarmacAppView {
                         .absolute()
                         .right(px(16.0))
                         .bottom(px(16.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(theme::color(theme::RAISE))
+                        .px(px(13.0))
+                        .py(px(8.5))
+                        .rounded(px(10.0))
+                        .bg(palette.popover_bg)
                         .border_1()
-                        .border_color(theme::color(theme::LINE))
+                        .border_color(palette.popover_border)
+                        .shadow_lg()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT))
+                        .text_color(palette.text_primary)
                         .child(msg),
                 )
             })
+            .when_some(popover, |el, pop| el.child(pop))
             .when_some(self.render_project_menu(cx), |el, menu| el.child(menu))
-            .when_some(self.render_files_overlays(cx), |el, overlay| {
+            .when_some(self.render_main_exit_files_dialog(cx), |el, overlay| {
                 el.child(overlay)
             })
             .when_some(modal, |el, dialog| el.child(dialog))
@@ -2593,21 +2935,24 @@ impl TarmacAppView {
         Some((project.key.clone(), project.active_tab()?.path.clone()))
     }
 
-    /// Loads the project images the active Markdown preview needs.
-    fn prepare_markdown(&mut self, cx: &mut Context<Self>) {
-        let Some((key, doc)) = self.active_file() else {
+    /// Loads the project images the active Markdown preview of `key` needs.
+    pub(crate) fn prepare_markdown_for(&mut self, key: &ProjectKey, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .state
+            .files
+            .project_view(key)
+            .and_then(|p| p.active_tab())
+        else {
             return;
         };
-        let Some(tab) = self.state.files.showing_view().and_then(|p| p.active_tab()) else {
-            return;
-        };
+        let doc = tab.path.clone();
         if !files::extension(&doc).eq_ignore_ascii_case("md")
             || !matches!(tab.mode, files::TabMode::Preview | files::TabMode::Split)
         {
             return;
         }
         let source = match (&tab.content, tab.flags.dirty) {
-            (_, true) => self.files_ui.text(&key, &doc, cx).unwrap_or_default(),
+            (_, true) => self.files_ui.text(key, &doc, cx).unwrap_or_default(),
             (files::TabContent::Text { text, .. }, false) => text.clone(),
             _ => return,
         };
@@ -2616,7 +2961,7 @@ impl TarmacAppView {
             .filter(|image| !files::preview::is_network(&image.uri))
             .filter_map(|image| files::preview::resolve_relative(&doc, &image.uri))
             .collect();
-        self.state.files.want_assets(&key, paths);
+        self.state.files.want_assets(key, paths);
     }
 
     pub fn files_save_active(&mut self, cx: &mut Context<Self>) {
@@ -2669,7 +3014,9 @@ impl TarmacAppView {
             .menu_with_disabled("新建文件", read_only, FileOp::boxed("new-file", &dir, ""))
             .menu_with_disabled("新建文件夹", read_only, FileOp::boxed("new-dir", &dir, ""));
         if let Some(path) = &path {
-            self.files_ui.tree_selected = Some(path.clone());
+            self.files_ui
+                .tree_selected
+                .insert(project.key.clone(), path.clone());
             let mut insert = gpui_component::native_menu::NativeMenu::new();
             let targets = self.files_targets(&host);
             if targets.is_empty() {
@@ -2870,14 +3217,16 @@ impl TarmacAppView {
             return;
         }
         let edit = self.files_ui.tree_edit.take().expect("edit checked above");
+        let edit_key = edit.key.clone();
+        self.state.files.showing = Some(edit_key.clone());
         let target = files::ops::child(&edit.dir, &name);
         match &edit.rename {
             Some(from) if *from == target => {}
             Some(from) => self.state.files.rename(from, &target),
             None => self.state.files.create(&target, edit.kind),
         }
-        self.files_ui.tree_selected = Some(target);
-        if let Some(focus) = &self.files_ui.tree_focus {
+        self.files_ui.tree_selected.insert(edit_key.clone(), target);
+        if let Some(focus) = self.files_ui.tree_focus_for(&edit_key) {
             window.focus(focus, cx);
         }
         self.flush_files();
@@ -2970,20 +3319,26 @@ impl TarmacAppView {
         cx.notify();
     }
 
-    /// "Switch to" on the insert notice: the session the text went to.
+    /// "Switch to" on the insert notice: focuses the main window and selects the target session.
     pub fn files_switch_to(&mut self, session_id: String, cx: &mut Context<Self>) {
-        self.files_ui.insert_notice = None;
+        self.files_ui
+            .insert_notice
+            .retain(|_, (sid, _)| sid != &session_id);
         self.select_session(session_id, cx);
+        if let Some(main) = self.main_window {
+            let _ = main.update(cx, |_, win, _| win.activate_window());
+        }
     }
 
-    /// Ctrl+P: quick open on the showing project.
+    /// Ctrl+P: quick open on the active file window's project.
     pub fn files_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.files.showing.is_none() {
+        let Some(key) = self.state.files.showing.clone() else {
             return;
-        }
-        self.state.files.want_index();
+        };
+        self.state.files.want_index_for(&key);
         self.flush_files();
-        self.files_ui.open_palette(&self.state.files, window, cx);
+        self.files_ui
+            .open_palette(key, &self.state.files, window, cx);
         cx.notify();
     }
 
@@ -3006,7 +3361,8 @@ impl TarmacAppView {
         let Some(palette) = self.files_ui.palette.take() else {
             return;
         };
-        self.files_ui.refocus_root = true;
+        self.state.files.showing = Some(palette.key.clone());
+        self.files_ui.refocus_window = Some(palette.key);
         if let Some(found) = palette.results.get(index) {
             self.state.files.open_file(&found.path);
             self.flush_files();
@@ -3022,7 +3378,9 @@ impl TarmacAppView {
     /// Ctrl+Shift+F: the search view with its box focused.
     pub fn files_find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files_set_side_view(files::SideView::Search, window, cx);
-        if let Some(input) = self.files_ui.search_input.clone() {
+        if let Some(key) = self.state.files.showing.clone()
+            && let Some(input) = self.files_ui.search_input_for(&key).cloned()
+        {
             input.update(cx, |input, cx| input.focus(window, cx));
         }
     }
@@ -3034,9 +3392,11 @@ impl TarmacAppView {
         cx: &mut Context<Self>,
     ) {
         self.state.files.set_side_view(view);
-        if view == files::SideView::Search {
+        if view == files::SideView::Search
+            && let Some(key) = self.state.files.showing.clone()
+        {
             self.files_ui
-                .sync_search_input(&self.state.files, window, cx);
+                .sync_search_input_for(&key, &self.state.files, window, cx);
         }
         self.flush_files();
         cx.notify();
@@ -3055,7 +3415,7 @@ impl TarmacAppView {
         let previous = self.state.files.searches.get(&key);
         let regex = regex.unwrap_or_else(|| previous.is_some_and(|s| s.regex));
         let case = case.unwrap_or_else(|| previous.is_some_and(|s| s.case_sensitive));
-        let query = self.files_ui.search_query(cx);
+        let query = self.files_ui.search_query_for(&key, cx);
         self.state.files.start_search(&query, regex, case);
         self.flush_files();
         cx.notify();
@@ -3076,7 +3436,9 @@ impl TarmacAppView {
 
     pub fn files_open_diff(&mut self, path: &str, cx: &mut Context<Self>) {
         self.state.files.open_diff(path);
-        self.files_ui.diff_hunk = 0;
+        if let Some(key) = self.state.files.showing.clone() {
+            self.files_ui.diff_hunk.insert(key, 0);
+        }
         self.flush_files();
         cx.notify();
     }
@@ -3086,7 +3448,8 @@ impl TarmacAppView {
         let Some((key, path)) = self.active_file() else {
             return;
         };
-        let Some(files::DiffState::Ready { diff, .. }) = self.state.files.diffs.get(&(key, path))
+        let Some(files::DiffState::Ready { diff, .. }) =
+            self.state.files.diffs.get(&(key.clone(), path))
         else {
             return;
         };
@@ -3094,11 +3457,12 @@ impl TarmacAppView {
             return;
         }
         let last = diff.hunks.len() as isize - 1;
-        let next = (self.files_ui.diff_hunk as isize + delta).clamp(0, last) as usize;
-        self.files_ui.diff_hunk = next;
-        self.files_ui
-            .diff_scroll
-            .scroll_to_item(diff.hunks[next], gpui::ScrollStrategy::Top);
+        let current = self.files_ui.diff_hunk.get(&key).copied().unwrap_or(0);
+        let next = (current as isize + delta).clamp(0, last) as usize;
+        self.files_ui.diff_hunk.insert(key.clone(), next);
+        if let Some(scroll) = self.files_ui.diff_scroll.get(&key) {
+            scroll.scroll_to_item(diff.hunks[next], gpui::ScrollStrategy::Top);
+        }
         cx.notify();
     }
 
@@ -3123,7 +3487,7 @@ impl TarmacAppView {
             return;
         };
         if let Some(editor) = self.files_ui.editor(&key, &path).cloned() {
-            self.files_ui.open_go_to(editor, window, cx);
+            self.files_ui.open_go_to(key, editor, window, cx);
             cx.notify();
         }
     }
@@ -3320,7 +3684,11 @@ impl TarmacAppView {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let Some(key) = self.state.files.showing.clone() else {
+            return;
+        };
         self.files_ui.tab_menu = Some(files::ui::TabMenu {
+            key,
             path,
             x: f32::from(position.x),
             y: f32::from(position.y),
@@ -3414,24 +3782,22 @@ impl TarmacAppView {
         false
     }
 
-    /// Asks about unsaved tabs before quitting; true when there are none.
+    /// Asks about unsaved tabs across all open file windows before quitting the main window.
     fn confirm_unsaved_before_exit(&mut self, cx: &mut Context<Self>) -> bool {
-        let items: Vec<(ProjectKey, String, bool)> = self
-            .state
-            .files
-            .unsaved()
-            .into_iter()
-            .map(|(key, path)| (key, path, true))
-            .collect();
-        if items.is_empty() {
-            return true;
+        match self
+            .windows
+            .on_main_close_request(&self.state.files.unsaved())
+        {
+            MainCloseDecision::BeginDesktopExit => true,
+            MainCloseDecision::PromptUnsaved(items) => {
+                self.files_ui.dialog = Some(files::ui::FilesDialog::Exit { items });
+                cx.notify();
+                false
+            }
         }
-        self.files_ui.dialog = Some(files::ui::FilesDialog::Exit { items });
-        cx.notify();
-        false
     }
 
-    fn dialog_choice(&mut self, choice: &str, cx: &mut Context<Self>) {
+    pub(crate) fn dialog_choice(&mut self, choice: &str, cx: &mut Context<Self>) {
         let Some(dialog) = self.files_ui.dialog.take() else {
             return;
         };
@@ -3455,18 +3821,14 @@ impl TarmacAppView {
                         self.state.files.save(&key, path, text);
                     }
                 }
-                let showing = self.state.files.showing.as_ref() == Some(&key);
                 self.state.files.close_project_after_saves(&key);
-                if showing && !self.state.files.is_open(&key) {
-                    self.return_to_project_session(&key);
+                if !self.state.files.is_open(&key) {
+                    self.close_file_window_handle(&key, cx);
                 }
             }
             (FilesDialog::CloseProject { key, .. }, "discard") => {
-                let showing = self.state.files.showing.as_ref() == Some(&key);
                 self.state.files.close_project(&key);
-                if showing {
-                    self.return_to_project_session(&key);
-                }
+                self.close_file_window_handle(&key, cx);
             }
             (FilesDialog::Exit { items }, "toggle") => {
                 self.files_ui.dialog = Some(FilesDialog::Exit { items });
@@ -3491,9 +3853,8 @@ impl TarmacAppView {
                 },
                 "save",
             ) => {
-                if self.state.files.showing.as_ref() == Some(&key) {
-                    self.state.files.delete(&path, permanent);
-                }
+                self.state.files.showing = Some(key);
+                self.state.files.delete(&path, permanent);
             }
             (other, _) => self.files_ui.dialog = Some(other),
         }
@@ -3541,24 +3902,57 @@ impl TarmacAppView {
         cx.notify();
     }
 
-    fn render_files_overlays(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if let Some(dialog) = &self.files_ui.dialog {
+    /// Renders only the main-window aggregated unsaved-files exit dialog (project-specific
+    /// dialogs render inside their own independent file windows).
+    fn render_main_exit_files_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let dialog = self
+            .files_ui
+            .dialog
+            .as_ref()
+            .filter(|d| d.project_key().is_none())?;
+        Some(self.render_files_dialog(dialog, cx))
+    }
+
+    /// Renders dialogs, quick-open palette and tab menus belonging to the file window of `key`.
+    pub(crate) fn render_file_window_overlays(
+        &self,
+        key: &ProjectKey,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if let Some(dialog) = self
+            .files_ui
+            .dialog
+            .as_ref()
+            .filter(|d| d.project_key() == Some(key))
+        {
             return Some(self.render_files_dialog(dialog, cx));
         }
-        if let Some(palette) = &self.files_ui.palette {
+        if let Some(palette) = self.files_ui.palette.as_ref().filter(|p| &p.key == key) {
             return Some(self.render_palette(palette, cx));
         }
-        let menu = self.files_ui.tab_menu.clone()?;
+        let menu = self
+            .files_ui
+            .tab_menu
+            .as_ref()
+            .filter(|m| &m.key == key)?
+            .clone();
+        let pal = self.state.palette();
+        let hover_bg = pal.sys_blue_soft;
+        let menu_key = key.clone();
         let item = |id: &'static str, label: &'static str, path: String| {
+            let k = menu_key.clone();
             div()
                 .id(id)
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .cursor_pointer()
-                .text_size(px(12.5))
-                .hover(|s| s.bg(theme::color(theme::LINE)))
-                .on_click(cx.listener(move |this, _, _, cx| this.tab_menu_action(id, &path, cx)))
+                .text_size(px(12.0))
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.files.showing = Some(k.clone());
+                    this.tab_menu_action(id, &path, cx);
+                }))
                 .child(label)
         };
         let path = menu.path.clone();
@@ -3585,13 +3979,14 @@ impl TarmacAppView {
                                     .occlude()
                                     .flex()
                                     .flex_col()
-                                    .p(px(4.0))
-                                    .min_w(px(180.0))
-                                    .rounded(px(7.0))
+                                    .p(px(5.0))
+                                    .min_w(px(184.0))
+                                    .rounded(px(10.0))
                                     .border_1()
-                                    .border_color(theme::color(theme::LINE))
-                                    .bg(theme::color(theme::RAISE))
-                                    .text_color(theme::color(theme::TEXT))
+                                    .border_color(pal.popover_border)
+                                    .bg(pal.popover_bg)
+                                    .shadow_lg()
+                                    .text_color(pal.text_primary)
                                     .child(item("close", "关闭", path.clone()))
                                     .child(item("close-others", "关闭其他", path.clone()))
                                     .child(item("copy-path", "复制路径", path.clone()))
@@ -3611,8 +4006,9 @@ impl TarmacAppView {
         palette: &files::ui::Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let key = self.state.files.showing.clone();
-        let index = key.as_ref().and_then(|k| self.state.files.index.get(k));
+        let pal = self.state.palette();
+        let key = palette.key.clone();
+        let index = self.state.files.index.get(&key);
         let note = match index {
             None | Some(files::IndexState::Loading) => Some("正在读取文件列表…".to_owned()),
             Some(files::IndexState::Failed(error)) => Some(format!("无法读取文件列表：{error}")),
@@ -3625,6 +4021,8 @@ impl TarmacAppView {
             && note.is_none()
             && !palette.input.read(cx).value().is_empty();
         let mut list = div().flex().flex_col().py(px(4.0));
+        let accent = pal.sys_blue;
+        let row_hover = pal.fill_hover;
         for (index, found) in palette.results.iter().enumerate() {
             let selected = index == palette.selected;
             let (dir, name) = found
@@ -3632,7 +4030,6 @@ impl TarmacAppView {
                 .rsplit_once('/')
                 .unwrap_or(("", found.path.as_str()));
             let name_start = found.path.chars().count() - name.chars().count();
-            // Matched characters are highlighted, in the name and in the directory.
             let spans = |text: &str, offset: usize| {
                 let mut row = div().flex().flex_row();
                 let mut run = String::new();
@@ -3640,20 +4037,20 @@ impl TarmacAppView {
                 for (i, c) in text.chars().enumerate() {
                     let hit = found.positions.contains(&(offset + i));
                     if hit != run_hit && !run.is_empty() {
-                        row = row.child(span(std::mem::take(&mut run), run_hit));
+                        row = row.child(span(std::mem::take(&mut run), run_hit, accent));
                     }
                     run_hit = hit;
                     run.push(c);
                 }
                 if !run.is_empty() {
-                    row = row.child(span(run, run_hit));
+                    row = row.child(span(run, run_hit, accent));
                 }
                 row
             };
-            fn span(text: String, hit: bool) -> gpui::Div {
+            fn span(text: String, hit: bool, accent: gpui::Hsla) -> gpui::Div {
                 div()
                     .when(hit, |el| {
-                        el.text_color(theme::color(theme::ACCENT))
+                        el.text_color(accent)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .child(text)
@@ -3668,14 +4065,14 @@ impl TarmacAppView {
                     .px(px(12.0))
                     .py(px(5.0))
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(theme::accent_tint()))
-                    .hover(|s| s.bg(theme::color(theme::LINE)))
+                    .when(selected, |el| el.bg(pal.sys_blue_soft))
+                    .hover(move |s| s.bg(row_hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.files_palette_open(index, cx)))
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(13.0))
-                            .text_color(theme::color(theme::TEXT))
+                            .text_size(px(12.5))
+                            .text_color(pal.text_primary)
                             .child(spans(name, name_start)),
                     )
                     .child(
@@ -3684,12 +4081,13 @@ impl TarmacAppView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_size(px(11.5))
-                            .text_color(theme::color(theme::FAINT))
+                            .text_color(pal.text_tertiary)
                             .child(spans(dir, 0)),
                     ),
             );
         }
-        let scope = key.map(|k| k.name()).unwrap_or_default();
+        let scope = key.name();
+        let close_key = key.clone();
         let hint = |keys: &'static str, label: &'static str| {
             div()
                 .flex()
@@ -3698,7 +4096,7 @@ impl TarmacAppView {
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(pal.text_secondary)
                         .child(keys),
                 )
                 .child(label)
@@ -3714,9 +4112,9 @@ impl TarmacAppView {
                 .pt(px(72.0))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.files_ui.palette = None;
-                        this.files_ui.refocus_root = true;
+                        this.files_ui.refocus_window = Some(close_key.clone());
                         cx.notify();
                     }),
                 )
@@ -3728,11 +4126,12 @@ impl TarmacAppView {
                         .max_h(px(460.0))
                         .flex()
                         .flex_col()
-                        .rounded(px(10.0))
+                        .rounded(px(14.0))
                         .border_1()
-                        .border_color(theme::color(theme::LINE))
-                        .bg(theme::color(theme::RAISE))
-                        .text_color(theme::color(theme::TEXT))
+                        .border_color(pal.popover_border)
+                        .bg(pal.popover_bg)
+                        .shadow_lg()
+                        .text_color(pal.text_primary)
                         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                             match event.keystroke.key.as_str() {
                                 "up" => this.files_palette_move(-1, cx),
@@ -3749,7 +4148,7 @@ impl TarmacAppView {
                                 .gap(px(8.0))
                                 .p(px(10.0))
                                 .border_b_1()
-                                .border_color(theme::color(theme::LINE))
+                                .border_color(pal.hairline)
                                 .child(
                                     div()
                                         .flex_1()
@@ -3758,7 +4157,7 @@ impl TarmacAppView {
                                 .child(
                                     div()
                                         .text_size(px(11.5))
-                                        .text_color(theme::color(theme::FAINT))
+                                        .text_color(pal.text_tertiary)
                                         .child(scope),
                                 ),
                         )
@@ -3768,7 +4167,7 @@ impl TarmacAppView {
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .text_size(px(12.0))
-                                    .text_color(theme::color(theme::FAINT))
+                                    .text_color(pal.text_tertiary)
                                     .child(note),
                             )
                         })
@@ -3778,7 +4177,7 @@ impl TarmacAppView {
                                     .px(px(12.0))
                                     .py(px(8.0))
                                     .text_size(px(12.5))
-                                    .text_color(theme::color(theme::FAINT))
+                                    .text_color(pal.text_tertiary)
                                     .child("没有匹配的文件"),
                             )
                         })
@@ -3798,9 +4197,9 @@ impl TarmacAppView {
                                 .px(px(12.0))
                                 .py(px(6.0))
                                 .border_t_1()
-                                .border_color(theme::color(theme::LINE))
+                                .border_color(pal.hairline)
                                 .text_size(px(11.5))
-                                .text_color(theme::color(theme::FAINT))
+                                .text_color(pal.text_tertiary)
                                 .child(hint("↑ ↓", "选择"))
                                 .child(hint("Enter", "打开"))
                                 .child(hint("Esc", "关闭")),
@@ -3817,21 +4216,34 @@ impl TarmacAppView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use files::ui::FilesDialog;
+        let pal = self.state.palette();
+        let hover_bg = pal.fill_hover;
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
-                .px(px(12.0))
-                .py(px(5.0))
-                .rounded(px(6.0))
+                .px(px(13.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
                 .cursor_pointer()
                 .text_size(px(12.5))
-                .border_1()
-                .border_color(theme::color(theme::LINE))
-                .when(primary, |el| {
-                    el.bg(theme::accent_tint())
-                        .border_color(theme::color(theme::ACCENT))
+                .font_weight(if primary {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
                 })
-                .hover(|s| s.bg(theme::color(theme::LINE)))
+                .border_1()
+                .border_color(if primary {
+                    pal.sys_blue
+                } else {
+                    pal.hairline_strong
+                })
+                .bg(if primary { pal.sys_blue } else { pal.surface_2 })
+                .text_color(if primary {
+                    theme::color(0xffffff)
+                } else {
+                    pal.text_primary
+                })
+                .when(!primary, |el| el.hover(move |s| s.bg(hover_bg)))
                 .on_click(cx.listener(move |this, _, _, cx| this.dialog_choice(id, cx)))
                 .child(label)
         };
@@ -3863,7 +4275,7 @@ impl TarmacAppView {
             }
             FilesDialog::CloseProject { key, paths } => (
                 format!("{} 有未保存的文件", key.name()),
-                "关闭文件浏览前，选择保存或放弃这些改动：".to_owned(),
+                "关闭文件窗口前，选择保存或放弃这些改动：".to_owned(),
                 paths
                     .iter()
                     .fold(div().flex().flex_col().gap(px(2.0)), |el, p| {
@@ -3893,7 +4305,7 @@ impl TarmacAppView {
                                     this.toggle_exit_item(index, cx)
                                 }))
                                 .child(if *checked { "☑" } else { "☐" })
-                                .child(div().text_color(theme::color(theme::DIM)).child(key.name()))
+                                .child(div().text_color(pal.text_secondary).child(key.name()))
                                 .child(div().font_family(theme::FONT_MONO).child(path.clone())),
                         )
                     },
@@ -3917,25 +4329,31 @@ impl TarmacAppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::scrim())
+                .bg(pal.scrim)
                 .occlude()
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
-                        .p(px(18.0))
-                        .w(px(440.0))
-                        .rounded(px(10.0))
+                        .p(px(20.0))
+                        .w(px(456.0))
+                        .rounded(px(14.0))
                         .border_1()
-                        .border_color(theme::color(theme::LINE))
-                        .bg(theme::color(theme::RAISE))
-                        .text_color(theme::color(theme::TEXT))
-                        .child(div().text_size(px(15.0)).child(title))
+                        .border_color(pal.popover_border)
+                        .bg(pal.popover_bg)
+                        .shadow_lg()
+                        .text_color(pal.text_primary)
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
                         .child(
                             div()
                                 .text_size(px(12.5))
-                                .text_color(theme::color(theme::DIM))
+                                .text_color(pal.text_secondary)
                                 .child(detail),
                         )
                         .child(list)

@@ -13,7 +13,15 @@ use tarmac_proto::{
 use crate::app::TarmacAppView;
 use crate::remote::config::LOCAL_HOST;
 use crate::state::AppState;
-use crate::{theme, time};
+use crate::theme::{self, ThemePalette, with_alpha};
+use crate::time;
+use crate::titlebar::model::token_usage_model;
+use crate::widgets::{
+    bars::{capsule_bar, segmented_bar},
+    chrome::{inset_group, pill_badge},
+    quota_color,
+    ring::concentric_rings,
+};
 
 /// Minimum heatmap cell size; cells grow so the year fills the card width.
 const CELL: f32 = 10.0;
@@ -21,8 +29,6 @@ const CELL: f32 = 10.0;
 const HEAT_CARD_INSET: f32 = 15.0;
 const HEAT_LABEL_WIDTH: f32 = 25.0;
 const HEAT_LABEL_GAP: f32 = 5.0;
-/// Heat levels from empty (visibly lighter than the `RAISE` card) to the busiest day.
-const HEAT_LEVELS: [u32; 5] = [0x2d333b, 0x19463f, 0x23776a, 0x34a99a, theme::ACCENT];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DashboardView {
@@ -589,12 +595,34 @@ fn add_totals(target: &mut UsageTotals, source: UsageTotals) {
     target.record_count = target.record_count.saturating_add(source.record_count);
 }
 
+/// Computes `(cache_hit_percent, output_share_percent, non_cached_input)` from aggregate totals.
+fn usage_ratios(usage: UsageAmounts) -> (f64, f64, u64) {
+    let cache_hit = if usage.input_tokens > 0 {
+        ((usage.cache_read_tokens as f64 / usage.input_tokens as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let output_share = if usage.total_tokens > 0 {
+        ((usage.output_tokens as f64 / usage.total_tokens as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    // Input already includes cache reads and writes (section 16), as in the titlebar.
+    let non_cached = usage.input_tokens.saturating_sub(
+        usage
+            .cache_read_tokens
+            .saturating_add(usage.cache_write_tokens),
+    );
+    (cache_hit, output_share, non_cached)
+}
+
 pub fn render(
     dashboard: &DashboardState,
     state: &AppState,
     window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
+    let palette = state.palette();
     let viewport_width = window.viewport_size().width.as_f32();
     let narrow = viewport_width < 1_200.0;
     let page_padding = if narrow { 14.0 } else { 24.0 };
@@ -608,7 +636,15 @@ pub fn render(
         .values()
         .any(|status| matches!(status, HostQueryState::Loading));
 
-    let mut views = div().flex().flex_row().gap(px(2.0));
+    let mut views = div()
+        .flex()
+        .flex_row()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(9.0))
+        .bg(palette.pill_bg)
+        .border_1()
+        .border_color(palette.hairline);
     for view in [
         DashboardView::Year,
         DashboardView::Month,
@@ -621,15 +657,25 @@ pub fn render(
                 div()
                     .id(SharedStringId::view(view))
                     .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(5.0))
+                    .py(px(5.5))
+                    .rounded(px(7.0))
                     .cursor_pointer()
-                    .bg(theme::color(if active {
-                        theme::ACCENT
+                    .text_size(px(12.0))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
                     } else {
-                        theme::RAISE
-                    }))
-                    .text_color(theme::color(if active { theme::BG } else { theme::TEXT }))
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .when(active, |el| {
+                        el.bg(palette.surface_1)
+                            .border_1()
+                            .border_color(palette.hairline_strong)
+                    })
+                    .text_color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
                     .focusable()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.dashboard_set_view(view, window, cx)
@@ -645,23 +691,26 @@ pub fn render(
         .child(control_button(
             "usage-period-prev",
             "‹",
+            &palette,
             cx.listener(|this, _, window, cx| this.dashboard_shift_period(-1, window, cx)),
         ))
         .child(
             div()
                 .px(px(10.0))
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::DIM))
+                .text_color(palette.text_secondary)
                 .child(range_label.clone()),
         )
         .child(control_button(
             "usage-period-next",
             "›",
+            &palette,
             cx.listener(|this, _, window, cx| this.dashboard_shift_period(1, window, cx)),
         ))
         .child(control_button(
             "usage-refresh",
             if is_loading { "载入中…" } else { "刷新" },
+            &palette,
             cx.listener(|this, _, _, cx| this.dashboard_refresh(cx)),
         ));
 
@@ -682,22 +731,24 @@ pub fn render(
                 .child(views)
                 .child(period_nav),
         )
-        .child(render_filters(dashboard, state, cx));
+        .child(render_filters(dashboard, state, &palette, cx));
 
-    let status = render_status(dashboard, state);
-    let metric_cards = render_metrics(totals, narrow);
+    let status = render_status(dashboard, state, &palette);
+    let visual_highlights = render_visual_highlights(totals, state, narrow, &palette);
+    let metric_cards = render_metrics(totals, narrow, &palette);
     let stacked = narrow || dashboard.view == DashboardView::Year;
     let primary = if dashboard.view == DashboardView::Day {
-        render_day_details(dashboard, state, cx)
+        render_day_details(dashboard, state, &palette, cx)
     } else {
         let main_chart = render_calendar(
             dashboard,
             &daily,
             narrow,
             viewport_width - 2.0 * page_padding,
+            &palette,
             cx,
         );
-        let selected_summary = render_selected_summary(dashboard, &daily, stacked, cx);
+        let selected_summary = render_selected_summary(dashboard, &daily, stacked, &palette, cx);
         if stacked {
             div()
                 .flex()
@@ -716,7 +767,7 @@ pub fn render(
                 .into_any_element()
         }
     };
-    let lower = render_breakdowns(dashboard, state, narrow);
+    let lower = render_breakdowns(dashboard, state, narrow, &palette);
 
     div()
         .id("usage-dashboard")
@@ -728,7 +779,8 @@ pub fn render(
         .overflow_y_scroll()
         .gap(px(16.0))
         .p(px(page_padding))
-        .bg(theme::color(theme::BG))
+        .bg(palette.win_bg)
+        .text_color(palette.text_primary)
         .child(
             div()
                 .flex()
@@ -743,26 +795,28 @@ pub fn render(
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(25.0))
+                                .text_size(px(24.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
                                 .child("用量统计"),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(theme::color(theme::DIM))
+                                .text_color(palette.text_secondary)
                                 .child(range_label.clone()),
                         ),
                 )
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_tertiary)
                         .child(zone_label(dashboard)),
                 ),
         )
         .child(toolbar)
         .child(status)
+        .child(visual_highlights)
         .child(metric_cards)
         .child(primary)
         .child(lower)
@@ -770,9 +824,11 @@ pub fn render(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .justify_between()
+                .gap(px(10.0))
                 .text_size(px(11.0))
-                .text_color(theme::color(theme::DIM))
+                .text_color(palette.text_tertiary)
                 .child(format!(
                     "日期未知：{} tokens",
                     format_tokens(dashboard.unknown_total().usage.total_tokens)
@@ -796,9 +852,257 @@ pub fn render(
         .into_any_element()
 }
 
+/// Top Apple visual highlight row: cache-hit concentric rings, macOS Storage-style token
+/// breakdown segmented bar, and live session account quota dual-ring card (when present).
+fn render_visual_highlights(
+    totals: UsageTotals,
+    state: &AppState,
+    narrow: bool,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let (cache_hit, output_share, non_cached) = usage_ratios(totals.usage);
+
+    // 1. Cache Hit & Output Share Concentric Rings
+    let rings_card = inset_group(palette)
+        .flex_1()
+        .min_w(px(if narrow { 240.0 } else { 260.0 }))
+        .p(px(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(concentric_rings(
+                    62.0,
+                    5.5,
+                    (Some(cache_hit), palette.sys_teal),
+                    Some((Some(output_share), palette.sys_orange)),
+                    palette.ring_track,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child("缓存效率与输出占比"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(4.0))
+                                        .bg(palette.sys_teal),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.text_secondary)
+                                        .child(format!("缓存命中 {:.0}%", cache_hit)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(4.0))
+                                        .bg(palette.sys_orange),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.text_secondary)
+                                        .child(format!("输出占比 {:.0}%", output_share)),
+                                ),
+                        ),
+                ),
+        );
+
+    // 2. macOS Storage-style Token Breakdown Segmented Bar
+    let segs = [
+        (non_cached, palette.sys_blue),
+        (totals.usage.cache_read_tokens, palette.sys_teal),
+        (totals.usage.cache_write_tokens, palette.sys_purple),
+        (totals.usage.output_tokens, palette.sys_orange),
+    ];
+    let legend_dot = |label: &'static str, value: u64, col: gpui::Hsla| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(3.5)).bg(col))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(palette.text_secondary)
+                    .child(format!("{label} {}", format_tokens(value))),
+            )
+    };
+    let storage_card = inset_group(palette)
+        .flex_1()
+        .min_w(px(if narrow { 280.0 } else { 340.0 }))
+        .p(px(14.0))
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child("Token 构成分布"),
+                )
+                .child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.sys_blue)
+                        .child(format!(
+                            "{} tokens",
+                            format_tokens(totals.usage.total_tokens)
+                        )),
+                ),
+        )
+        .child(segmented_bar(None, 9.0, &segs, palette.ring_track))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(10.0))
+                .child(legend_dot("新输入", non_cached, palette.sys_blue))
+                .child(legend_dot(
+                    "缓存读",
+                    totals.usage.cache_read_tokens,
+                    palette.sys_teal,
+                ))
+                .child(legend_dot(
+                    "缓存写",
+                    totals.usage.cache_write_tokens,
+                    palette.sys_purple,
+                ))
+                .child(legend_dot(
+                    "输出",
+                    totals.usage.output_tokens,
+                    palette.sys_orange,
+                )),
+        );
+
+    // 3. Optional Live Session Quota Dual-Ring Card (shown only when active session reports quota)
+    let utc_offset = state
+        .curr_system
+        .as_ref()
+        .and_then(|s| s.utc_offset)
+        .unwrap_or(0);
+    let live_usage = token_usage_model(state.selected_session(), time::now_ms(), utc_offset);
+    let quota_card = live_usage
+        .as_ref()
+        .filter(|u| !u.windows.is_empty())
+        .map(|u| {
+            let outer_pct = u.windows[0].used_percent as f64;
+            let outer = (Some(outer_pct), quota_color(outer_pct, palette));
+            let inner = u.windows.get(1).map(|w| {
+                let p = w.used_percent as f64;
+                (Some(p), quota_color(p, palette))
+            });
+            let mut details = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child("当前会话实时配额"),
+                );
+            for w in u.windows.iter().take(2) {
+                let col = quota_color(w.used_percent as f64, palette);
+                details = details.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .text_size(px(11.0))
+                        .child(
+                            div()
+                                .text_color(palette.text_secondary)
+                                .child(w.period.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(col)
+                                .child(format!("已用 {}%", w.used_percent)),
+                        ),
+                );
+            }
+            inset_group(palette)
+                .flex_1()
+                .min_w(px(240.0))
+                .p(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(concentric_rings(
+                            62.0,
+                            5.5,
+                            outer,
+                            inner,
+                            palette.ring_track,
+                        ))
+                        .child(details),
+                )
+        });
+
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(10.0))
+        .child(rings_card)
+        .child(storage_card)
+        .when_some(quota_card, |el, card| el.child(card))
+        .into_any_element()
+}
+
 fn render_filters(
     dashboard: &DashboardState,
     state: &AppState,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let host_label = selected_host_label(dashboard, state);
@@ -821,13 +1125,14 @@ fn render_filters(
             control_button(
                 id,
                 label,
+                palette,
                 cx.listener(move |this, _, _, cx| this.dashboard_toggle_filter(menu, cx)),
             )
-            .when(active, |el| el.border_color(theme::color(theme::ACCENT))),
+            .when(active, |el| el.border_color(palette.sys_blue)),
         );
     }
     if let Some(menu) = dashboard.open_filter {
-        filters = filters.child(render_filter_options(menu, dashboard, state, cx));
+        filters = filters.child(render_filter_options(menu, dashboard, state, palette, cx));
     }
     filters.into_any_element()
 }
@@ -836,6 +1141,7 @@ fn render_filter_options(
     menu: FilterMenu,
     dashboard: &DashboardState,
     state: &AppState,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let mut row = div().flex().flex_row().flex_wrap().gap(px(5.0));
@@ -844,6 +1150,7 @@ fn render_filter_options(
             row = row.child(filter_option(
                 "usage-host-all",
                 "全部主机",
+                palette,
                 cx.listener(|this, _, window, cx| {
                     this.dashboard_set_host(HostFilter::All, window, cx)
                 }),
@@ -851,6 +1158,7 @@ fn render_filter_options(
             row = row.child(filter_option(
                 "usage-host-local",
                 "本机",
+                palette,
                 cx.listener(|this, _, window, cx| {
                     this.dashboard_set_host(HostFilter::Local, window, cx)
                 }),
@@ -870,6 +1178,7 @@ fn render_filter_options(
                 row = row.child(filter_option(
                     format!("usage-host-remote-{index}"),
                     label,
+                    palette,
                     cx.listener(move |this, _, window, cx| {
                         this.dashboard_set_host(selection.clone(), window, cx)
                     }),
@@ -880,6 +1189,7 @@ fn render_filter_options(
             row = row.child(filter_option(
                 "usage-project-all",
                 "全部项目",
+                palette,
                 cx.listener(|this, _, window, cx| {
                     this.dashboard_set_project(ProjectFilter::All, window, cx)
                 }),
@@ -887,6 +1197,7 @@ fn render_filter_options(
             row = row.child(filter_option(
                 "usage-project-unknown",
                 "未知项目",
+                palette,
                 cx.listener(|this, _, window, cx| {
                     this.dashboard_set_project(ProjectFilter::Unknown, window, cx)
                 }),
@@ -903,6 +1214,7 @@ fn render_filter_options(
                     row = row.child(filter_option(
                         format!("usage-project-unknown-{host}"),
                         format!("{name} · 未知项目"),
+                        palette,
                         cx.listener(move |this, _, window, cx| {
                             this.dashboard_set_project(filter.clone(), window, cx)
                         }),
@@ -916,6 +1228,7 @@ fn render_filter_options(
                     row = row.child(filter_option(
                         format!("usage-project-option-{host}-{index}"),
                         format!("{name} · {path}"),
+                        palette,
                         cx.listener(move |this, _, window, cx| {
                             this.dashboard_set_project(filter.clone(), window, cx)
                         }),
@@ -933,6 +1246,7 @@ fn render_filter_options(
                     row = row.child(filter_option(
                         format!("usage-project-more-{host}"),
                         format!("{name} · {label}"),
+                        palette,
                         cx.listener(move |this, _, _, cx| {
                             this.dashboard_load_more_projects(&host_id, cx)
                         }),
@@ -947,7 +1261,7 @@ fn render_filter_options(
                 row = row.child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_tertiary)
                         .child("当前没有可选的项目"),
                 );
             }
@@ -956,6 +1270,7 @@ fn render_filter_options(
             row = row.child(filter_option(
                 "usage-agent-all",
                 "全部 Agent",
+                palette,
                 cx.listener(|this, _, window, cx| this.dashboard_set_provider(None, window, cx)),
             ));
             for provider in [
@@ -968,6 +1283,7 @@ fn render_filter_options(
                 row = row.child(filter_option(
                     format!("usage-agent-{}", provider_label(provider)),
                     provider_label(provider),
+                    palette,
                     cx.listener(move |this, _, window, cx| {
                         this.dashboard_set_provider(provider_filter, window, cx)
                     }),
@@ -979,16 +1295,20 @@ fn render_filter_options(
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .p(px(7.0))
-        .rounded(px(6.0))
-        .bg(theme::color(theme::BG))
+        .p(px(8.0))
+        .rounded(px(10.0))
+        .bg(palette.popover_bg)
         .border_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.popover_border)
         .child(row)
         .into_any_element()
 }
 
-fn render_status(dashboard: &DashboardState, state: &AppState) -> AnyElement {
+fn render_status(
+    dashboard: &DashboardState,
+    state: &AppState,
+    palette: &ThemePalette,
+) -> AnyElement {
     let mut items = div().flex().flex_row().flex_wrap().gap(px(6.0));
     for (host_id, status) in &dashboard.host_status {
         let label = match status {
@@ -1007,23 +1327,20 @@ fn render_status(dashboard: &DashboardState, state: &AppState) -> AnyElement {
             HostQueryState::Unsupported => "主机版本不支持统计".to_owned(),
             HostQueryState::Failed(error) => format!("查询失败：{error}"),
         };
-        let tone = match status {
+        let (fg, bg) = match status {
             HostQueryState::Failed(_) | HostQueryState::Offline | HostQueryState::Unsupported => {
-                theme::USAGE_WARN
+                (palette.sys_orange, palette.sys_orange_soft)
             }
-            HostQueryState::Loading | HostQueryState::Connecting => theme::DIM,
-            _ => theme::ACCENT,
+            HostQueryState::Loading | HostQueryState::Connecting => {
+                (palette.text_secondary, palette.pill_bg)
+            }
+            _ => (palette.sys_blue, palette.sys_blue_soft),
         };
-        items = items.child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(4.0))
-                .bg(theme::color(theme::RAISE))
-                .text_size(px(10.5))
-                .text_color(theme::color(tone))
-                .child(format!("{}：{}", host_label(state, host_id), label)),
-        );
+        items = items.child(pill_badge(
+            format!("{}：{}", host_label(state, host_id), label),
+            fg,
+            bg,
+        ));
     }
     if dashboard.view == DashboardView::Day {
         for (host_id, status) in &dashboard.day_status {
@@ -1036,23 +1353,20 @@ fn render_status(dashboard: &DashboardState, state: &AppState) -> AnyElement {
                 HostQueryState::Unsupported => "主机版本不支持日明细".to_owned(),
                 HostQueryState::Failed(error) => format!("日明细查询失败：{error}"),
             };
-            let tone = match status {
+            let (fg, bg) = match status {
                 HostQueryState::Failed(_)
                 | HostQueryState::Offline
-                | HostQueryState::Unsupported => theme::USAGE_WARN,
-                HostQueryState::Loading | HostQueryState::Connecting => theme::DIM,
-                _ => theme::ACCENT,
+                | HostQueryState::Unsupported => (palette.sys_orange, palette.sys_orange_soft),
+                HostQueryState::Loading | HostQueryState::Connecting => {
+                    (palette.text_secondary, palette.pill_bg)
+                }
+                _ => (palette.sys_blue, palette.sys_blue_soft),
             };
-            items = items.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(4.0))
-                    .bg(theme::color(theme::RAISE))
-                    .text_size(px(10.5))
-                    .text_color(theme::color(tone))
-                    .child(format!("{}：{label}", host_label(state, host_id))),
-            );
+            items = items.child(pill_badge(
+                format!("{}：{label}", host_label(state, host_id)),
+                fg,
+                bg,
+            ));
         }
     }
     div()
@@ -1064,13 +1378,21 @@ fn render_status(dashboard: &DashboardState, state: &AppState) -> AnyElement {
         .into_any_element()
 }
 
-fn render_metrics(totals: UsageTotals, narrow: bool) -> AnyElement {
+fn render_metrics(totals: UsageTotals, narrow: bool, palette: &ThemePalette) -> AnyElement {
     let values = [
-        ("总 Token", totals.usage.total_tokens, theme::ACCENT),
-        ("输入 · 含缓存", totals.usage.input_tokens, theme::TEXT),
-        ("输出", totals.usage.output_tokens, theme::TEXT),
-        ("缓存读取", totals.usage.cache_read_tokens, theme::TEXT),
-        ("缓存写入", totals.usage.cache_write_tokens, theme::TEXT),
+        ("总 Token", totals.usage.total_tokens, palette.sys_blue),
+        (
+            "输入 · 含缓存",
+            totals.usage.input_tokens,
+            palette.text_primary,
+        ),
+        ("输出", totals.usage.output_tokens, palette.sys_orange),
+        ("缓存读取", totals.usage.cache_read_tokens, palette.sys_teal),
+        (
+            "缓存写入",
+            totals.usage.cache_write_tokens,
+            palette.sys_purple,
+        ),
     ];
     let mut row = div().flex().flex_row().flex_wrap().gap(px(8.0));
     for (index, (label, value, color)) in values.into_iter().enumerate() {
@@ -1080,25 +1402,25 @@ fn render_metrics(totals: UsageTotals, narrow: bool) -> AnyElement {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w(px(if narrow { 130.0 } else { 180.0 }))
+                .min_w(px(if narrow { 130.0 } else { 172.0 }))
                 .gap(px(5.0))
                 .p(px(12.0))
-                .rounded(px(7.0))
-                .bg(theme::color(theme::RAISE))
+                .rounded(px(11.0))
+                .bg(palette.surface_1)
                 .border_1()
-                .border_color(theme::color(theme::LINE))
+                .border_color(palette.hairline)
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_secondary)
                         .child(label),
                 )
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(21.0))
+                        .text_size(px(20.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme::color(color))
+                        .text_color(color)
                         .child(format_tokens(value)),
                 ),
         );
@@ -1111,6 +1433,7 @@ fn render_calendar(
     daily: &[UsageTotals],
     narrow: bool,
     width: f32,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let (first, dates, _) =
@@ -1118,10 +1441,12 @@ fn render_calendar(
             .date_range()
             .unwrap_or((dashboard.date, vec![dashboard.date], vec![0, 1]));
     match dashboard.view {
-        DashboardView::Year => render_heatmap(first, &dates, daily, dashboard, narrow, width, cx),
-        DashboardView::Month => render_month(first, &dates, daily, dashboard, narrow, cx),
-        DashboardView::Week => render_week(first, &dates, daily, dashboard, narrow, cx),
-        DashboardView::Day => render_month(first, &dates, daily, dashboard, narrow, cx),
+        DashboardView::Year => {
+            render_heatmap(first, &dates, daily, dashboard, narrow, width, palette, cx)
+        }
+        DashboardView::Month => render_month(first, &dates, daily, dashboard, narrow, palette, cx),
+        DashboardView::Week => render_week(first, &dates, daily, dashboard, narrow, palette, cx),
+        DashboardView::Day => render_month(first, &dates, daily, dashboard, narrow, palette, cx),
     }
 }
 
@@ -1135,6 +1460,7 @@ fn heatmap_cell_size(width: f32, columns: usize) -> (f32, f32) {
     (cell, gap)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_heatmap(
     first: Date,
     dates: &[Date],
@@ -1142,6 +1468,7 @@ fn render_heatmap(
     dashboard: &DashboardState,
     narrow: bool,
     width: f32,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let offset = usize::from(first.weekday().to_monday_zero_offset() as u8);
@@ -1152,7 +1479,6 @@ fn render_heatmap(
         .map(|day| day.usage.total_tokens)
         .max()
         .unwrap_or(0);
-    // `daily` is index-aligned with `dates`.
     let day_at = |column: usize, row: usize| {
         let index = (column * 7 + row).checked_sub(offset)?;
         dates.get(index).map(|date| (index, *date))
@@ -1162,17 +1488,17 @@ fn render_heatmap(
         .flex_col()
         .gap(px(6.0))
         .p(px(HEAT_CARD_INSET - 1.0))
-        .rounded(px(8.0))
-        .bg(theme::color(theme::RAISE))
+        .rounded(px(12.0))
+        .bg(palette.surface_1)
         .border_1()
-        .border_color(theme::color(theme::LINE));
+        .border_color(palette.hairline);
     grid = grid.child(
         div()
             .flex()
             .flex_row()
             .gap(px(HEAT_LABEL_GAP))
             .text_size(px(if narrow { 8.0 } else { 9.0 }))
-            .text_color(theme::color(theme::DIM))
+            .text_color(palette.text_tertiary)
             .child(div().w(px(HEAT_LABEL_WIDTH)).flex_shrink_0())
             .child(
                 div()
@@ -1180,7 +1506,6 @@ fn render_heatmap(
                     .flex_row()
                     .gap(px(gap))
                     .children((0..count).map(|column| {
-                        // Label the column that holds the 1st of a month.
                         let month = (0..7)
                             .filter_map(|row| day_at(column, row))
                             .find(|(_, date)| date.day() == 1)
@@ -1199,7 +1524,8 @@ fn render_heatmap(
             cells = cells.child(match day_at(column, row) {
                 Some((index, date)) => {
                     let amount = daily.get(index).map_or(0, |item| item.usage.total_tokens);
-                    day_cell(date, amount, max, dashboard.date == date, cell, cx).into_any_element()
+                    day_cell(date, amount, max, dashboard.date == date, cell, palette, cx)
+                        .into_any_element()
                 }
                 None => div().w(px(cell)).h(px(cell)).into_any_element(),
             });
@@ -1213,7 +1539,7 @@ fn render_heatmap(
         .gap(px(gap))
         .w(px(HEAT_LABEL_WIDTH))
         .text_size(px(9.0))
-        .text_color(theme::color(theme::DIM))
+        .text_color(palette.text_tertiary)
         .children(
             ["周一", "", "周三", "", "周五", "", "周日"]
                 .map(|label| div().h(px(cell)).flex().items_center().child(label)),
@@ -1234,15 +1560,13 @@ fn render_heatmap(
             .items_center()
             .gap(px(4.0))
             .text_size(px(9.0))
-            .text_color(theme::color(theme::DIM))
+            .text_color(palette.text_tertiary)
             .child("少")
-            .children(HEAT_LEVELS.map(|level| {
-                div()
-                    .w(px(10.0))
-                    .h(px(10.0))
-                    .rounded(px(2.0))
-                    .bg(theme::color(level))
-            }))
+            .children(
+                palette
+                    .heat
+                    .map(|level| div().w(px(10.0)).h(px(10.0)).rounded(px(2.5)).bg(level)),
+            )
             .child("多"),
     );
     div()
@@ -1259,6 +1583,7 @@ fn render_month(
     daily: &[UsageTotals],
     dashboard: &DashboardState,
     narrow: bool,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let offset = usize::from(first.weekday().to_monday_zero_offset() as u8);
@@ -1273,10 +1598,10 @@ fn render_month(
         .flex_col()
         .gap(px(6.0))
         .p(px(14.0))
-        .rounded(px(8.0))
-        .bg(theme::color(theme::RAISE))
+        .rounded(px(12.0))
+        .bg(palette.surface_1)
         .border_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .when(!narrow, |el| el.flex_1().min_w_0());
     outer = outer.child(
         div().flex().flex_row().gap(px(5.0)).children(
@@ -1287,7 +1612,7 @@ fn render_month(
                         .flex_1()
                         .text_center()
                         .text_size(px(10.0))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_tertiary)
                         .child(day)
                 }),
         ),
@@ -1307,6 +1632,7 @@ fn render_month(
                     amount,
                     max,
                     dashboard.date == date,
+                    palette,
                     cx,
                 ));
             } else {
@@ -1323,9 +1649,11 @@ fn month_day_cell(
     amount: u64,
     max: u64,
     selected: bool,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> gpui::Stateful<gpui::Div> {
     let tooltip = format!("{}：{} tokens", date, amount);
+    let tip_pal = *palette;
     div()
         .id(format!("usage-month-day-{date}"))
         .flex()
@@ -1335,14 +1663,12 @@ fn month_day_cell(
         .h(px(54.0))
         .justify_between()
         .p(px(5.0))
-        .rounded(px(5.0))
+        .rounded(px(7.0))
         .cursor_pointer()
-        .bg(theme::color(heat_color(amount, max)))
-        .when(selected, |el| {
-            el.border_1().border_color(theme::color(theme::TEXT))
-        })
+        .bg(heat_color(amount, max, palette))
+        .when(selected, |el| el.border_1().border_color(palette.sys_blue))
         .focusable()
-        .tooltip(move |_, app: &mut App| app.new(|_| UsageTooltip(tooltip.clone())).into())
+        .tooltip(move |_, app: &mut App| app.new(|_| UsageTooltip(tooltip.clone(), tip_pal)).into())
         .on_click(
             cx.listener(move |this, _, window, cx| this.dashboard_select_date(date, window, cx)),
         )
@@ -1350,12 +1676,13 @@ fn month_day_cell(
             div()
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
                 .child(date.day().to_string()),
         )
         .child(
             div()
                 .text_size(px(9.0))
-                .text_color(theme::color(theme::TEXT))
+                .text_color(palette.text_secondary)
                 .child(format_tokens(amount)),
         )
 }
@@ -1366,6 +1693,7 @@ fn render_week(
     daily: &[UsageTotals],
     dashboard: &DashboardState,
     narrow: bool,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let max = daily
@@ -1381,15 +1709,15 @@ fn render_week(
         .gap(px(8.0))
         .h(px(220.0))
         .p(px(14.0))
-        .rounded(px(8.0))
-        .bg(theme::color(theme::RAISE))
+        .rounded(px(12.0))
+        .bg(palette.surface_1)
         .border_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .when(!narrow, |el| el.flex_1().min_w_0());
     for (index, date) in dates.iter().copied().enumerate() {
         let amount = daily.get(index).map_or(0, |item| item.usage.total_tokens);
         let height = if amount == 0 {
-            2.0
+            3.0
         } else {
             18.0 + 128.0 * (amount as f64 / max as f64).sqrt() as f32
         };
@@ -1410,24 +1738,20 @@ fn render_week(
                 .child(
                     div()
                         .text_size(px(9.5))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_tertiary)
                         .child(format_tokens(amount)),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(height))
-                        .rounded(px(4.0))
-                        .bg(theme::color(if date == dashboard.date {
-                            theme::ACCENT
-                        } else {
-                            theme::BRANCH
-                        })),
-                )
+                .child(div().w_full().h(px(height)).rounded(px(6.0)).bg(
+                    if date == dashboard.date {
+                        palette.sys_blue
+                    } else {
+                        with_alpha(palette.sys_blue, 0.36)
+                    },
+                ))
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_secondary)
                         .child(format!("{} {}", weekday_label(date), date.day())),
                 ),
         );
@@ -1442,39 +1766,39 @@ fn day_cell(
     max: u64,
     selected: bool,
     cell: f32,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> gpui::Stateful<gpui::Div> {
     let tooltip = format!("{}：{} tokens", date, amount);
+    let tip_pal = *palette;
     div()
         .id(format!("usage-day-{}", date))
         .w(px(cell))
         .h(px(cell))
-        .rounded(px(2.0))
+        .rounded(px(2.5))
         .cursor_pointer()
-        .bg(theme::color(heat_color(amount, max)))
-        .when(selected, |el| {
-            el.border_1().border_color(theme::color(theme::TEXT))
-        })
+        .bg(heat_color(amount, max, palette))
+        .when(selected, |el| el.border_1().border_color(palette.sys_blue))
         .focusable()
-        .tooltip(move |_, app: &mut App| app.new(|_| UsageTooltip(tooltip.clone())).into())
+        .tooltip(move |_, app: &mut App| app.new(|_| UsageTooltip(tooltip.clone(), tip_pal)).into())
         .on_click(
             cx.listener(move |this, _, window, cx| this.dashboard_select_date(date, window, cx)),
         )
 }
 
-fn heat_color(amount: u64, max: u64) -> u32 {
+fn heat_color(amount: u64, max: u64, palette: &ThemePalette) -> gpui::Hsla {
     if amount == 0 || max == 0 {
-        return HEAT_LEVELS[0];
+        return palette.heat[0];
     }
     let ratio = amount as f64 / max as f64;
     if ratio < 0.2 {
-        HEAT_LEVELS[1]
+        palette.heat[1]
     } else if ratio < 0.45 {
-        HEAT_LEVELS[2]
+        palette.heat[2]
     } else if ratio < 0.75 {
-        HEAT_LEVELS[3]
+        palette.heat[3]
     } else {
-        HEAT_LEVELS[4]
+        palette.heat[4]
     }
 }
 
@@ -1482,6 +1806,7 @@ fn render_selected_summary(
     dashboard: &DashboardState,
     daily: &[UsageTotals],
     stacked: bool,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let index = dashboard
@@ -1498,16 +1823,17 @@ fn render_selected_summary(
         .min_w(px(210.0))
         .gap(px(10.0))
         .p(px(14.0))
-        .rounded(px(8.0))
-        .bg(theme::color(theme::RAISE))
+        .rounded(px(12.0))
+        .bg(palette.surface_1)
         .border_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .child(
             div()
                 .flex()
                 .flex_row()
                 .justify_between()
                 .text_size(px(12.0))
+                .text_color(palette.text_secondary)
                 .child(dashboard.date.to_string())
                 .child(weekday_label(dashboard.date)),
         )
@@ -1516,7 +1842,7 @@ fn render_selected_summary(
                 .font_family(theme::FONT_MONO)
                 .text_size(px(22.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::color(theme::ACCENT))
+                .text_color(palette.sys_blue)
                 .child(format!(
                     "{} tokens",
                     format_tokens(totals.usage.total_tokens)
@@ -1533,22 +1859,32 @@ fn render_selected_summary(
                 .flex()
                 .flex_row()
                 .justify_between()
-                .text_size(px(11.0))
-                .text_color(theme::color(theme::DIM))
+                .text_size(px(11.5))
+                .text_color(palette.text_secondary)
                 .child(label)
-                .child(format_tokens(value)),
+                .child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_color(palette.text_primary)
+                        .child(format_tokens(value)),
+                ),
         );
     }
     card = card.child(control_button(
         "usage-open-day",
         "查看当天明细 →",
+        palette,
         cx.listener(|this, _, window, cx| this.dashboard_set_view(DashboardView::Day, window, cx)),
     ));
-    // Selecting a heatmap day already opens its detail view. Keep the affordance for design parity.
     card.into_any_element()
 }
 
-fn render_breakdowns(dashboard: &DashboardState, state: &AppState, narrow: bool) -> AnyElement {
+fn render_breakdowns(
+    dashboard: &DashboardState,
+    state: &AppState,
+    narrow: bool,
+    palette: &ThemePalette,
+) -> AnyElement {
     let mut project_totals = BTreeMap::<(String, String), u64>::new();
     let mut agent_totals = BTreeMap::<String, u64>::new();
     for (host, summary) in &dashboard.summaries {
@@ -1576,8 +1912,15 @@ fn render_breakdowns(dashboard: &DashboardState, state: &AppState, narrow: bool)
             .into_iter()
             .map(|((host, path), total)| (format!("{host} · {path}"), total))
             .collect(),
+        palette.sys_blue,
+        palette,
     );
-    let agent_card = render_rank_card("按 Agent", agent_totals.into_iter().collect());
+    let agent_card = render_rank_card(
+        "按 Agent",
+        agent_totals.into_iter().collect(),
+        palette.sys_purple,
+        palette,
+    );
     if narrow {
         div()
             .flex()
@@ -1597,48 +1940,54 @@ fn render_breakdowns(dashboard: &DashboardState, state: &AppState, narrow: bool)
     }
 }
 
-fn render_rank_card(title: &'static str, mut items: Vec<(String, u64)>) -> AnyElement {
+fn render_rank_card(
+    title: &'static str,
+    mut items: Vec<(String, u64)>,
+    bar_color: gpui::Hsla,
+    palette: &ThemePalette,
+) -> AnyElement {
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let top = items.len().min(6);
     let max = items.first().map_or(1, |(_, value)| (*value).max(1));
     let sum = items
         .iter()
         .fold(0u64, |sum, (_, value)| sum.saturating_add(*value));
-    let mut card = div()
-        .flex()
-        .flex_col()
+    let mut card = inset_group(palette)
         .flex_1()
         .min_w_0()
-        .gap(px(8.0))
+        .gap(px(9.0))
         .p(px(14.0))
-        .rounded(px(8.0))
-        .bg(theme::color(theme::RAISE))
-        .border_1()
-        .border_color(theme::color(theme::LINE))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .justify_between()
-                .child(title)
+                .items_center()
                 .child(
                     div()
-                        .text_size(px(10.0))
-                        .text_color(theme::color(theme::DIM))
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(palette.text_tertiary)
                         .child("Token · 占比"),
                 ),
         );
     if items.is_empty() {
         card = card.child(
             div()
-                .text_size(px(11.0))
-                .text_color(theme::color(theme::DIM))
+                .text_size(px(11.5))
+                .text_color(palette.text_tertiary)
                 .child("暂无分布数据"),
         );
     }
     for (label, value) in items.into_iter().take(top) {
-        let width = (value as f64 / max as f64 * 100.0) as f32;
-        let percent = if sum == 0 {
+        let rel_pct = value as f64 / max as f64 * 100.0;
+        let share_pct = if sum == 0 {
             0
         } else {
             (value as f64 / sum as f64 * 100.0).round() as u64
@@ -1647,43 +1996,39 @@ fn render_rank_card(title: &'static str, mut items: Vec<(String, u64)>) -> AnyEl
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(4.5))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .justify_between()
+                        .items_center()
                         .gap(px(8.0))
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
+                                .text_color(palette.text_primary)
                                 .child(label),
                         )
                         .child(
                             div()
                                 .font_family(theme::FONT_MONO)
-                                .text_color(theme::color(theme::DIM))
-                                .child(format!("{} · {}%", format_tokens(value), percent)),
+                                .text_size(px(10.5))
+                                .text_color(palette.text_secondary)
+                                .child(format!("{} · {}%", format_tokens(value), share_pct)),
                         ),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(4.0))
-                        .rounded(px(3.0))
-                        .bg(theme::color(theme::EDGE))
-                        .child(
-                            div()
-                                .h(px(4.0))
-                                .w(gpui::relative(width / 100.0))
-                                .rounded(px(3.0))
-                                .bg(theme::color(theme::ACCENT)),
-                        ),
-                ),
+                .child(capsule_bar(
+                    None,
+                    5.5,
+                    rel_pct,
+                    bar_color,
+                    palette.ring_track,
+                )),
         );
     }
     card.into_any_element()
@@ -1692,6 +2037,7 @@ fn render_rank_card(title: &'static str, mut items: Vec<(String, u64)>) -> AnyEl
 fn render_day_details(
     dashboard: &DashboardState,
     state: &AppState,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let mut rows = Vec::new();
@@ -1709,26 +2055,26 @@ fn render_day_details(
         }
     }
     rows.sort_by_key(|row| std::cmp::Reverse(row.3.usage.total_tokens));
-    let mut card = div()
-        .flex()
-        .flex_col()
+    let mut card = inset_group(palette)
         .min_w_0()
         .gap(px(7.0))
         .p(px(14.0))
-        .rounded(px(8.0))
-        .bg(theme::color(theme::RAISE))
-        .border_1()
-        .border_color(theme::color(theme::LINE))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .justify_between()
-                .child(format!("{} · 用量明细", dashboard.date))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(format!("{} · 用量明细", dashboard.date)),
+                )
                 .child(
                     div()
                         .text_size(px(10.5))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_tertiary)
                         .child("主机 · 项目 · Agent · Token"),
                 ),
         );
@@ -1754,8 +2100,8 @@ fn render_day_details(
         card = card.child(
             div()
                 .py(px(12.0))
-                .text_size(px(11.0))
-                .text_color(theme::color(theme::DIM))
+                .text_size(px(11.5))
+                .text_color(palette.text_tertiary)
                 .child(label),
         );
     }
@@ -1770,25 +2116,32 @@ fn render_day_details(
                 .gap(px(12.0))
                 .py(px(6.0))
                 .border_b_1()
-                .border_color(theme::color(theme::LINE))
+                .border_color(palette.hairline)
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_size(px(11.0)).text_ellipsis().child(project))
                         .child(
                             div()
-                                .text_size(px(9.5))
-                                .text_color(theme::color(theme::DIM))
+                                .text_size(px(11.5))
+                                .text_color(palette.text_primary)
+                                .text_ellipsis()
+                                .child(project),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(palette.text_tertiary)
                                 .child(format!("{host} · {provider}")),
                         ),
                 )
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
+                        .text_color(palette.text_primary)
                         .child(format_tokens(totals.usage.total_tokens)),
                 ),
         );
@@ -1799,6 +2152,7 @@ fn render_day_details(
             card = card.child(control_button(
                 format!("usage-day-more-{host}"),
                 format!("{}：加载更多明细", host_label(state, host)),
+                palette,
                 cx.listener(move |this, _, _, cx| this.dashboard_load_more(&host_id, cx)),
             ));
         }
@@ -1809,6 +2163,7 @@ fn render_day_details(
 fn control_button<F>(
     id: impl Into<gpui::SharedString>,
     label: impl Into<String>,
+    palette: &ThemePalette,
     on_click: F,
 ) -> gpui::Stateful<gpui::Div>
 where
@@ -1816,25 +2171,28 @@ where
 {
     let label = label.into();
     let tooltip = label.clone();
+    let tip_pal = *palette;
+    let hover_bg = palette.fill_hover;
     div()
         .id(id.into())
-        .px(px(9.0))
-        .py(px(6.0))
-        .rounded(px(5.0))
-        .bg(theme::color(theme::RAISE))
+        .px(px(10.0))
+        .py(px(5.5))
+        .rounded(px(7.0))
+        .bg(palette.surface_1)
         .border_1()
-        .border_color(theme::color(theme::LINE))
-        .text_size(px(11.0))
-        .text_color(theme::color(theme::TEXT))
+        .border_color(palette.hairline_strong)
+        .text_size(px(11.5))
+        .text_color(palette.text_primary)
         .max_w(px(460.0))
         .overflow_hidden()
         .text_ellipsis()
         .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
         .focusable()
         .on_click(on_click)
         .tooltip(move |_, app: &mut App| {
             let tooltip = tooltip.clone();
-            app.new(|_| UsageTooltip(tooltip)).into()
+            app.new(|_| UsageTooltip(tooltip, tip_pal)).into()
         })
         .child(label)
 }
@@ -1842,6 +2200,7 @@ where
 fn filter_option<F>(
     id: impl Into<gpui::SharedString>,
     label: impl Into<String>,
+    palette: &ThemePalette,
     on_click: F,
 ) -> gpui::Stateful<gpui::Div>
 where
@@ -1849,24 +2208,28 @@ where
 {
     let label = label.into();
     let tooltip = label.clone();
+    let tip_pal = *palette;
+    let hover_bg = palette.fill_hover;
     div()
         .id(id.into())
         .px(px(8.0))
         .py(px(5.0))
-        .rounded(px(4.0))
-        .bg(theme::color(theme::RAISE))
+        .rounded(px(6.0))
+        .bg(palette.surface_2)
         .border_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .text_size(px(11.0))
+        .text_color(palette.text_primary)
         .max_w(px(520.0))
         .overflow_hidden()
         .text_ellipsis()
         .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
         .focusable()
         .on_click(on_click)
         .tooltip(move |_, app: &mut App| {
             let tooltip = tooltip.clone();
-            app.new(|_| UsageTooltip(tooltip)).into()
+            app.new(|_| UsageTooltip(tooltip, tip_pal)).into()
         })
         .child(label)
 }
@@ -1971,20 +2334,20 @@ fn zone_label(dashboard: &DashboardState) -> String {
     }
 }
 
-struct UsageTooltip(String);
+struct UsageTooltip(String, ThemePalette);
 
 impl Render for UsageTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .px(px(9.0))
             .py(px(6.0))
-            .rounded(px(5.0))
-            .bg(theme::color(theme::RAISE))
+            .rounded(px(7.0))
+            .bg(self.1.popover_bg)
             .border_1()
-            .border_color(theme::color(theme::LINE))
+            .border_color(self.1.popover_border)
             .font_family(theme::FONT_MONO)
             .text_size(px(10.5))
-            .text_color(theme::color(theme::TEXT))
+            .text_color(self.1.text_primary)
             .child(self.0.clone())
     }
 }
@@ -2308,5 +2671,24 @@ mod tests {
         assert_eq!(format_tokens(0), "0");
         assert_eq!(format_tokens(12_345), "12,345");
         assert_eq!(format_tokens(1_234_567), "1.23M");
+    }
+
+    #[test]
+    fn usage_ratios_computes_cache_hit_output_share_and_non_cached_input() {
+        let (hit, out_share, non_cached) = usage_ratios(UsageAmounts {
+            input_tokens: 1000,
+            output_tokens: 250,
+            cache_read_tokens: 750,
+            cache_write_tokens: 50,
+            total_tokens: 1250,
+        });
+        assert!((hit - 75.0).abs() < 1e-6);
+        assert!((out_share - 20.0).abs() < 1e-6);
+        // New input, cache reads, cache writes and output add up to the total.
+        assert_eq!(non_cached, 200);
+        assert_eq!(non_cached + 750 + 50 + 250, 1250);
+
+        let (z_hit, z_out, z_nc) = usage_ratios(UsageAmounts::default());
+        assert_eq!((z_hit, z_out, z_nc), (0.0, 0.0, 0));
     }
 }

@@ -18,26 +18,28 @@ use tarmac_proto::{FS_EDIT_MAX_BYTES, GitFileStatus};
 use super::diff::{self, LineKind};
 use super::ui::{FileOp, FilesUi, ImageZoom};
 use super::{
-    Asset, DiffState, DiskCopy, FileBrowser, ProjectView, SideView, Tab, TabContent, TabMode,
-    TreeRow, preview, tree_rows,
+    Asset, DiffState, DiskCopy, FileBrowser, ProjectKey, ProjectView, SideView, Tab, TabContent,
+    TabMode, TreeRow, preview, tree_rows,
 };
 use crate::app::TarmacAppView;
 use crate::sidebar::icons;
 use crate::state::AppState;
-use crate::theme;
+use crate::theme::{self, ThemePalette, with_alpha};
 
-const EXPLORER_WIDTH: f32 = 240.0;
+const EXPLORER_WIDTH: f32 = 248.0;
 const ROW_HEIGHT: f32 = 26.0;
 
-pub fn render(
+pub fn render_for(
+    key: &ProjectKey,
     state: &AppState,
     ui: &FilesUi,
     _window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
+    let palette = state.palette();
     let browser: &FileBrowser = &state.files;
-    let Some(project) = browser.showing_view() else {
-        return div().flex_1().into_any_element();
+    let Some(project) = browser.project_view(key) else {
+        return div().flex_1().bg(palette.win_bg).into_any_element();
     };
     let targets = super::ops::targets(&state.sessions, &project.key.host, |id| {
         state.panes.get(id).is_some_and(|pane| pane.yielded)
@@ -48,41 +50,51 @@ pub fn render(
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .child(render_explorer(project, browser, ui, cx))
-        .child(render_main(project, browser, ui, &targets, cx));
-    let status = render_status(project, ui, cx);
-    let notice = ui.insert_notice.clone().map(|(session, label)| {
-        let name = label.split(" · ").next().unwrap_or(&label).to_owned();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .py(px(5.0))
-            .flex_shrink_0()
-            .bg(theme::accent_tint())
-            .border_t_1()
-            .border_color(theme::color(theme::LINE))
-            .text_size(px(12.5))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(format!("已插入到 {label}，没有发送回车")),
-            )
-            .child(
-                small_button("insert-switch", format!("切到 {name}")).on_click(
-                    cx.listener(move |this, _, _, cx| this.files_switch_to(session.clone(), cx)),
-                ),
-            )
-            .child(
-                small_button("insert-close", "×").on_click(cx.listener(|this, _, _, cx| {
-                    this.files_ui.insert_notice = None;
-                    cx.notify();
-                })),
-            )
-    });
+        .child(render_explorer(project, browser, ui, &palette, cx))
+        .child(render_main(project, browser, ui, &targets, &palette, cx));
+    let status = render_status(project, ui, &palette, cx);
+    let close_key = project.key.clone();
+    let notice = ui
+        .insert_notice
+        .get(&project.key)
+        .cloned()
+        .map(|(session, label)| {
+            let name = label.split(" · ").next().unwrap_or(&label).to_owned();
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(12.0))
+                .py(px(5.0))
+                .flex_shrink_0()
+                .bg(palette.sys_blue_soft)
+                .border_t_1()
+                .border_color(palette.hairline)
+                .text_size(px(12.0))
+                .text_color(palette.text_primary)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(format!("已插入到 {label}，没有发送回车")),
+                )
+                .child(
+                    small_button("insert-switch", format!("切到 {name}"), &palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.files_switch_to(session.clone(), cx)
+                        }),
+                    ),
+                )
+                .child(
+                    small_button("insert-close", "×", &palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.files_ui.insert_notice.remove(&close_key);
+                            cx.notify();
+                        },
+                    )),
+                )
+        });
     div()
         .id("file-browser")
         .key_context("FileBrowser")
@@ -91,37 +103,38 @@ pub fn render(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .bg(theme::color(theme::BG))
+        .bg(palette.win_bg)
+        .text_color(palette.text_primary)
         .child(body)
         .when_some(notice, |el, notice| el.child(notice))
         .child(status)
         .into_any_element()
 }
 
-fn icon(path: &'static str, color: u32) -> impl IntoElement {
+fn icon(path: &'static str, color: gpui::Hsla) -> impl IntoElement {
     svg()
         .path(path)
         .size(px(14.0))
         .flex_shrink_0()
-        .text_color(theme::color(color))
+        .text_color(color)
 }
 
 fn small_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
+    palette: &ThemePalette,
 ) -> gpui::Stateful<gpui::Div> {
+    let hover_bg = palette.fill_hover;
+    let hover_fg = palette.text_primary;
     div()
         .id(id)
         .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(5.0))
+        .py(px(2.5))
+        .rounded(px(6.0))
         .cursor_pointer()
-        .text_size(px(12.0))
-        .text_color(theme::color(theme::FAINT))
-        .hover(|s| {
-            s.bg(theme::color(theme::RAISE))
-                .text_color(theme::color(theme::TEXT))
-        })
+        .text_size(px(11.5))
+        .text_color(palette.text_secondary)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .child(label.into())
 }
 
@@ -129,9 +142,11 @@ fn render_explorer(
     project: &ProjectView,
     browser: &FileBrowser,
     ui: &FilesUi,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     if project.tree_collapsed {
+        let key = project.key.clone();
         return div()
             .w(px(36.0))
             .flex_shrink_0()
@@ -139,23 +154,29 @@ fn render_explorer(
             .flex_col()
             .items_center()
             .pt(px(8.0))
-            .bg(theme::color(theme::SIDE))
+            .bg(palette.sidebar_bg)
             .border_r_1()
-            .border_color(theme::color(theme::LINE))
+            .border_color(palette.hairline)
             .child(
-                small_button("tree-expand", "▸")
-                    .on_click(cx.listener(|this, _, _, cx| this.files_toggle_tree(cx))),
+                small_button("tree-expand", "▸", palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.files.showing = Some(key.clone());
+                        this.files_toggle_tree(cx);
+                    },
+                )),
             )
             .into_any_element();
     }
+    let key_collapse = project.key.clone();
+    let key_hide = project.key.clone();
     let header = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .h(px(40.0))
+        .h(px(36.0))
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(px(10.0))
         .child(
             div()
                 .flex_1()
@@ -163,37 +184,23 @@ fn render_explorer(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_size(px(13.0))
-                .child(project.key.name()),
-        )
-        .when_some(project.branch.clone(), |el, branch| {
-            el.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .max_w(px(96.0))
-                    .min_w_0()
-                    .child(icon(icons::BRANCH, theme::BRANCH))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(11.0))
-                            .text_color(theme::color(theme::BRANCH))
-                            .child(branch),
-                    ),
-            )
-        })
-        .child(
-            small_button("tree-collapse-all", "⊟")
-                .on_click(cx.listener(|this, _, _, cx| this.files_collapse_all(cx))),
+                .text_size(px(12.0))
+                .text_color(palette.text_secondary)
+                .child("资源管理器"),
         )
         .child(
-            small_button("tree-hide", "◂")
-                .on_click(cx.listener(|this, _, _, cx| this.files_toggle_tree(cx))),
+            small_button("tree-collapse-all", "⊟", palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.files.showing = Some(key_collapse.clone());
+                    this.files_collapse_all(cx);
+                },
+            )),
+        )
+        .child(
+            small_button("tree-hide", "◂", palette).on_click(cx.listener(move |this, _, _, cx| {
+                this.state.files.showing = Some(key_hide.clone());
+                this.files_toggle_tree(cx);
+            })),
         );
 
     let mut column = div()
@@ -202,9 +209,9 @@ fn render_explorer(
         .flex()
         .flex_col()
         .min_h_0()
-        .bg(theme::color(theme::SIDE))
+        .bg(palette.sidebar_bg)
         .border_r_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .child(header);
     if let Some(error) = &project.error {
         column = column.child(
@@ -213,51 +220,62 @@ fn render_explorer(
                 .mb(px(6.0))
                 .px(px(8.0))
                 .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(theme::danger_tint())
-                .text_size(px(12.0))
-                .text_color(theme::color(theme::APPROVAL))
+                .rounded(px(7.0))
+                .bg(palette.sys_red_soft)
+                .text_size(px(11.5))
+                .text_color(palette.sys_red)
                 .child(error.clone()),
         );
     }
-    column = column.child(side_tabs(project, cx));
+    column = column.child(side_tabs(project, palette, cx));
     let body = match project.side_view {
-        SideView::Changes if project.git_available => changes_view(project, cx),
-        SideView::Search => search_view(project, browser, ui, cx),
-        _ => tree_view(project, ui, cx),
+        SideView::Changes if project.git_available => changes_view(project, palette, cx),
+        SideView::Search => search_view(project, browser, ui, palette, cx),
+        _ => tree_view(project, ui, palette, cx),
     };
     column.child(body).into_any_element()
 }
 
-fn side_tabs(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> impl IntoElement {
-    // Without Git the changes view is hidden and the tree shows instead.
+fn side_tabs(
+    project: &ProjectView,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> impl IntoElement {
     let shown = match project.side_view {
         SideView::Changes if !project.git_available => SideView::Files,
         view => view,
     };
+    let hover_fg = palette.text_primary;
     let tab = |id: &'static str, label: String, view: SideView| {
         let selected = shown == view;
+        let key = project.key.clone();
         div()
             .id(id)
             .px(px(10.0))
             .py(px(5.0))
             .cursor_pointer()
-            .text_size(px(12.5))
-            .text_color(theme::color(if selected {
-                theme::TEXT
+            .text_size(px(12.0))
+            .font_weight(if selected {
+                gpui::FontWeight::SEMIBOLD
             } else {
-                theme::FAINT
-            }))
+                gpui::FontWeight::MEDIUM
+            })
+            .text_color(if selected {
+                palette.text_primary
+            } else {
+                palette.text_tertiary
+            })
             .border_b_2()
             .border_color(if selected {
-                theme::color(theme::ACCENT)
+                palette.sys_blue
             } else {
                 gpui::transparent_black()
             })
-            .hover(|s| s.text_color(theme::color(theme::TEXT)))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.files_set_side_view(view, window, cx)),
-            )
+            .hover(move |s| s.text_color(hover_fg))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.state.files.showing = Some(key.clone());
+                this.files_set_side_view(view, window, cx);
+            }))
             .child(label)
     };
     let changed = project.git.len();
@@ -267,7 +285,7 @@ fn side_tabs(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> impl Int
         .flex_shrink_0()
         .px(px(6.0))
         .border_b_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .child(tab("side-files", "文件".to_owned(), SideView::Files))
         .when(project.git_available, |el| {
             el.child(tab(
@@ -290,7 +308,12 @@ enum ViewRow {
     EditError(usize, String),
 }
 
-fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView>) -> AnyElement {
+fn tree_view(
+    project: &ProjectView,
+    ui: &FilesUi,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> AnyElement {
     let mut rows: Vec<ViewRow> = tree_rows(project).into_iter().map(ViewRow::Tree).collect();
     let edit = ui.tree_edit.as_ref().filter(|edit| edit.key == project.key);
     if let Some(edit) = edit {
@@ -326,10 +349,12 @@ fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView
     }
     let rows = Rc::new(rows);
     let active_path = project.active_tab().map(|tab| tab.path.clone());
-    let selected = ui.tree_selected.clone();
+    let selected = ui.tree_selected.get(&project.key).cloned();
     let input = edit.map(|edit| edit.input.clone());
-    let focus = ui.tree_focus.clone();
+    let focus = ui.tree_focus_for(&project.key).cloned();
     let view = cx.entity();
+    let row_key = project.key.clone();
+    let pal = *palette;
     let list = uniform_list(
         "file-tree",
         rows.len(),
@@ -337,11 +362,13 @@ fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView
             range
                 .map(|index| match &rows[index] {
                     ViewRow::Tree(row) => tree_row(
+                        &row_key,
                         row,
                         index,
                         active_path.as_deref(),
                         selected.as_deref(),
                         focus.as_ref(),
+                        &pal,
                         &view,
                     ),
                     ViewRow::Edit(depth) => div()
@@ -365,7 +392,7 @@ fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView
                         .items_center()
                         .pl(px(6.0 + *depth as f32 * 14.0 + 17.0))
                         .text_size(px(11.5))
-                        .text_color(theme::color(theme::APPROVAL))
+                        .text_color(pal.sys_red)
                         .child(error.clone())
                         .into_any_element(),
                 })
@@ -375,21 +402,27 @@ fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView
     .flex_1()
     .px(px(6.0))
     .pb(px(12.0));
+    let menu_key = project.key.clone();
     let list = div()
         .id("file-tree-area")
         .key_context("FileTree")
-        .when_some(ui.tree_focus.as_ref(), |el, focus| el.track_focus(focus))
+        .when_some(ui.tree_focus_for(&project.key), |el, focus| {
+            el.track_focus(focus)
+        })
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.state.files.showing = Some(menu_key.clone());
                 this.files_tree_menu(None, true, event.position, window, cx);
             }),
         )
         .child(list);
+    let q_key = project.key.clone();
+    let hover_border = palette.hairline_strong;
     let quick_open = div()
         .id("quick-open-box")
         .flex()
@@ -398,17 +431,20 @@ fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView
         .gap(px(6.0))
         .mx(px(10.0))
         .my(px(8.0))
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
+        .px(px(9.0))
+        .py(px(5.0))
+        .rounded(px(8.0))
         .border_1()
-        .border_color(theme::color(theme::LINE))
-        .bg(theme::color(theme::BG))
+        .border_color(palette.hairline)
+        .bg(palette.surface_1)
         .cursor_pointer()
         .text_size(px(12.0))
-        .text_color(theme::color(theme::FAINT))
-        .hover(|s| s.border_color(theme::color(theme::DIM)))
-        .on_click(cx.listener(|this, _, window, cx| this.files_quick_open(window, cx)))
+        .text_color(palette.text_tertiary)
+        .hover(move |s| s.border_color(hover_border))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.state.files.showing = Some(q_key.clone());
+            this.files_quick_open(window, cx);
+        }))
         .child(div().flex_1().child("搜索文件名…"))
         .child(
             div()
@@ -426,7 +462,11 @@ fn tree_view(project: &ProjectView, ui: &FilesUi, cx: &mut Context<TarmacAppView
         .into_any_element()
 }
 
-fn changes_view(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> AnyElement {
+fn changes_view(
+    project: &ProjectView,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> AnyElement {
     let mut files: Vec<(String, GitFileStatus)> = project
         .git
         .iter()
@@ -437,13 +477,15 @@ fn changes_view(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> AnyEl
         return div()
             .p(px(16.0))
             .text_size(px(12.5))
-            .text_color(theme::color(theme::FAINT))
+            .text_color(palette.text_tertiary)
             .child("和 HEAD 相比没有改动。")
             .into_any_element();
     }
     let active = project.active_tab().map(|t| t.path.clone());
     let files = Rc::new(files);
     let view = cx.entity();
+    let proj_key = project.key.clone();
+    let pal = *palette;
     uniform_list("changes", files.len(), move |range: Range<usize>, _, _| {
         range
             .map(|index| {
@@ -452,6 +494,8 @@ fn changes_view(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> AnyEl
                 let open = path.clone();
                 let selected = active.as_deref() == Some(path.as_str());
                 let view = view.clone();
+                let key = proj_key.clone();
+                let hover_bg = pal.fill_hover;
                 div()
                     .id(("change-row", index))
                     .h(px(ROW_HEIGHT))
@@ -460,19 +504,22 @@ fn changes_view(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> AnyEl
                     .items_center()
                     .gap(px(6.0))
                     .px(px(8.0))
-                    .rounded(px(5.0))
+                    .rounded(px(6.0))
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(theme::accent_tint()))
-                    .hover(|s| s.bg(theme::color(theme::RAISE)))
+                    .when(selected, |el| el.bg(pal.sys_blue_soft))
+                    .hover(move |s| s.bg(hover_bg))
                     .on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| this.files_open_diff(&open, cx));
+                        view.update(cx, |this, cx| {
+                            this.state.files.showing = Some(key.clone());
+                            this.files_open_diff(&open, cx);
+                        });
                     })
-                    .child(icon(icons::FILE, theme::DIM))
+                    .child(icon(icons::FILE, pal.text_tertiary))
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(13.0))
-                            .text_color(theme::color(git_color(*status)))
+                            .text_size(px(12.5))
+                            .text_color(git_color(*status, &pal))
                             .child(name.to_owned()),
                     )
                     .child(
@@ -481,15 +528,15 @@ fn changes_view(project: &ProjectView, cx: &mut Context<TarmacAppView>) -> AnyEl
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(11.5))
-                            .text_color(theme::color(theme::FAINT))
+                            .text_size(px(11.0))
+                            .text_color(pal.text_tertiary)
                             .child(dir.to_owned()),
                     )
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
                             .text_size(px(11.0))
-                            .text_color(theme::color(git_color(*status)))
+                            .text_color(git_color(*status, &pal))
                             .child(git_letter(*status)),
                     )
             })
@@ -511,38 +558,48 @@ fn toggle(
     id: &'static str,
     label: &'static str,
     on: bool,
+    palette: &ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let hover_fg = palette.text_primary;
     div()
         .id(id)
         .px(px(5.0))
-        .rounded(px(4.0))
+        .py(px(2.0))
+        .rounded(px(5.0))
         .cursor_pointer()
         .font_family(theme::FONT_MONO)
         .text_size(px(11.5))
-        .text_color(theme::color(if on { theme::ACCENT } else { theme::FAINT }))
-        .when(on, |el| el.bg(theme::accent_tint()))
-        .hover(|s| s.text_color(theme::color(theme::TEXT)))
+        .text_color(if on {
+            palette.sys_blue
+        } else {
+            palette.text_tertiary
+        })
+        .when(on, |el| el.bg(palette.sys_blue_soft))
+        .hover(move |s| s.text_color(hover_fg))
         .on_click(on_click)
         .child(label)
 }
 
 /// The search summary line: color and text.
-fn search_status(search: &super::SearchState) -> Option<(u32, String)> {
+fn search_status(
+    search: &super::SearchState,
+    palette: &ThemePalette,
+) -> Option<(gpui::Hsla, String)> {
     if search.query.is_empty() {
         return None;
     }
     Some(match (&search.error, search.done) {
         (Some(_), _) if search.regex => (
-            theme::APPROVAL,
+            palette.sys_red,
             "正则表达式不完整或有误，补全后会自动搜索".to_owned(),
         ),
-        (Some(error), _) => (theme::APPROVAL, format!("搜索失败：{error}")),
+        (Some(error), _) => (palette.sys_red, format!("搜索失败：{error}")),
         (None, false) => (
-            theme::FAINT,
+            palette.text_tertiary,
             format!("正在搜索…已找到 {} 处", search.hits.len()),
         ),
-        (None, true) if search.hits.is_empty() => (theme::FAINT, "没有找到".to_owned()),
+        (None, true) if search.hits.is_empty() => (palette.text_tertiary, "没有找到".to_owned()),
         (None, true) => {
             let files = search
                 .hits
@@ -552,7 +609,7 @@ fn search_status(search: &super::SearchState) -> Option<(u32, String)> {
                 .len();
             if search.truncated {
                 (
-                    theme::WORKING,
+                    palette.sys_orange,
                     format!(
                         "只显示前 {} 处（{files} 个文件），请缩小范围",
                         search.hits.len()
@@ -560,7 +617,7 @@ fn search_status(search: &super::SearchState) -> Option<(u32, String)> {
                 )
             } else {
                 (
-                    theme::FAINT,
+                    palette.text_tertiary,
                     format!("{files} 个文件中共 {} 处", search.hits.len()),
                 )
             }
@@ -572,11 +629,14 @@ fn search_view(
     project: &ProjectView,
     browser: &FileBrowser,
     ui: &FilesUi,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let search = browser.searches.get(&project.key);
     let regex = search.is_some_and(|s| s.regex);
     let case = search.is_some_and(|s| s.case_sensitive);
+    let key_case = project.key.clone();
+    let key_regex = project.key.clone();
     let input_row = div()
         .flex()
         .flex_row()
@@ -584,7 +644,7 @@ fn search_view(
         .gap(px(4.0))
         .mx(px(10.0))
         .my(px(8.0))
-        .when_some(ui.search_input.as_ref(), |el, input| {
+        .when_some(ui.search_input_for(&project.key), |el, input| {
             el.child(
                 div()
                     .flex_1()
@@ -596,15 +656,23 @@ fn search_view(
             "search-case",
             "Aa",
             case,
-            cx.listener(move |this, _, _, cx| this.files_run_search(None, Some(!case), cx)),
+            palette,
+            cx.listener(move |this, _, _, cx| {
+                this.state.files.showing = Some(key_case.clone());
+                this.files_run_search(None, Some(!case), cx);
+            }),
         ))
         .child(toggle(
             "search-regex",
             ".*",
             regex,
-            cx.listener(move |this, _, _, cx| this.files_run_search(Some(!regex), None, cx)),
+            palette,
+            cx.listener(move |this, _, _, cx| {
+                this.state.files.showing = Some(key_regex.clone());
+                this.files_run_search(Some(!regex), None, cx);
+            }),
         ));
-    let status = search.and_then(search_status);
+    let status = search.and_then(|s| search_status(s, palette));
     let column = div()
         .flex()
         .flex_col()
@@ -617,7 +685,7 @@ fn search_view(
                     .px(px(12.0))
                     .pb(px(6.0))
                     .text_size(px(11.5))
-                    .text_color(theme::color(color))
+                    .text_color(color)
                     .child(text),
             )
         });
@@ -641,14 +709,16 @@ fn search_view(
     }
     let rows = Rc::new(rows);
     let view = cx.entity();
+    let proj_key = project.key.clone();
+    let pal = *palette;
     let list = uniform_list(
         "search-results",
         rows.len(),
         move |range: Range<usize>, _, _| {
             range
                 .map(|row| match &rows[row] {
-                    SearchRow::File { path, count } => search_file_row(row, path, *count),
-                    SearchRow::Hit(at) => search_hit_row(row, &hits[*at], &view),
+                    SearchRow::File { path, count } => search_file_row(row, path, *count, &pal),
+                    SearchRow::Hit(at) => search_hit_row(&proj_key, row, &hits[*at], &pal, &view),
                 })
                 .collect::<Vec<_>>()
         },
@@ -659,7 +729,12 @@ fn search_view(
     column.child(list).into_any_element()
 }
 
-fn search_file_row(row: usize, path: &str, count: usize) -> gpui::Stateful<gpui::Div> {
+fn search_file_row(
+    row: usize,
+    path: &str,
+    count: usize,
+    palette: &ThemePalette,
+) -> gpui::Stateful<gpui::Div> {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     div()
         .id(("search-row", row))
@@ -669,8 +744,13 @@ fn search_file_row(row: usize, path: &str, count: usize) -> gpui::Stateful<gpui:
         .items_center()
         .gap(px(6.0))
         .px(px(6.0))
-        .child(icon(icons::FILE, theme::DIM))
-        .child(div().text_size(px(12.5)).child(name.to_owned()))
+        .child(icon(icons::FILE, palette.text_tertiary))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(palette.text_primary)
+                .child(name.to_owned()),
+        )
         .child(
             div()
                 .flex_1()
@@ -678,16 +758,16 @@ fn search_file_row(row: usize, path: &str, count: usize) -> gpui::Stateful<gpui:
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_size(px(11.0))
-                .text_color(theme::color(theme::FAINT))
+                .text_color(palette.text_tertiary)
                 .child(dir.to_owned()),
         )
         .child(
             div()
                 .px(px(5.0))
                 .rounded(px(8.0))
-                .bg(theme::color(theme::RAISE))
+                .bg(palette.pill_bg)
                 .text_size(px(10.5))
-                .text_color(theme::color(theme::DIM))
+                .text_color(palette.text_secondary)
                 .child(count.to_string()),
         )
 }
@@ -715,14 +795,18 @@ fn hit_parts(hit: &tarmac_proto::SearchHit) -> (String, String, String) {
 }
 
 fn search_hit_row(
+    key: &ProjectKey,
     row: usize,
     hit: &tarmac_proto::SearchHit,
+    palette: &ThemePalette,
     view: &gpui::Entity<TarmacAppView>,
 ) -> gpui::Stateful<gpui::Div> {
     let (before, matched, after) = hit_parts(hit);
     let path = hit.path.clone();
     let (line, column, len) = (hit.line, hit.col.max(1) - 1, hit.len);
     let view = view.clone();
+    let key = key.clone();
+    let hover_bg = palette.fill_hover;
     div()
         .id(("search-row", row))
         .h(px(ROW_HEIGHT - 2.0))
@@ -732,12 +816,13 @@ fn search_hit_row(
         .gap(px(6.0))
         .pl(px(26.0))
         .pr(px(6.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::color(theme::RAISE)))
+        .hover(move |s| s.bg(hover_bg))
         .on_click(move |_, _, cx| {
             view.update(cx, |this, cx| {
-                this.files_open_hit(&path, line, column, len, cx)
+                this.state.files.showing = Some(key.clone());
+                this.files_open_hit(&path, line, column, len, cx);
             });
         })
         .child(
@@ -745,7 +830,7 @@ fn search_hit_row(
                 .flex_shrink_0()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(10.5))
-                .text_color(theme::color(theme::FAINT))
+                .text_color(palette.text_tertiary)
                 .child(hit.line.to_string()),
         )
         .child(
@@ -756,23 +841,23 @@ fn search_hit_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::DIM))
+                .text_color(palette.text_secondary)
                 .child(before)
                 .child(
                     div()
-                        .bg(theme::working_tint())
-                        .text_color(theme::color(theme::TEXT))
+                        .bg(palette.sys_orange_soft)
+                        .text_color(palette.text_primary)
                         .child(matched),
                 )
                 .child(after),
         )
 }
 
-fn git_color(status: GitFileStatus) -> u32 {
+fn git_color(status: GitFileStatus, palette: &ThemePalette) -> gpui::Hsla {
     match status {
-        GitFileStatus::M => theme::WORKING,
-        GitFileStatus::U => theme::WAITING,
-        GitFileStatus::D => theme::APPROVAL,
+        GitFileStatus::M => palette.sys_orange,
+        GitFileStatus::U => palette.sys_green,
+        GitFileStatus::D => palette.sys_red,
     }
 }
 
@@ -784,12 +869,15 @@ fn git_letter(status: GitFileStatus) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tree_row(
+    key: &ProjectKey,
     row: &TreeRow,
     index: usize,
     active: Option<&str>,
     picked: Option<&str>,
     focus: Option<&gpui::FocusHandle>,
+    palette: &ThemePalette,
     view: &gpui::Entity<TarmacAppView>,
 ) -> AnyElement {
     match row {
@@ -799,7 +887,7 @@ fn tree_row(
             .items_center()
             .pl(px(26.0 + *depth as f32 * 14.0))
             .text_size(px(12.0))
-            .text_color(theme::color(theme::FAINT))
+            .text_color(palette.text_tertiary)
             .child(text.clone())
             .into_any_element(),
         TreeRow::Entry {
@@ -816,16 +904,19 @@ fn tree_row(
             let selected = active == Some(path.as_str());
             let picked = picked == Some(path.as_str()) && !selected;
             let name_color = match git {
-                Some(status) => git_color(*status),
-                None if selected => theme::TEXT,
-                None => theme::DIM,
+                Some(status) => git_color(*status, palette),
+                None if selected => palette.text_primary,
+                None => palette.text_secondary,
             };
             let click_path = path.clone();
             let menu_path = path.clone();
             let is_dir = *is_dir;
             let view = view.clone();
             let menu_view = view.clone();
+            let click_key = key.clone();
+            let menu_key = key.clone();
             let focus = focus.cloned();
+            let hover_bg = palette.fill_hover;
             div()
                 .id(("tree-row", index))
                 .h(px(ROW_HEIGHT))
@@ -835,18 +926,21 @@ fn tree_row(
                 .gap(px(5.0))
                 .pl(px(6.0 + *depth as f32 * 14.0))
                 .pr(px(8.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .cursor_pointer()
                 .when(*ignored, |el| el.opacity(0.55))
-                .when(selected, |el| el.bg(theme::accent_tint()))
-                .when(picked, |el| el.bg(theme::color(theme::RAISE)))
-                .hover(|s| s.bg(theme::color(theme::RAISE)))
+                .when(selected, |el| el.bg(palette.sys_blue_soft))
+                .when(picked, |el| el.bg(palette.fill_active))
+                .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_, window, cx| {
                     if let Some(focus) = &focus {
                         window.focus(focus, cx);
                     }
                     view.update(cx, |this, cx| {
-                        this.files_ui.tree_selected = Some(click_path.clone());
+                        this.state.files.showing = Some(click_key.clone());
+                        this.files_ui
+                            .tree_selected
+                            .insert(click_key.clone(), click_path.clone());
                         if is_dir {
                             this.files_toggle_dir(&click_path, cx);
                         } else {
@@ -860,6 +954,7 @@ fn tree_row(
                         cx.stop_propagation();
                         let path = menu_path.clone();
                         menu_view.update(cx, |this, cx| {
+                            this.state.files.showing = Some(menu_key.clone());
                             this.files_tree_menu(Some(path), is_dir, event.position, window, cx);
                         });
                     },
@@ -869,7 +964,7 @@ fn tree_row(
                         .w(px(12.0))
                         .flex_shrink_0()
                         .text_size(px(10.0))
-                        .text_color(theme::color(theme::FAINT))
+                        .text_color(palette.text_tertiary)
                         .child(if !is_dir {
                             ""
                         } else if *expanded {
@@ -885,11 +980,11 @@ fn tree_row(
                         } else {
                             icons::FOLDER
                         },
-                        theme::FOLDER,
+                        palette.sys_blue,
                     )
                     .into_any_element()
                 } else {
-                    icon(icons::FILE, theme::FAINT).into_any_element()
+                    icon(icons::FILE, palette.text_tertiary).into_any_element()
                 })
                 .child(
                     div()
@@ -897,25 +992,20 @@ fn tree_row(
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(13.0))
-                        .text_color(theme::color(name_color))
+                        .text_size(px(12.5))
+                        .text_color(name_color)
                         .child(name.clone()),
                 )
                 .when(*outside, |el| {
                     el.child(
                         div()
                             .text_size(px(10.5))
-                            .text_color(theme::color(theme::FAINT))
+                            .text_color(palette.text_tertiary)
                             .child("外部"),
                     )
                 })
                 .when(*has_changes, |el| {
-                    el.child(
-                        div()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(theme::color(theme::WORKING)),
-                    )
+                    el.child(div().size(px(6.0)).rounded_full().bg(palette.sys_orange))
                 })
                 .when_some(*git, |el, status| {
                     el.child(
@@ -923,7 +1013,7 @@ fn tree_row(
                             .font_family(theme::FONT_MONO)
                             .text_size(px(11.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::color(git_color(status)))
+                            .text_color(git_color(status, palette))
                             .child(git_letter(status)),
                     )
                 })
@@ -937,32 +1027,39 @@ fn render_main(
     browser: &FileBrowser,
     ui: &FilesUi,
     targets: &[super::ops::Target],
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
+    let tabs_scroll = ui.tabs_scroll_for(&project.key);
     let mut tabbar = div()
         .id("file-tabs")
         .flex()
         .flex_row()
         .h(px(36.0))
         .flex_shrink_0()
-        .bg(theme::color(theme::SIDE))
+        .bg(palette.surface_2)
         .border_b_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .overflow_x_scroll()
-        .track_scroll(&ui.tabs_scroll);
+        .track_scroll(&tabs_scroll);
     for (index, tab) in project.tabs.iter().enumerate() {
         let active = project.active == Some(index);
         let menu_path = tab.path.clone();
+        let tab_key = project.key.clone();
+        let menu_key = project.key.clone();
+        let close_key = project.key.clone();
         let deleted = tab.flags.deleted || matches!(tab.content, TabContent::Missing);
         let badge = if tab.flags.conflict {
-            Some(("冲突", theme::APPROVAL))
+            Some(("冲突", palette.sys_red))
         } else if deleted {
-            Some(("已删除", theme::APPROVAL))
+            Some(("已删除", palette.sys_red))
         } else if tab.flags.reloaded && !active {
-            Some(("已更新", theme::ACCENT))
+            Some(("已更新", palette.sys_blue))
         } else {
             None
         };
+        let close_hover_bg = palette.fill_hover;
+        let close_hover_fg = palette.text_primary;
         tabbar = tabbar.child(
             div()
                 .id(("file-tab", index))
@@ -975,19 +1072,27 @@ fn render_main(
                 .pr(px(6.0))
                 .flex_shrink_0()
                 .border_r_1()
-                .border_color(theme::color(theme::LINE))
+                .border_color(palette.hairline)
                 .cursor_pointer()
-                .text_color(theme::color(if active { theme::TEXT } else { theme::DIM }))
-                .when(active, |el| {
-                    el.bg(theme::color(theme::BG))
-                        .border_t_2()
-                        .border_color(theme::color(theme::ACCENT))
+                .text_color(if active {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.files_activate_tab(index, cx)))
+                .when(active, |el| {
+                    el.bg(palette.win_bg)
+                        .border_t_2()
+                        .border_color(palette.sys_blue)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.files.showing = Some(tab_key.clone());
+                    this.files_activate_tab(index, cx);
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        this.state.files.showing = Some(menu_key.clone());
                         this.files_open_tab_menu(menu_path.clone(), event.position, cx);
                     }),
                 )
@@ -996,7 +1101,7 @@ fn render_main(
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .child(tab.name().to_owned()),
                 )
                 .when_some(badge, |el, (label, color)| {
@@ -1004,9 +1109,9 @@ fn render_main(
                         div()
                             .px(px(5.0))
                             .rounded(px(4.0))
-                            .bg(theme::brand_tint(color))
+                            .bg(with_alpha(color, 0.16))
                             .text_size(px(10.5))
-                            .text_color(theme::color(color))
+                            .text_color(color)
                             .child(label),
                     )
                 })
@@ -1019,56 +1124,21 @@ fn render_main(
                         .justify_center()
                         .rounded(px(4.0))
                         .text_size(px(12.0))
-                        .text_color(theme::color(if tab.flags.dirty {
-                            theme::TEXT
+                        .text_color(if tab.flags.dirty {
+                            palette.text_primary
                         } else {
-                            theme::FAINT
-                        }))
-                        .hover(|s| {
-                            s.bg(theme::color(theme::RAISE))
-                                .text_color(theme::color(theme::TEXT))
+                            palette.text_tertiary
                         })
+                        .hover(move |s| s.bg(close_hover_bg).text_color(close_hover_fg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            this.state.files.showing = Some(close_key.clone());
                             this.files_request_close_tab(index, cx);
                         }))
                         .child(if tab.flags.dirty { "●" } else { "×" }),
                 ),
         );
     }
-    let tabbar = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .flex_shrink_0()
-        .bg(theme::color(theme::SIDE))
-        .child(div().flex_1().min_w_0().child(tabbar))
-        .child(
-            div()
-                .id("files-back")
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .mx(px(8.0))
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(theme::color(theme::LINE))
-                .bg(theme::color(theme::RAISE))
-                .cursor_pointer()
-                .text_size(px(12.0))
-                .hover(|s| s.bg(theme::color(theme::LINE)))
-                .on_click(cx.listener(|this, _, _, cx| this.show_terminal(cx)))
-                .child("返回终端")
-                .child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(10.5))
-                        .text_color(theme::color(theme::FAINT))
-                        .child("Esc"),
-                ),
-        );
     let mut column = div()
         .flex()
         .flex_col()
@@ -1078,18 +1148,22 @@ fn render_main(
         .child(tabbar);
     let Some(tab) = project.active_tab() else {
         return column
-            .child(center_note("还没有打开文件", "从左侧文件树点开文件。"))
+            .child(center_note(
+                "还没有打开文件",
+                "从左侧文件树点开文件，或按 Ctrl+P 快速打开。",
+                palette,
+            ))
             .into_any_element();
     };
     let read_only = tab.read_only(project.read_only());
-    column = column.child(render_toolbar(project, tab, read_only, ui, cx));
+    column = column.child(render_toolbar(project, tab, read_only, ui, palette, cx));
     let diff_shown = tab.flags.conflict
         && ui.conflict_diff.as_ref() == Some(&(project.key.clone(), tab.path.clone()));
     let offline = browser.is_offline(&project.key.host);
-    for bar in notice_bars(project, tab, diff_shown, offline, cx) {
+    for bar in notice_bars(project, tab, diff_shown, offline, palette, cx) {
         column = column.child(bar);
     }
-    if let Some(input) = &ui.go_to {
+    if let Some((_, input)) = ui.go_to.as_ref().filter(|(k, _)| k == &project.key) {
         column = column.child(
             div()
                 .flex()
@@ -1100,9 +1174,10 @@ fn render_main(
                 .py(px(6.0))
                 .flex_shrink_0()
                 .border_b_1()
-                .border_color(theme::color(theme::LINE))
-                .bg(theme::color(theme::SIDE))
-                .text_size(px(12.5))
+                .border_color(palette.hairline)
+                .bg(palette.surface_2)
+                .text_size(px(12.0))
+                .text_color(palette.text_primary)
                 .child("跳转到行")
                 .child(
                     div()
@@ -1111,14 +1186,14 @@ fn render_main(
                 )
                 .child(
                     div()
-                        .text_color(theme::color(theme::FAINT))
+                        .text_color(palette.text_tertiary)
                         .child("Enter 跳转，Esc 取消"),
                 ),
         );
     }
     if tab.mode == TabMode::Diff {
         return column
-            .child(git_diff_view(project, tab, browser, ui, cx))
+            .child(git_diff_view(project, tab, browser, ui, palette, cx))
             .into_any_element();
     }
     if diff_shown {
@@ -1127,16 +1202,16 @@ fn render_main(
             .disk_copies
             .get(&(project.key.clone(), tab.path.clone()))
         {
-            Some(DiskCopy::Ready(disk)) => diff_view(disk, &mine),
-            Some(DiskCopy::Failed(error)) => center_note("无法读取磁盘上的版本", error),
-            _ => center_note("正在读取磁盘上的版本…", ""),
+            Some(DiskCopy::Ready(disk)) => diff_view(disk, &mine, palette),
+            Some(DiskCopy::Failed(error)) => center_note("无法读取磁盘上的版本", error, palette),
+            _ => center_note("正在读取磁盘上的版本…", "", palette),
         };
         return column.child(content).into_any_element();
     }
     let content = match &tab.content {
-        TabContent::Loading { .. } => center_note("正在读取…", ""),
+        TabContent::Loading { .. } => center_note("正在读取…", "", palette),
         TabContent::Text { .. } => match ui.editor(&project.key, &tab.path) {
-            None => center_note("正在打开…", ""),
+            None => center_note("正在打开…", "", palette),
             Some(state) => {
                 let menu = editor_menu(&tab.path, read_only, targets);
                 let editor = || {
@@ -1159,24 +1234,27 @@ fn render_main(
                         .flex_row()
                         .flex_1()
                         .min_h_0()
-                        .child(
-                            editor()
-                                .border_r_1()
-                                .border_color(theme::color(theme::LINE)),
-                        )
+                        .child(editor().border_r_1().border_color(palette.hairline))
                         .child(markdown_view(project, tab, browser, ui, cx))
                         .into_any_element(),
                     _ => editor().into_any_element(),
                 }
             }
         },
-        TabContent::Image { image, size, .. } => image_view(project, tab, image, *size, ui),
-        TabContent::Binary { size } => file_card(project, tab, "二进制文件", *size, cx),
-        TabContent::TooLarge { size } => {
-            file_card(project, tab, "文件太大，超过 50 MB 不打开", *size, cx)
+        TabContent::Image { image, size, .. } => {
+            image_view(project, tab, image, *size, ui, palette)
         }
-        TabContent::Missing => center_note("文件已不存在", &tab.path),
-        TabContent::Failed(message) => center_note("无法打开文件", message),
+        TabContent::Binary { size } => file_card(project, tab, "二进制文件", *size, palette, cx),
+        TabContent::TooLarge { size } => file_card(
+            project,
+            tab,
+            "文件太大，超过 50 MB 不打开",
+            *size,
+            palette,
+            cx,
+        ),
+        TabContent::Missing => center_note("文件已不存在", &tab.path, palette),
+        TabContent::Failed(message) => center_note("无法打开文件", message, palette),
     };
     column.child(content).into_any_element()
 }
@@ -1227,22 +1305,24 @@ fn segment(
     id: &'static str,
     label: &'static str,
     selected: bool,
+    palette: &ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let hover_fg = palette.text_primary;
     div()
         .id(id)
         .px(px(9.0))
-        .py(px(2.0))
-        .rounded(px(5.0))
+        .py(px(2.5))
+        .rounded(px(6.0))
         .cursor_pointer()
-        .text_size(px(12.0))
-        .text_color(theme::color(if selected {
-            theme::TEXT
+        .text_size(px(11.5))
+        .text_color(if selected {
+            palette.text_primary
         } else {
-            theme::FAINT
-        }))
-        .when(selected, |el| el.bg(theme::color(theme::LINE)))
-        .hover(|s| s.text_color(theme::color(theme::TEXT)))
+            palette.text_tertiary
+        })
+        .when(selected, |el| el.bg(palette.surface_1))
+        .hover(move |s| s.text_color(hover_fg))
         .on_click(on_click)
         .child(label)
 }
@@ -1252,6 +1332,7 @@ fn render_toolbar(
     tab: &Tab,
     read_only: bool,
     ui: &FilesUi,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let mut left = div()
@@ -1263,7 +1344,7 @@ fn render_toolbar(
         .overflow_hidden()
         .whitespace_nowrap()
         .text_size(px(12.0))
-        .text_color(theme::color(theme::FAINT));
+        .text_color(palette.text_tertiary);
     let parts: Vec<&str> = tab.path.split('/').collect();
     for (i, part) in parts.iter().enumerate() {
         if i > 0 {
@@ -1272,7 +1353,11 @@ fn render_toolbar(
         let last = i + 1 == parts.len();
         left = left.child(
             div()
-                .text_color(theme::color(if last { theme::TEXT } else { theme::FAINT }))
+                .text_color(if last {
+                    palette.text_primary
+                } else {
+                    palette.text_tertiary
+                })
                 .child((*part).to_owned()),
         );
     }
@@ -1305,24 +1390,34 @@ fn render_toolbar(
                 .flex_row()
                 .p(px(2.0))
                 .gap(px(2.0))
-                .rounded(px(6.0))
-                .bg(theme::color(theme::RAISE)),
+                .rounded(px(8.0))
+                .bg(palette.pill_bg)
+                .border_1()
+                .border_color(palette.hairline),
             |el, (id, label, target)| {
+                let k = project.key.clone();
                 el.child(segment(
                     id,
                     label,
                     mode == target,
-                    cx.listener(move |this, _, _, cx| this.files_set_mode(target, cx)),
+                    palette,
+                    cx.listener(move |this, _, _, cx| {
+                        this.state.files.showing = Some(k.clone());
+                        this.files_set_mode(target, cx);
+                    }),
                 ))
             },
         );
         right = right.child(group);
     }
     if html && matches!(tab.content, TabContent::Text { .. }) {
-        right = right.child(
-            small_button("html-open", "在浏览器打开")
-                .on_click(cx.listener(|this, _, _, cx| this.files_open_in_browser(cx))),
-        );
+        let k = project.key.clone();
+        right = right.child(small_button("html-open", "在浏览器打开", palette).on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.state.files.showing = Some(k.clone());
+                this.files_open_in_browser(cx);
+            }),
+        ));
     }
     if let TabContent::Image { .. } = &tab.content {
         let zoom = ui
@@ -1334,47 +1429,64 @@ fn render_toolbar(
             ImageZoom::Fit => None,
             ImageZoom::Scale(scale) => Some(scale),
         };
+        let (k1, k2, k3, k4) = (
+            project.key.clone(),
+            project.key.clone(),
+            project.key.clone(),
+            project.key.clone(),
+        );
         right = right
             .child(segment(
                 "img-fit",
                 "适应窗口",
                 zoom == ImageZoom::Fit,
-                cx.listener(|this, _, _, cx| this.files_zoom(ImageZoom::Fit, cx)),
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.files.showing = Some(k1.clone());
+                    this.files_zoom(ImageZoom::Fit, cx);
+                }),
             ))
             .child(segment(
                 "img-actual",
                 "实际大小",
                 scale == Some(1.0),
-                cx.listener(|this, _, _, cx| this.files_zoom(ImageZoom::Scale(1.0), cx)),
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.state.files.showing = Some(k2.clone());
+                    this.files_zoom(ImageZoom::Scale(1.0), cx);
+                }),
             ))
-            .child(
-                small_button("img-out", "−").on_click(cx.listener(move |this, _, _, cx| {
-                    this.files_zoom(ImageZoom::Scale((scale.unwrap_or(1.0) / 1.25).max(0.1)), cx)
-                })),
-            )
+            .child(small_button("img-out", "−", palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.files.showing = Some(k3.clone());
+                    this.files_zoom(ImageZoom::Scale((scale.unwrap_or(1.0) / 1.25).max(0.1)), cx);
+                },
+            )))
             .child(
                 div()
                     .w(px(40.0))
                     .flex()
                     .justify_center()
                     .text_size(px(11.5))
-                    .text_color(theme::color(theme::FAINT))
+                    .text_color(palette.text_tertiary)
                     .child(match scale {
                         Some(scale) => format!("{:.0}%", scale * 100.0),
                         None => "适应".to_owned(),
                     }),
             )
-            .child(
-                small_button("img-in", "+").on_click(cx.listener(move |this, _, _, cx| {
+            .child(small_button("img-in", "+", palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.files.showing = Some(k4.clone());
                     this.files_zoom(
                         ImageZoom::Scale((scale.unwrap_or(1.0) * 1.25).min(16.0)),
                         cx,
-                    )
-                })),
-            );
+                    );
+                },
+            )));
     }
     if matches!(tab.content, TabContent::Text { .. }) && !read_only {
         let dirty = tab.flags.dirty || tab.flags.deleted;
+        let save_key = project.key.clone();
         right = right.child(
             div()
                 .id("file-save")
@@ -1382,21 +1494,28 @@ fn render_toolbar(
                 .items_center()
                 .gap(px(6.0))
                 .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(5.0))
-                .text_size(px(12.0))
-                .text_color(theme::color(if dirty { theme::TEXT } else { theme::FAINT }))
+                .py(px(2.5))
+                .rounded(px(6.0))
+                .text_size(px(11.5))
+                .text_color(if dirty {
+                    palette.sys_blue
+                } else {
+                    palette.text_tertiary
+                })
                 .when(dirty, |el| {
-                    el.bg(theme::accent_tint())
+                    el.bg(palette.sys_blue_soft)
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.files_save_active(cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.files.showing = Some(save_key.clone());
+                            this.files_save_active(cx);
+                        }))
                 })
                 .child("保存")
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(10.5))
-                        .text_color(theme::color(theme::FAINT))
+                        .text_size(px(10.0))
+                        .text_color(palette.text_tertiary)
                         .child("Ctrl+S"),
                 ),
         );
@@ -1406,17 +1525,18 @@ fn render_toolbar(
         .flex_row()
         .items_center()
         .gap(px(12.0))
-        .h(px(32.0))
+        .h(px(34.0))
         .flex_shrink_0()
         .px(px(12.0))
+        .bg(palette.surface_1)
         .border_b_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .child(div().flex_1().min_w_0().child(left))
         .child(right)
         .into_any_element()
 }
 
-fn notice(color: u32, text: String) -> gpui::Div {
+fn notice(tint: gpui::Hsla, text: String, palette: &ThemePalette) -> gpui::Div {
     div()
         .flex()
         .flex_row()
@@ -1425,11 +1545,11 @@ fn notice(color: u32, text: String) -> gpui::Div {
         .px(px(12.0))
         .py(px(6.0))
         .flex_shrink_0()
-        .bg(theme::brand_tint(color))
+        .bg(tint)
         .border_b_1()
-        .border_color(theme::color(theme::LINE))
-        .text_size(px(12.5))
-        .text_color(theme::color(theme::TEXT))
+        .border_color(palette.hairline)
+        .text_size(px(12.0))
+        .text_color(palette.text_primary)
         .child(div().flex_1().min_w_0().child(text))
 }
 
@@ -1438,6 +1558,7 @@ fn notice_bars(
     tab: &Tab,
     diff_shown: bool,
     offline: bool,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> Vec<AnyElement> {
     let mut bars = Vec::new();
@@ -1447,34 +1568,51 @@ fn notice_bars(
         } else {
             "与 daemon 的连接已断开".to_owned()
         };
+        let k = project.key.clone();
         bars.push(
             notice(
-                theme::APPROVAL,
+                palette.sys_red_soft,
                 format!("{place}。未保存的改动保留在这里，重连后可以保存。"),
+                palette,
             )
             .when(matches!(tab.content, TabContent::Text { .. }), |el| {
                 el.child(
-                    small_button("save-copy", "另存到本机")
-                        .on_click(cx.listener(|this, _, _, cx| this.files_save_copy(cx))),
+                    small_button("save-copy", "另存到本机", palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.state.files.showing = Some(k.clone());
+                            this.files_save_copy(cx);
+                        },
+                    )),
                 )
             })
             .into_any_element(),
         );
     }
     if tab.flags.conflict {
+        let (k1, k2, k3, k4) = (
+            project.key.clone(),
+            project.key.clone(),
+            project.key.clone(),
+            project.key.clone(),
+        );
         bars.push(
             notice(
-                theme::WORKING,
+                palette.sys_orange_soft,
                 if tab.flags.error.is_some() {
                     "没有保存：磁盘上的文件在你打开后被修改过。".to_owned()
                 } else {
                     "磁盘上的文件已被修改，而你有未保存的改动。".to_owned()
                 },
+                palette,
             )
             .when(tab.flags.error.is_some(), |el| {
                 el.child(
-                    small_button("conflict-save", "仍然保存")
-                        .on_click(cx.listener(|this, _, _, cx| this.files_save_anyway(cx))),
+                    small_button("conflict-save", "仍然保存", palette).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.state.files.showing = Some(k1.clone());
+                            this.files_save_anyway(cx);
+                        },
+                    )),
                 )
             })
             .child(
@@ -1485,24 +1623,37 @@ fn notice_bars(
                     } else {
                         "查看差异"
                     },
+                    palette,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.files_toggle_conflict_diff(cx))),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.files.showing = Some(k2.clone());
+                    this.files_toggle_conflict_diff(cx);
+                })),
             )
             .child(
-                small_button("conflict-keep", "保留我的")
-                    .on_click(cx.listener(|this, _, _, cx| this.files_keep_mine(cx))),
+                small_button("conflict-keep", "保留我的", palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.files.showing = Some(k3.clone());
+                        this.files_keep_mine(cx);
+                    },
+                )),
             )
             .child(
-                small_button("conflict-reload", "重新加载")
-                    .on_click(cx.listener(|this, _, _, cx| this.files_reload(cx))),
+                small_button("conflict-reload", "重新加载", palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.state.files.showing = Some(k4.clone());
+                        this.files_reload(cx);
+                    },
+                )),
             )
             .into_any_element(),
         );
     } else if tab.flags.deleted {
         bars.push(
             notice(
-                theme::APPROVAL,
+                palette.sys_red_soft,
                 "这个文件已在磁盘上删除；内容仍保留在这里，保存会重新创建它。".to_owned(),
+                palette,
             )
             .into_any_element(),
         );
@@ -1510,8 +1661,9 @@ fn notice_bars(
     if let Some(error) = tab.flags.error.as_ref().filter(|_| !tab.flags.conflict) {
         bars.push(
             notice(
-                theme::APPROVAL,
+                palette.sys_red_soft,
                 format!("保存失败：{error}。内容仍保留在编辑器中。"),
+                palette,
             )
             .into_any_element(),
         );
@@ -1520,24 +1672,27 @@ fn notice_bars(
         if *lossy {
             bars.push(
                 notice(
-                    theme::WORKING,
+                    palette.sys_orange_soft,
                     "文件不是 UTF-8 编码，按替换字符只读显示。".to_owned(),
+                    palette,
                 )
                 .into_any_element(),
             );
         } else if *size > FS_EDIT_MAX_BYTES {
             bars.push(
                 notice(
-                    theme::WORKING,
+                    palette.sys_orange_soft,
                     "文件超过 5 MB，只读显示并关闭语法高亮。".to_owned(),
+                    palette,
                 )
                 .into_any_element(),
             );
         } else if project.read_only() {
             bars.push(
                 notice(
-                    theme::WORKING,
+                    palette.sys_orange_soft,
                     "这个项目位于主目录或文件系统根目录，文件只读。".to_owned(),
+                    palette,
                 )
                 .into_any_element(),
             );
@@ -1637,10 +1792,10 @@ fn markdown_view(
 }
 
 /// Read-only unified diff: removed lines red, added green; only visible lines are laid out.
-fn diff_view(disk: &str, mine: &str) -> AnyElement {
+fn diff_view(disk: &str, mine: &str, palette: &ThemePalette) -> AnyElement {
     let lines = Rc::new(diff::unified(disk, mine, 3));
     if lines.is_empty() {
-        return center_note("没有差异", "磁盘上的内容与编辑器中的相同。");
+        return center_note("没有差异", "磁盘上的内容与编辑器中的相同。", palette);
     }
     let header = div()
         .flex()
@@ -1650,17 +1805,13 @@ fn diff_view(disk: &str, mine: &str) -> AnyElement {
         .py(px(5.0))
         .flex_shrink_0()
         .border_b_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .text_size(px(12.0))
-        .text_color(theme::color(theme::FAINT))
+        .text_color(palette.text_tertiary)
+        .child(div().text_color(palette.sys_red).child("− 磁盘上的版本"))
         .child(
             div()
-                .text_color(theme::color(theme::APPROVAL))
-                .child("− 磁盘上的版本"),
-        )
-        .child(
-            div()
-                .text_color(theme::color(theme::WAITING))
+                .text_color(palette.sys_green)
                 .child("+ 编辑器中的版本"),
         );
     div()
@@ -1669,7 +1820,7 @@ fn diff_view(disk: &str, mine: &str) -> AnyElement {
         .flex_1()
         .min_h_0()
         .child(header)
-        .child(diff_list("conflict-diff", lines, None))
+        .child(diff_list("conflict-diff", lines, None, palette))
         .into_any_element()
 }
 
@@ -1678,16 +1829,18 @@ fn diff_list(
     id: &'static str,
     lines: Rc<Vec<diff::DiffLine>>,
     scroll: Option<&gpui::UniformListScrollHandle>,
+    palette: &ThemePalette,
 ) -> impl IntoElement {
+    let pal = *palette;
     let list = uniform_list(id, lines.len(), move |range: Range<usize>, _, _| {
         range
             .map(|index| {
                 let line = &lines[index];
-                let (mark, color, tint) = match line.kind {
-                    LineKind::Added => ("+", theme::WAITING, Some(theme::WAITING)),
-                    LineKind::Removed => ("−", theme::APPROVAL, Some(theme::APPROVAL)),
-                    LineKind::Same => (" ", theme::TEXT, None),
-                    LineKind::Gap => ("⋯", theme::FAINT, Some(theme::KIMI)),
+                let (mark, fg, bg) = match line.kind {
+                    LineKind::Added => ("+", pal.diff_add_fg, Some(pal.diff_add_bg)),
+                    LineKind::Removed => ("−", pal.diff_del_fg, Some(pal.diff_del_bg)),
+                    LineKind::Same => (" ", pal.text_primary, None),
+                    LineKind::Gap => ("⋯", pal.diff_hunk_fg, Some(pal.diff_hunk_bg)),
                 };
                 let number = |n: Option<usize>| {
                     div()
@@ -1696,7 +1849,7 @@ fn diff_list(
                         .pr(px(8.0))
                         .flex()
                         .justify_end()
-                        .text_color(theme::color(theme::FAINT))
+                        .text_color(pal.text_tertiary)
                         .child(n.map(|n| n.to_string()).unwrap_or_default())
                 };
                 div()
@@ -1706,21 +1859,15 @@ fn diff_list(
                     .flex_row()
                     .items_center()
                     .font_family(theme::FONT_MONO)
-                    .text_size(px(13.0))
-                    .when_some(tint, |el, tint| el.bg(theme::brand_tint(tint)))
+                    .text_size(px(12.5))
+                    .when_some(bg, |el, bg| el.bg(bg))
                     .child(number(line.old))
                     .child(number(line.new))
-                    .child(
-                        div()
-                            .w(px(18.0))
-                            .flex_shrink_0()
-                            .text_color(theme::color(color))
-                            .child(mark),
-                    )
+                    .child(div().w(px(18.0)).flex_shrink_0().text_color(fg).child(mark))
                     .child(
                         div()
                             .whitespace_nowrap()
-                            .text_color(theme::color(color))
+                            .text_color(fg)
                             .child(SharedString::from(line.text.clone())),
                     )
             })
@@ -1740,12 +1887,13 @@ fn git_diff_view(
     tab: &Tab,
     browser: &FileBrowser,
     ui: &FilesUi,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let state = browser.diffs.get(&(project.key.clone(), tab.path.clone()));
     let (diff, binary, truncated) = match state {
-        None | Some(DiffState::Loading) => return center_note("正在读取差异…", ""),
-        Some(DiffState::Failed(error)) => return center_note("无法读取差异", error),
+        None | Some(DiffState::Loading) => return center_note("正在读取差异…", "", palette),
+        Some(DiffState::Failed(error)) => return center_note("无法读取差异", error, palette),
         Some(DiffState::Ready {
             diff,
             binary,
@@ -1753,11 +1901,13 @@ fn git_diff_view(
         }) => (diff.clone(), *binary, *truncated),
     };
     if binary {
-        return center_note("二进制文件", "和 HEAD 相比有改动，不显示差异。");
+        return center_note("二进制文件", "和 HEAD 相比有改动，不显示差异。", palette);
     }
     if diff.lines.is_empty() {
-        return center_note("没有改动", "这个文件和 HEAD 相同。");
+        return center_note("没有改动", "这个文件和 HEAD 相同。", palette);
     }
+    let k1 = project.key.clone();
+    let k2 = project.key.clone();
     let header = div()
         .flex()
         .flex_row()
@@ -1767,43 +1917,52 @@ fn git_diff_view(
         .py(px(5.0))
         .flex_shrink_0()
         .border_b_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .text_size(px(12.0))
-        .text_color(theme::color(theme::FAINT))
+        .text_color(palette.text_tertiary)
         .child("相对 HEAD")
         .child(
             div()
-                .text_color(theme::color(theme::WAITING))
+                .text_color(palette.sys_green)
                 .child(format!("+{}", diff.added)),
         )
         .child(
             div()
-                .text_color(theme::color(theme::APPROVAL))
+                .text_color(palette.sys_red)
                 .child(format!("−{}", diff.removed)),
         )
         .when(truncated, |el| {
             el.child(
                 div()
-                    .text_color(theme::color(theme::WORKING))
+                    .text_color(palette.sys_orange)
                     .child("差异太大，只显示前一部分"),
             )
         })
         .when(tab.flags.dirty, |el| {
             el.child(
                 div()
-                    .text_color(theme::color(theme::WORKING))
+                    .text_color(palette.sys_orange)
                     .child("按磁盘内容计算，未保存的改动不在其中"),
             )
         })
         .child(div().flex_1())
         .child(
-            small_button("diff-prev", "↑ 上一处")
-                .on_click(cx.listener(|this, _, _, cx| this.files_diff_step(-1, cx))),
+            small_button("diff-prev", "↑ 上一处", palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.files.showing = Some(k1.clone());
+                    this.files_diff_step(-1, cx);
+                },
+            )),
         )
         .child(
-            small_button("diff-next", "↓ 下一处")
-                .on_click(cx.listener(|this, _, _, cx| this.files_diff_step(1, cx))),
+            small_button("diff-next", "↓ 下一处", palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.state.files.showing = Some(k2.clone());
+                    this.files_diff_step(1, cx);
+                },
+            )),
         );
+    let scroll = ui.diff_scroll_for(&project.key);
     div()
         .flex()
         .flex_col()
@@ -1813,7 +1972,8 @@ fn git_diff_view(
         .child(diff_list(
             "git-diff",
             Rc::new(diff.lines.clone()),
-            Some(&ui.diff_scroll),
+            Some(&scroll),
+            palette,
         ))
         .into_any_element()
 }
@@ -1824,6 +1984,7 @@ fn image_view(
     image: &Arc<gpui::Image>,
     size: u64,
     ui: &FilesUi,
+    palette: &ThemePalette,
 ) -> AnyElement {
     let zoom = ui
         .zoom
@@ -1876,7 +2037,7 @@ fn image_view(
                 .justify_center()
                 .pb(px(8.0))
                 .text_size(px(11.5))
-                .text_color(theme::color(theme::FAINT))
+                .text_color(palette.text_tertiary)
                 .child(info),
         )
         .into_any_element()
@@ -1887,11 +2048,14 @@ fn file_card(
     tab: &Tab,
     kind: &str,
     size: u64,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let local = !project.key.is_remote();
     let path = tab.path.clone();
     let reveal_path = tab.path.clone();
+    let k1 = project.key.clone();
+    let k2 = project.key.clone();
     div()
         .flex_1()
         .flex()
@@ -1904,26 +2068,28 @@ fn file_card(
                 .gap(px(8.0))
                 .p(px(20.0))
                 .min_w(px(320.0))
-                .rounded(px(8.0))
+                .rounded(px(12.0))
                 .border_1()
-                .border_color(theme::color(theme::LINE))
-                .bg(theme::color(theme::SIDE))
+                .border_color(palette.hairline)
+                .bg(palette.surface_1)
                 .child(
                     div()
                         .text_size(px(15.0))
-                        .text_color(theme::color(theme::TEXT))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
                         .child(tab.name().to_owned()),
                 )
                 .child(
                     div()
                         .text_size(px(12.5))
-                        .text_color(theme::color(theme::DIM))
+                        .text_color(palette.text_secondary)
                         .child(format!("{kind} · {}", human_size(size))),
                 )
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .text_color(theme::color(theme::FAINT))
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(11.5))
+                        .text_color(palette.text_tertiary)
                         .child(tab.path.clone()),
                 )
                 .when(local, |el| {
@@ -1933,23 +2099,28 @@ fn file_card(
                             .flex_row()
                             .gap(px(8.0))
                             .pt(px(6.0))
-                            .child(small_button("card-open", "用默认程序打开").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.files_open_with_system(&path, false, cx)
-                                }),
-                            ))
-                            .child(small_button("card-reveal", "在文件管理器中显示").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.files_open_with_system(&reveal_path, true, cx)
-                                }),
-                            )),
+                            .child(
+                                small_button("card-open", "用默认程序打开", palette).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.state.files.showing = Some(k1.clone());
+                                        this.files_open_with_system(&path, false, cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                small_button("card-reveal", "在文件管理器中显示", palette)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.files.showing = Some(k2.clone());
+                                        this.files_open_with_system(&reveal_path, true, cx);
+                                    })),
+                            ),
                     )
                 }),
         )
         .into_any_element()
 }
 
-fn center_note(title: &str, detail: &str) -> AnyElement {
+fn center_note(title: &str, detail: &str, palette: &ThemePalette) -> AnyElement {
     div()
         .flex_1()
         .flex()
@@ -1959,14 +2130,15 @@ fn center_note(title: &str, detail: &str) -> AnyElement {
         .gap(px(6.0))
         .child(
             div()
-                .text_size(px(15.0))
-                .text_color(theme::color(theme::TEXT))
+                .text_size(px(14.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(palette.text_primary)
                 .child(title.to_owned()),
         )
         .child(
             div()
-                .text_size(px(12.5))
-                .text_color(theme::color(theme::DIM))
+                .text_size(px(12.0))
+                .text_color(palette.text_secondary)
                 .child(detail.to_owned()),
         )
         .into_any_element()
@@ -1984,7 +2156,12 @@ pub fn human_size(size: u64) -> String {
     }
 }
 
-fn render_status(project: &ProjectView, ui: &FilesUi, cx: &gpui::App) -> AnyElement {
+fn render_status(
+    project: &ProjectView,
+    ui: &FilesUi,
+    palette: &ThemePalette,
+    cx: &gpui::App,
+) -> AnyElement {
     let (location, sync) = if project.key.is_remote() {
         (format!("远程 {}", project.key.host), "改动约每 2 秒同步")
     } else {
@@ -2038,18 +2215,18 @@ fn render_status(project: &ProjectView, ui: &FilesUi, cx: &gpui::App) -> AnyElem
         .h(px(26.0))
         .flex_shrink_0()
         .px(px(12.0))
-        .bg(theme::color(theme::SIDE))
+        .bg(palette.sidebar_bg)
         .border_t_1()
-        .border_color(theme::color(theme::LINE))
+        .border_color(palette.hairline)
         .text_size(px(11.5))
-        .text_color(theme::color(theme::FAINT))
+        .text_color(palette.text_tertiary)
         .child(
             div()
-                .text_color(theme::color(if project.key.is_remote() {
-                    theme::KIMI
+                .text_color(if project.key.is_remote() {
+                    palette.sys_blue
                 } else {
-                    theme::DIM
-                }))
+                    palette.text_secondary
+                })
                 .child(location),
         )
         .child(sync)

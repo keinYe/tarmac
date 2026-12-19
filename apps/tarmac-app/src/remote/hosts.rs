@@ -56,6 +56,7 @@ pub struct HostView {
     pub shell_args: Vec<String>,
     pub remote_home: Option<String>,
     pub usage_stats_version: Option<u32>,
+    pub git_history_version: Option<u32>,
 }
 
 impl HostView {
@@ -70,6 +71,7 @@ impl HostView {
             shell_args: Vec::new(),
             remote_home: None,
             usage_stats_version: None,
+            git_history_version: None,
         }
     }
 }
@@ -315,7 +317,6 @@ pub enum RemoteCommand {
     System {
         host_id: String,
     },
-    #[allow(dead_code)] // Consumed by the dashboard view in Goal A5.
     UsageRequest {
         host_id: String,
         ticket: u64,
@@ -323,6 +324,12 @@ pub enum RemoteCommand {
     },
     /// A project file request (spec section 14); answered with `RemoteUpdate::FileResult`.
     File {
+        host_id: String,
+        ticket: u64,
+        request: Request,
+    },
+    /// A read-only Git history request (`git-log` / `git-show`); guarded by `gitHistoryVersion`.
+    GitHistory {
         host_id: String,
         ticket: u64,
         request: Request,
@@ -387,6 +394,10 @@ pub enum RemoteUpdate {
         result: Result<Value, ClientError>,
     },
     FileResult {
+        ticket: u64,
+        result: FileResult,
+    },
+    GitHistoryResult {
         ticket: u64,
         result: FileResult,
     },
@@ -469,6 +480,10 @@ enum HostRpc {
         paths: Vec<String>,
     },
     File {
+        ticket: u64,
+        request: Request,
+    },
+    GitHistory {
         ticket: u64,
         request: Request,
     },
@@ -719,6 +734,20 @@ async fn run_manager(
                     forward_rpc(&workers, &host_id, HostRpc::File { ticket, request });
                 } else {
                     let _ = upd_tx.send(RemoteUpdate::FileResult {
+                        ticket,
+                        result: Err(FileError::disconnected()),
+                    });
+                }
+            }
+            RemoteCommand::GitHistory {
+                host_id,
+                ticket,
+                request,
+            } => {
+                if workers.contains_key(&host_id) {
+                    forward_rpc(&workers, &host_id, HostRpc::GitHistory { ticket, request });
+                } else {
+                    let _ = upd_tx.send(RemoteUpdate::GitHistoryResult {
                         ticket,
                         result: Err(FileError::disconnected()),
                     });
@@ -1019,9 +1048,9 @@ async fn run_host_worker(
                 continue;
             }
         };
-        let usage_stats_version = result_as::<tarmac_proto::DesktopRegistered>(registered_value)
-            .ok()
-            .and_then(|registered| registered.usage_stats_version);
+        let registered = result_as::<tarmac_proto::DesktopRegistered>(registered_value).ok();
+        let usage_stats_version = registered.as_ref().and_then(|r| r.usage_stats_version);
+        let git_history_version = registered.as_ref().and_then(|r| r.git_history_version);
 
         attempt = 0;
         view.state = HostState::Connected;
@@ -1032,6 +1061,7 @@ async fn run_host_worker(
         view.shell_args = conn.header.shell.args.clone();
         view.remote_home = Some(conn.header.home.clone());
         view.usage_stats_version = usage_stats_version;
+        view.git_history_version = git_history_version;
         let _ = upd_tx.send(RemoteUpdate::HostChanged(view.clone()));
 
         let prefixed: Vec<SessionInfo> = sessions
@@ -1043,9 +1073,13 @@ async fn run_host_worker(
             sessions: prefixed,
         });
 
+        let caps = HostCapabilities {
+            usage: usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION),
+            git_history: git_history_version == Some(tarmac_proto::GIT_HISTORY_VERSION),
+        };
         let session_end = drive_connected_host(
             &config.id,
-            usage_stats_version == Some(tarmac_proto::USAGE_STATS_VERSION),
+            caps,
             &conn.client,
             &conn.header.shell,
             &mut conn.events,
@@ -1120,9 +1154,15 @@ fn remote_create_options(shell: &BridgeShell, cwd: String) -> CreateOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct HostCapabilities {
+    usage: bool,
+    git_history: bool,
+}
+
 async fn drive_connected_host(
     host_id: &str,
-    usage_supported: bool,
+    caps: HostCapabilities,
     client: &AsyncClient,
     shell: &BridgeShell,
     events: &mut mpsc::UnboundedReceiver<ServerEvent>,
@@ -1154,7 +1194,7 @@ async fn drive_connected_host(
                     HostWorkerMsg::Disconnect(reason) => return ConnectedEnd::ManualDisconnect(reason),
                     HostWorkerMsg::Reconnect => return ConnectedEnd::ReconnectNow(None),
                     HostWorkerMsg::UpdateConfig(cfg) => return ConnectedEnd::ReconnectNow(Some(cfg)),
-                    HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, usage_supported, client, shell, rpc, upd_tx).await,
+                    HostWorkerMsg::Rpc(rpc) => handle_host_rpc(host_id, caps, client, shell, rpc, upd_tx).await,
                 }
             }
         }
@@ -1189,7 +1229,7 @@ async fn remote_create_rpc(
 
 async fn handle_host_rpc(
     host_id: &str,
-    usage_supported: bool,
+    caps: HostCapabilities,
     client: &AsyncClient,
     shell: &BridgeShell,
     rpc: HostRpc,
@@ -1347,6 +1387,25 @@ async fn handle_host_rpc(
                 let _ = file_tx.send(RemoteUpdate::FileResult { ticket, result });
             });
         }
+        HostRpc::GitHistory { ticket, request } => {
+            let git_client = client.clone();
+            let git_tx = upd_tx.clone();
+            let supported = caps.git_history;
+            tokio::spawn(async move {
+                let result = if supported {
+                    git_client
+                        .request(request, FILE_REQUEST_TIMEOUT)
+                        .await
+                        .map_err(FileError::from)
+                } else {
+                    Err(FileError::new(
+                        "unsupported",
+                        "远端 daemon 不支持只读 Git 历史，请升级并重启远端 Tarmac",
+                    ))
+                };
+                let _ = git_tx.send(RemoteUpdate::GitHistoryResult { ticket, result });
+            });
+        }
         HostRpc::Workspace { paths } => {
             if let Ok(val) = client
                 .request(Request::Workspace { paths }, CALL_TIMEOUT)
@@ -1375,6 +1434,7 @@ async fn handle_host_rpc(
             let host_id = host_id.to_owned();
             let client = client.clone();
             let tx = upd_tx.clone();
+            let usage_supported = caps.usage;
             tokio::spawn(async move {
                 let result = if usage_supported {
                     client.request(request, CALL_TIMEOUT).await
@@ -1445,6 +1505,12 @@ async fn wait_while_idle(
                     result: Err(ClientError::Disconnected),
                 });
             }
+            HostWorkerMsg::Rpc(HostRpc::GitHistory { ticket, .. }) => {
+                let _ = upd_tx.send(RemoteUpdate::GitHistoryResult {
+                    ticket,
+                    result: Err(FileError::disconnected()),
+                });
+            }
             HostWorkerMsg::Rpc(_) => {}
         }
     }
@@ -1486,6 +1552,12 @@ async fn wait_backoff(
                             result: Err(ClientError::Disconnected),
                         });
                     }
+                    Some(HostWorkerMsg::Rpc(HostRpc::GitHistory { ticket, .. })) => {
+                        let _ = upd_tx.send(RemoteUpdate::GitHistoryResult {
+                            ticket,
+                            result: Err(FileError::disconnected()),
+                        });
+                    }
                     Some(HostWorkerMsg::Rpc(_)) => {}
                 }
             }
@@ -1517,7 +1589,10 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         handle_host_rpc(
             "host-a",
-            false,
+            HostCapabilities {
+                usage: false,
+                git_history: false,
+            },
             &client,
             &BridgeShell {
                 command: "/bin/sh".to_owned(),
@@ -1544,6 +1619,42 @@ mod tests {
         assert_eq!(host_id, "host-a");
         assert_eq!(ticket, 7);
         assert!(matches!(result, Err(ClientError::Daemon(message)) if message == "不支持用量统计"));
+
+        // Unsupported gitHistoryVersion returns `unsupported` without sending RPC or disconnecting.
+        handle_host_rpc(
+            "host-a",
+            HostCapabilities {
+                usage: false,
+                git_history: false,
+            },
+            &client,
+            &BridgeShell {
+                command: "/bin/sh".to_owned(),
+                args: Vec::new(),
+            },
+            HostRpc::GitHistory {
+                ticket: 8,
+                request: Request::GitLog {
+                    root: "/srv/app".to_owned(),
+                    all_branches: true,
+                    limit: Some(10),
+                    after: None,
+                },
+            },
+            &tx,
+        )
+        .await;
+        let RemoteUpdate::GitHistoryResult { ticket, result } =
+            tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected git history result");
+        };
+        assert_eq!(ticket, 8);
+        assert!(matches!(result, Err(err) if err.code == "unsupported"));
+        assert!(!client.is_closed());
         client.close();
     }
 
@@ -1558,7 +1669,10 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         handle_host_rpc(
             "host-timeout",
-            true,
+            HostCapabilities {
+                usage: true,
+                git_history: true,
+            },
             &client,
             &BridgeShell {
                 command: "/bin/sh".to_owned(),

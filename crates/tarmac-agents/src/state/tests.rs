@@ -77,6 +77,8 @@ fn waiting_turns_idle_after_the_tui_threshold_and_the_clock_restarts_on_any_othe
         reason: None,
         turn_id: Some("t1".into()),
         pending_tools: vec![],
+        model: None,
+        reasoning_effort: None,
     };
     let with = |activity| AgentView {
         activity,

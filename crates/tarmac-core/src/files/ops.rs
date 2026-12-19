@@ -122,6 +122,18 @@ pub fn dispatch(root: &ProjectRoot, request: Request, versions: &VersionCache) -
             check_path(&path, false)?;
             to_value(git::diff(root.path(), &path))
         }
+        Request::GitLog {
+            all_branches,
+            limit,
+            after,
+            ..
+        } => to_value(git::log(
+            root.path(),
+            all_branches,
+            limit,
+            after.as_deref(),
+        )?),
+        Request::GitShow { hash, .. } => to_value(git::show(root.path(), &hash)?),
         Request::FsIndex { .. } => to_value(index(root)),
         _ => return Err(FsFailure::new(FsErrorCode::Io, "not a file request")),
     };

@@ -309,3 +309,38 @@ fn the_agent_reader_needs_the_hook_session_id_and_ignores_other_records() {
     reader.poll().unwrap();
     assert_eq!(reader.turn_end(1), end("completed", 5));
 }
+
+#[test]
+fn kimi_wire_extracts_model_and_context_without_fabricating_limit_or_effort() {
+    use tarmac_proto::ContextUsage;
+
+    let dir = temp_dir();
+    let file = wire_file(dir.path(), "s", WIRE);
+    let mut reader = WireReader::new("42", &file, "s").unwrap();
+    let polled = reader.poll().unwrap().unwrap();
+    assert_eq!(
+        polled.context,
+        Some(ContextUsage {
+            used_tokens: 440,
+            limit_tokens: None,
+            used_percent: None,
+        })
+    );
+    let meta = reader.session_meta();
+    assert_eq!(meta.model.as_deref(), Some("kimi-code/k3"));
+    assert_eq!(meta.reasoning_effort, None);
+    assert_eq!(meta.context, polled.context);
+
+    // A subagent request adds to the totals but keeps the main agent's context and model.
+    append(
+        &file,
+        &jsonl(&[
+            json!({"type": "usage.record", "agentId": "subagent-1", "model": "kimi-code/k3-mini",
+            "usage": {"inputOther": 8, "output": 2}}),
+        ]),
+    );
+    let after = reader.poll().unwrap().unwrap();
+    assert_eq!(after.input_tokens, polled.input_tokens + 8);
+    assert_eq!(after.context.as_ref().map(|c| c.used_tokens), Some(440));
+    assert_eq!(reader.session_meta().model.as_deref(), Some("kimi-code/k3"));
+}

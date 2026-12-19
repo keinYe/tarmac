@@ -89,7 +89,8 @@ fn ids_increase_and_results_match_by_id_while_events_queue() {
         registered,
         DesktopRegistered {
             desktops: 1,
-            usage_stats_version: None
+            usage_stats_version: None,
+            git_history_version: None,
         }
     );
     assert_eq!(client.next_event().unwrap(), resync());

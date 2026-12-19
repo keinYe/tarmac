@@ -63,11 +63,20 @@ fn desktop_registered_advertises_camel_case_capability_and_reads_legacy_shape() 
     let current = serde_json::to_value(DesktopRegistered {
         desktops: 1,
         usage_stats_version: Some(USAGE_STATS_VERSION),
+        git_history_version: Some(GIT_HISTORY_VERSION),
     })
     .unwrap();
-    assert_eq!(current, json!({"desktops": 1, "usageStatsVersion": 1}));
+    assert_eq!(
+        current,
+        json!({"desktops": 1, "usageStatsVersion": 1, "gitHistoryVersion": 1})
+    );
     let legacy: DesktopRegistered = serde_json::from_value(json!({"desktops": 1})).unwrap();
     assert_eq!(legacy.usage_stats_version, None);
+    assert_eq!(legacy.git_history_version, None);
+    let usage_only: DesktopRegistered =
+        serde_json::from_value(json!({"desktops": 2, "usageStatsVersion": 1})).unwrap();
+    assert_eq!(usage_only.usage_stats_version, Some(1));
+    assert_eq!(usage_only.git_history_version, None);
 }
 
 fn session_info() -> SessionInfo {
@@ -111,6 +120,7 @@ fn session_info() -> SessionInfo {
                     resets_at: 2_000_000_000,
                 }],
             }),
+            context: None,
         }),
         usage_error: None,
         agent: Some(AgentView {
@@ -121,6 +131,8 @@ fn session_info() -> SessionInfo {
             reason: Some("Bash".to_owned()),
             turn_id: None,
             pending_tools: vec!["Bash".to_owned()],
+            model: None,
+            reasoning_effort: None,
         }),
         hooks: HookHealth {
             configured: true,
@@ -603,7 +615,8 @@ fn result_values_keep_their_v3_shapes() {
     assert_eq!(
         serde_json::to_value(DesktopRegistered {
             desktops: 2,
-            usage_stats_version: None
+            usage_stats_version: None,
+            git_history_version: None,
         })
         .unwrap(),
         json!({"desktops": 2})
@@ -750,6 +763,31 @@ fn every_file_request_round_trips_with_section_14_shapes() {
             json!({"type": "git-diff", "root": root, "path": "src/a.rs"}),
         ),
         (
+            Request::GitLog {
+                root: root.clone(),
+                all_branches: true,
+                limit: Some(50),
+                after: Some("a1b2c3d".to_owned()),
+            },
+            json!({"type": "git-log", "root": root, "allBranches": true, "limit": 50, "after": "a1b2c3d"}),
+        ),
+        (
+            Request::GitLog {
+                root: root.clone(),
+                all_branches: false,
+                limit: None,
+                after: None,
+            },
+            json!({"type": "git-log", "root": root, "allBranches": false}),
+        ),
+        (
+            Request::GitShow {
+                root: root.clone(),
+                hash: "0123456789abcdef".to_owned(),
+            },
+            json!({"type": "git-show", "root": root, "hash": "0123456789abcdef"}),
+        ),
+        (
             Request::FsSearch {
                 root: root.clone(),
                 search_id: "s1".to_owned(),
@@ -855,4 +893,140 @@ fn file_results_keep_section_14_shapes() {
     let listing: DirListing = result_as(listing).unwrap();
     assert_eq!(listing.entries[0].kind, EntryKind::Dir);
     assert!(listing.entries[0].ignored);
+}
+
+#[test]
+fn context_usage_model_and_reasoning_effort_round_trip_and_stay_optional() {
+    let mut info = session_info();
+    info.usage.as_mut().unwrap().context = Some(ContextUsage {
+        used_tokens: 128_000,
+        limit_tokens: Some(200_000),
+        used_percent: Some(64.0),
+    });
+    let agent = info.agent.as_mut().unwrap();
+    agent.model = Some("claude-opus-4".to_owned());
+    agent.reasoning_effort = Some(ReasoningEffort::XHigh);
+
+    let encoded = serde_json::to_value(&info).unwrap();
+    assert_eq!(
+        encoded["usage"]["context"],
+        json!({"usedTokens": 128_000, "limitTokens": 200_000, "usedPercent": 64.0})
+    );
+    assert_eq!(encoded["agent"]["model"], json!("claude-opus-4"));
+    assert_eq!(encoded["agent"]["reasoningEffort"], json!("xhigh"));
+    assert_eq!(
+        serde_json::from_value::<SessionInfo>(encoded).unwrap(),
+        info
+    );
+
+    // Without limit or percent, optional context fields are omitted.
+    let minimal_ctx = ContextUsage {
+        used_tokens: 440,
+        limit_tokens: None,
+        used_percent: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&minimal_ctx).unwrap(),
+        json!({"usedTokens": 440})
+    );
+    assert_eq!(
+        serde_json::from_value::<ContextUsage>(json!({"usedTokens": 440})).unwrap(),
+        minimal_ctx
+    );
+
+    // Every reasoning effort variant uses the spec lowercase wire strings.
+    let efforts = [
+        (ReasoningEffort::Low, "low", "L", 1),
+        (ReasoningEffort::Medium, "medium", "M", 2),
+        (ReasoningEffort::High, "high", "H", 3),
+        (ReasoningEffort::XHigh, "xhigh", "XH", 4),
+    ];
+    for (effort, wire, short, level) in efforts {
+        assert_eq!(effort.as_str(), wire);
+        assert_eq!(effort.short_label(), short);
+        assert_eq!(effort.level(), level);
+        assert_eq!(serde_json::to_value(effort).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<ReasoningEffort>(json!(wire)).unwrap(),
+            effort
+        );
+    }
+}
+
+#[test]
+fn git_log_and_git_show_results_round_trip() {
+    let log = GitLogResult {
+        available: true,
+        branch: Some("main".to_owned()),
+        commits: vec![GitCommitSummary {
+            hash: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            parents: vec!["fedcba9876543210fedcba9876543210fedcba98".to_owned()],
+            refs: vec![
+                GitCommitRef {
+                    name: "HEAD -> main".to_owned(),
+                    kind: GitRefKind::Head,
+                },
+                GitCommitRef {
+                    name: "origin/main".to_owned(),
+                    kind: GitRefKind::Remote,
+                },
+                GitCommitRef {
+                    name: "v0.4.1".to_owned(),
+                    kind: GitRefKind::Tag,
+                },
+            ],
+            author: "Jane Doe".to_owned(),
+            timestamp_sec: 1_764_000_000,
+            subject: "feat: initial commit".to_owned(),
+            on_current: true,
+        }],
+        next_after: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+        truncated: true,
+    };
+    let encoded_log = serde_json::to_value(&log).unwrap();
+    assert_eq!(
+        encoded_log,
+        json!({
+            "available": true,
+            "branch": "main",
+            "commits": [{
+                "hash": "0123456789abcdef0123456789abcdef01234567",
+                "parents": ["fedcba9876543210fedcba9876543210fedcba98"],
+                "refs": [
+                    {"name": "HEAD -> main", "kind": "head"},
+                    {"name": "origin/main", "kind": "remote"},
+                    {"name": "v0.4.1", "kind": "tag"}
+                ],
+                "author": "Jane Doe",
+                "timestampSec": 1_764_000_000,
+                "subject": "feat: initial commit",
+                "onCurrent": true
+            }],
+            "nextAfter": "0123456789abcdef0123456789abcdef01234567",
+            "truncated": true
+        })
+    );
+    assert_eq!(result_as::<GitLogResult>(encoded_log).unwrap(), log);
+
+    let show = GitShowResult {
+        hash: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        parents: vec![],
+        author: "Jane Doe".to_owned(),
+        timestamp_sec: 1_764_000_000,
+        subject: "feat: add file".to_owned(),
+        body: Some("Detailed commit body".to_owned()),
+        files: vec![GitShowFile {
+            path: "src/lib.rs".to_owned(),
+            status: GitCommitFileStatus::A,
+            added: 12,
+            removed: 0,
+            diff: "@@ -0,0 +1,12 @@\n+fn main() {}\n".to_owned(),
+            binary: false,
+            truncated: false,
+        }],
+        truncated: false,
+    };
+    let encoded_show = serde_json::to_value(&show).unwrap();
+    assert_eq!(encoded_show["files"][0]["status"], json!("A"));
+    assert_eq!(result_as::<GitShowResult>(encoded_show).unwrap(), show);
 }

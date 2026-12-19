@@ -289,6 +289,8 @@ impl StateTracker {
             reason: Some("awaiting_activity_evidence".into()),
             turn_id: None,
             pending_tools: Vec::new(),
+            model: None,
+            reasoning_effort: None,
         });
         if name == "PostModelRequest" {
             return self.view(); // Usage is diagnostic, not completion evidence.

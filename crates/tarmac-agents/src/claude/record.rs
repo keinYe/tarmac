@@ -14,12 +14,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use tarmac_proto::{Provider, RateLimitSource, RateLimits, RateWindow, TokenUsage};
+use tarmac_proto::{
+    ContextUsage, Provider, RateLimitSource, RateLimits, RateWindow, ReasoningEffort, TokenUsage,
+};
 
 use super::{config_dir, resolve};
 use crate::usage::history::{HistorySource, UsageCounts};
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
-use crate::{AgentEnv, Payload, UsageContext};
+use crate::{
+    AgentEnv, Payload, SessionMetadata, UsageContext, context_from_counts, parse_reasoning_effort,
+};
 
 const AGENTS_TIMEOUT: Duration = Duration::from_secs(2);
 const AGENTS_BYTES: u64 = 1024 * 1024;
@@ -313,6 +317,93 @@ pub(super) fn snapshot_limits(
     })
 }
 
+fn non_empty_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn effort_from_map(map: &Map<String, Value>) -> Option<ReasoningEffort> {
+    for key in [
+        "reasoning_effort",
+        "reasoningEffort",
+        "effort",
+        "effort_level",
+        "effortLevel",
+        "thinking_effort",
+    ] {
+        if let Some(effort) = non_empty_str(map, key).and_then(parse_reasoning_effort) {
+            return Some(effort);
+        }
+    }
+    None
+}
+
+fn safe_u64(value: Option<&Value>) -> Option<u64> {
+    safe_integer(value?).and_then(|number| u64::try_from(number).ok())
+}
+
+/// Extracts optional model, reasoning effort and context window usage from a Claude statusLine
+/// snapshot. Missing or unrecognised fields stay `None` rather than guessing.
+pub(super) fn snapshot_meta(data: &Map<String, Value>) -> Option<SessionMetadata> {
+    let model_obj = data.get("model").and_then(Value::as_object);
+    let model = model_obj
+        .and_then(|m| non_empty_str(m, "display_name").or_else(|| non_empty_str(m, "id")))
+        .or_else(|| non_empty_str(data, "model"))
+        .map(str::to_owned);
+    let reasoning_effort = effort_from_map(data).or_else(|| model_obj.and_then(effort_from_map));
+    let context = data
+        .get("context_window")
+        .and_then(Value::as_object)
+        .and_then(parse_context_window);
+    (model.is_some() || reasoning_effort.is_some() || context.is_some()).then_some(
+        SessionMetadata {
+            model,
+            reasoning_effort,
+            context,
+        },
+    )
+}
+
+fn parse_context_window(window: &Map<String, Value>) -> Option<ContextUsage> {
+    let limit = safe_u64(window.get("context_window_size"))
+        .or_else(|| safe_u64(window.get("limit_tokens")))
+        .filter(|&limit| limit > 0);
+    let used_percent = window
+        .get("used_percentage")
+        .or_else(|| window.get("used_percent"))
+        .and_then(Value::as_f64)
+        .filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct));
+
+    let current_used = window
+        .get("current_usage")
+        .and_then(Value::as_object)
+        .and_then(|usage| {
+            let has_any = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .iter()
+            .any(|key| usage.get(*key).is_some_and(|v| !v.is_null()));
+            if !has_any {
+                return None;
+            }
+            let input = safe_u64(usage.get("input_tokens")).unwrap_or(0);
+            let cache_write = safe_u64(usage.get("cache_creation_input_tokens")).unwrap_or(0);
+            let cache_read = safe_u64(usage.get("cache_read_input_tokens")).unwrap_or(0);
+            add(add(input, cache_write).ok()?, cache_read).ok()
+        })
+        .or_else(|| safe_u64(window.get("used_tokens")));
+
+    let used_tokens = current_used.or_else(|| match (limit, used_percent) {
+        (Some(limit), Some(pct)) => Some(((pct / 100.0) * limit as f64).round() as u64),
+        _ => None,
+    })?;
+    Some(context_from_counts(used_tokens, limit, used_percent))
+}
+
 /// A JavaScript safe integer (`2000000000.0` included, as JSON numbers are doubles there).
 fn safe_integer(value: &Value) -> Option<i64> {
     let number = match value.as_i64() {
@@ -389,6 +480,9 @@ pub(super) struct TranscriptReader {
 struct State {
     session_id: Option<String>,
     messages: HashMap<String, UsageCounts>,
+    latest_context_used: Option<u64>,
+    latest_model: Option<String>,
+    latest_effort: Option<ReasoningEffort>,
     /// Sticky until the file is replaced or truncated.
     failure: Option<String>,
 }
@@ -437,6 +531,23 @@ impl State {
         };
         self.identify(session)?;
         self.messages.insert(id.to_owned(), counts);
+        // Claude Code writes API errors as `<synthetic>` assistant rows with zero usage; they
+        // say nothing about the conversation's model, effort or context.
+        let message = row.get("message").and_then(Value::as_object);
+        let synthetic = row.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
+            || message.and_then(|m| non_empty_str(m, "model")) == Some("<synthetic>");
+        if synthetic {
+            return Ok(());
+        }
+        self.latest_context_used = Some(counts.input);
+        if let Some(message) = message {
+            if let Some(model) = non_empty_str(message, "model") {
+                self.latest_model = Some(model.to_owned());
+            }
+            if let Some(effort) = effort_from_map(message).or_else(|| effort_from_map(&row)) {
+                self.latest_effort = Some(effort);
+            }
+        }
         Ok(())
     }
 
@@ -544,6 +655,9 @@ impl UsageReader for TranscriptReader {
             .quota_cache
             .as_deref()
             .and_then(|cache| cached_limits(cache, &session_id, self.tail.file()));
+        let context = state
+            .latest_context_used
+            .map(|used| context_from_counts(used, None, None));
         Ok(Some(TokenUsage {
             provider: Provider::Claude,
             agent_session_id: session_id,
@@ -555,6 +669,7 @@ impl UsageReader for TranscriptReader {
             total_tokens: totals.total()?,
             scope: None,
             rate_limits,
+            context,
         }))
     }
 
@@ -566,6 +681,17 @@ impl UsageReader for TranscriptReader {
         }
         let root = account_of(file)?;
         HistorySource::new(Provider::Claude, Path::new(&root), file, session)
+    }
+
+    fn session_meta(&self) -> SessionMetadata {
+        SessionMetadata {
+            model: self.state.latest_model.clone(),
+            reasoning_effort: self.state.latest_effort,
+            context: self
+                .state
+                .latest_context_used
+                .map(|used| context_from_counts(used, None, None)),
+        }
     }
 }
 

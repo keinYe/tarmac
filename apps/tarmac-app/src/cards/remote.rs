@@ -12,7 +12,7 @@ use crate::remote::config::{HostConfig, HostDraft, valid_draft};
 use crate::remote::first_connect::{ProbeResult, ProbeStatus};
 use crate::remote::hosts::CheckResult;
 use crate::remote::push::PushPlan;
-use crate::theme;
+use crate::theme::{self, ThemePalette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogField {
@@ -243,7 +243,11 @@ pub struct RemoveHostPromptState {
     pub error: Option<String>,
 }
 
-pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppView>) -> AnyElement {
+pub fn render_host_dialog(
+    dialog: &HostDialogState,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> AnyElement {
     let title = if dialog.editing_id.is_some() {
         "编辑远程主机"
     } else {
@@ -261,6 +265,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 "例如 workstation",
                 false,
                 dialog.active_field == DialogField::Name,
+                palette,
                 cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::Name, cx)),
             ))
             .child(input_row(
@@ -270,6 +275,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 "IP、域名或 ~/.ssh/config 别名",
                 false,
                 dialog.active_field == DialogField::Address,
+                palette,
                 cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::Address, cx)),
             ))
             .child(input_row(
@@ -279,6 +285,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 "留空使用默认用户",
                 false,
                 dialog.active_field == DialogField::User,
+                palette,
                 cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::User, cx)),
             ))
             .child(input_row(
@@ -288,6 +295,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 "22",
                 false,
                 dialog.active_field == DialogField::Port,
+                palette,
                 cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::Port, cx)),
             ))
             .child(input_row(
@@ -297,6 +305,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 "留空使用 ~/.local/share/tarmac/<版本>/tarmac bridge",
                 false,
                 dialog.active_field == DialogField::Command,
+                palette,
                 cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::Command, cx)),
             ))
             .child(div().flex().child(super::secondary_button(
@@ -306,6 +315,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 } else {
                     "SSH 压缩：关闭"
                 },
+                palette,
                 cx.listener(|this, _, _, cx| this.toggle_host_ssh_compression(cx)),
             )));
     } else {
@@ -323,36 +333,36 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(theme::color(theme::BG))
+                    .p(px(9.0))
+                    .rounded(px(9.0))
+                    .bg(palette.surface_2)
                     .border_1()
-                    .border_color(theme::color(if probe.status == ProbeStatus::Changed {
-                        theme::APPROVAL
+                    .border_color(if probe.status == ProbeStatus::Changed {
+                        palette.sys_red
                     } else {
-                        theme::LINE
-                    }))
+                        palette.hairline
+                    })
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(theme::color(if probe.status == ProbeStatus::Changed {
-                                theme::APPROVAL
+                            .text_color(if probe.status == ProbeStatus::Changed {
+                                palette.sys_red
                             } else {
-                                theme::DIM
-                            }))
+                                palette.text_secondary
+                            })
                             .child(status_line),
                     )
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
                             .text_size(px(11.0))
-                            .text_color(theme::color(theme::TEXT))
+                            .text_color(palette.text_primary)
                             .child(format!("{} {}", probe.key.key_type, probe.key.fingerprint)),
                     )
             }
             None => div()
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::DIM))
+                .text_color(palette.text_secondary)
                 .child(if dialog.probing {
                     "正在获取主机公钥指纹…"
                 } else {
@@ -366,6 +376,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
             "仅本次部署公钥使用，不保存、不写入日志",
             true,
             dialog.active_field == DialogField::Password,
+            palette,
             cx.listener(|this, _, _, cx| this.set_host_dialog_field(DialogField::Password, cx)),
         ));
     }
@@ -375,28 +386,23 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
             .flex()
             .flex_col()
             .gap(px(3.0))
-            .p(px(8.0))
-            .rounded(px(6.0))
-            .bg(theme::color(theme::BG))
+            .p(px(9.0))
+            .rounded(px(9.0))
+            .bg(palette.surface_2)
             .border_1()
-            .border_color(theme::color(theme::LINE));
+            .border_color(palette.hairline);
         for step in &res.steps {
             let mark = if step.ok { "✓" } else { "✗" };
             let col = if step.ok {
-                theme::WAITING
+                palette.sys_green
             } else {
-                theme::APPROVAL
+                palette.sys_red
             };
             let mut text = format!("{mark} {}", step.label);
             if let Some(detail) = &step.detail {
                 text.push_str(&format!(" — {detail}"));
             }
-            steps_box = steps_box.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme::color(col))
-                    .child(text),
-            );
+            steps_box = steps_box.child(div().text_size(px(11.0)).text_color(col).child(text));
         }
         content = content.child(steps_box);
     }
@@ -405,7 +411,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
         content = content.child(
             div()
                 .text_size(px(11.5))
-                .text_color(theme::color(theme::APPROVAL))
+                .text_color(palette.sys_red)
                 .child(err.clone()),
         );
     }
@@ -414,6 +420,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
     actions = actions.child(super::secondary_button(
         "host-dlg-cancel",
         "取消",
+        palette,
         cx.listener(|this, _, _, cx| this.close_host_dialog(cx)),
     ));
 
@@ -421,12 +428,14 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
         actions = actions.child(super::secondary_button(
             "host-dlg-back",
             "返回",
+            palette,
             cx.listener(|this, _, _, cx| this.leave_first_connect_step(cx)),
         ));
         if dialog.probe.is_some() && !dialog.deploying {
             actions = actions.child(super::primary_button(
                 "host-dlg-deploy",
                 "接受指纹并部署密钥",
+                palette,
                 cx.listener(|this, _, _, cx| this.submit_first_connect(cx)),
             ));
         }
@@ -436,6 +445,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 actions = actions.child(super::secondary_button(
                     "host-dlg-first-connect",
                     "首次连接（密码部署密钥）",
+                    palette,
                     cx.listener(|this, _, _, cx| this.enter_first_connect_step(cx)),
                 ));
             }
@@ -443,6 +453,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
                 actions = actions.child(super::primary_button(
                     "host-dlg-save",
                     "保存主机",
+                    palette,
                     cx.listener(|this, _, _, cx| this.save_host_dialog(cx)),
                 ));
             }
@@ -451,6 +462,7 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
             actions = actions.child(super::primary_button(
                 "host-dlg-check",
                 "连接并检查",
+                palette,
                 cx.listener(|this, _, _, cx| this.check_host_dialog(cx)),
             ));
         }
@@ -466,10 +478,15 @@ pub fn render_host_dialog(dialog: &HostDialogState, cx: &mut Context<TarmacAppVi
             .child(content)
             .child(actions)
             .into_any_element(),
+        palette,
     )
 }
 
-pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppView>) -> AnyElement {
+pub fn render_push_prompt(
+    prompt: &PushPromptState,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> AnyElement {
     let mut body = div().flex().flex_col().gap(px(8.0));
     let ver_desc = prompt
         .remote_version
@@ -479,7 +496,7 @@ pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppVi
     body = body.child(
         div()
             .text_size(px(12.0))
-            .text_color(theme::color(theme::DIM))
+            .text_color(palette.text_secondary)
             .child(format!(
                 "目标主机：{}（{}） · {}",
                 prompt.host_name, prompt.address, ver_desc
@@ -492,14 +509,14 @@ pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppVi
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .bg(theme::color(theme::BG))
+                .p(px(9.0))
+                .rounded(px(9.0))
+                .bg(palette.surface_2)
                 .border_1()
-                .border_color(theme::color(theme::LINE))
+                .border_color(palette.hairline)
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.0))
-                .text_color(theme::color(theme::TEXT))
+                .text_color(palette.text_primary)
                 .child(format!("目标路径：{}", plan.remote_binary))
                 .child(format!(
                     "版本：{} · 大小：{} KiB",
@@ -512,7 +529,7 @@ pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppVi
         body = body.child(
             div()
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::FAINT))
+                .text_color(palette.text_tertiary)
                 .child("正在准备本地 Linux x64 二进制校验信息…"),
         );
     }
@@ -521,7 +538,7 @@ pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppVi
         body = body.child(
             div()
                 .text_size(px(11.5))
-                .text_color(theme::color(theme::APPROVAL))
+                .text_color(palette.sys_red)
                 .child(err.clone()),
         );
     }
@@ -534,12 +551,14 @@ pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppVi
         } else {
             "取消"
         },
+        palette,
         cx.listener(|this, _, _, cx| this.cancel_push_prompt(cx)),
     ));
     if prompt.plan.is_some() && !prompt.in_progress {
         actions = actions.child(super::primary_button(
             "push-confirm",
             "确认推送并重连",
+            palette,
             cx.listener(|this, _, _, cx| this.confirm_push_prompt(cx)),
         ));
     }
@@ -554,17 +573,19 @@ pub fn render_push_prompt(prompt: &PushPromptState, cx: &mut Context<TarmacAppVi
             .child(body)
             .child(actions)
             .into_any_element(),
+        palette,
     )
 }
 
 pub fn render_remove_host_prompt(
     prompt: &RemoveHostPromptState,
+    palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let mut body = div().flex().flex_col().gap(px(8.0)).child(
         div()
             .text_size(px(12.0))
-            .text_color(theme::color(theme::DIM))
+            .text_color(palette.text_secondary)
             .child(format!(
                 "移除主机「{}（{}）」不会结束对方正在运行的会话。",
                 prompt.host_name, prompt.address
@@ -583,7 +604,7 @@ pub fn render_remove_host_prompt(
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_remove_revoke_key(cx)))
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::TEXT))
+                .text_color(palette.text_primary)
                 .child(format!(
                     "{mark} 同时删除对方 authorized_keys 中的 Tarmac 公钥"
                 )),
@@ -594,7 +615,7 @@ pub fn render_remove_host_prompt(
         body = body.child(
             div()
                 .text_size(px(11.5))
-                .text_color(theme::color(theme::APPROVAL))
+                .text_color(palette.sys_red)
                 .child(err.clone()),
         );
     }
@@ -603,12 +624,14 @@ pub fn render_remove_host_prompt(
     actions = actions.child(super::secondary_button(
         "remove-host-cancel",
         "取消",
+        palette,
         cx.listener(|this, _, _, cx| this.cancel_remove_host(cx)),
     ));
     if !prompt.in_progress {
         actions = actions.child(super::primary_button(
             "remove-host-confirm",
             "确认移除",
+            palette,
             cx.listener(|this, _, _, cx| this.confirm_remove_host(cx)),
         ));
     }
@@ -623,6 +646,7 @@ pub fn render_remove_host_prompt(
             .child(body)
             .child(actions)
             .into_any_element(),
+        palette,
     )
 }
 
@@ -634,6 +658,7 @@ fn input_row(
     placeholder: &'static str,
     masked: bool,
     active: bool,
+    palette: &ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let display = if value.is_empty() {
@@ -654,30 +679,30 @@ fn input_row(
             div()
                 .w(px(78.0))
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::DIM))
+                .text_color(palette.text_secondary)
                 .child(label),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(5.0))
-                .bg(theme::color(theme::BG))
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .bg(palette.surface_2)
                 .border_1()
-                .border_color(theme::color(if active {
-                    theme::ACCENT
+                .border_color(if active {
+                    palette.sys_blue
                 } else {
-                    theme::LINE
-                }))
+                    palette.hairline_strong
+                })
                 .font_family(theme::FONT_MONO)
                 .text_size(px(12.0))
-                .text_color(theme::color(if value.is_empty() {
-                    theme::FAINT
+                .text_color(if value.is_empty() {
+                    palette.text_tertiary
                 } else {
-                    theme::TEXT
-                }))
+                    palette.text_primary
+                })
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .child(display),

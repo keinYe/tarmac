@@ -261,6 +261,8 @@ mod tests {
                 reason: None,
                 turn_id: None,
                 pending_tools: Vec::new(),
+                model: None,
+                reasoning_effort: None,
             }),
             hooks: HookHealth {
                 configured: false,

@@ -168,6 +168,15 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
             "f9",
             json!({"type": "fs-delete", "root": work_str, "path": "..", "mode": "permanent"}),
         ),
+        ("f10", json!({"type": "desktop-register"})),
+        (
+            "f11",
+            json!({"type": "git-log", "root": work_str, "allBranches": true}),
+        ),
+        (
+            "f12",
+            json!({"type": "git-show", "root": work_str, "hash": "--all"}),
+        ),
     ];
     let mut replies = Vec::new();
     for (id, body) in requests {
@@ -200,6 +209,12 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
     assert!(!work_dir.join("notes.md").exists(), "deleted permanently");
     assert_eq!(replies[8]["ok"], false, "{}", replies[8]);
     assert!(work_dir.exists(), "the project root is never deleted");
+    assert_eq!(replies[9]["ok"], true, "{}", replies[9]);
+    assert_eq!(replies[9]["value"]["gitHistoryVersion"], 1);
+    assert_eq!(replies[10]["ok"], true, "{}", replies[10]);
+    assert_eq!(replies[10]["value"]["available"], false);
+    assert_eq!(replies[11]["ok"], false, "{}", replies[11]);
+    assert_eq!(replies[11]["error"], "bad-path");
 
     // Shutdown detached daemon cleanly so no stray process remains after test.
     writeln!(

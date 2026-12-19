@@ -1,7 +1,9 @@
 //! Titlebar usage/quota and system stats models (ported from `apps/desktop/src/panels.ts`
 //! & `panels.test.ts`).
 
-use tarmac_proto::{Provider, RateLimitSource, RateWindow, SessionInfo, SystemSample, UsageScope};
+use tarmac_proto::{
+    ContextUsage, Provider, RateLimitSource, RateWindow, SessionInfo, SystemSample, UsageScope,
+};
 use tarmac_sys::env::TitlebarStyle;
 
 use crate::time::{format_clock, format_datetime};
@@ -35,40 +37,101 @@ pub struct QuotaWindowView {
     pub tone: Tone,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextModel {
+    pub used_tokens: u64,
+    pub limit_tokens: Option<u64>,
+    pub used_percent: Option<f64>,
+    pub used_label: String,
+    pub limit_label: Option<String>,
+    pub remain_label: Option<String>,
+    pub compact_pill: String,
+    pub warn_compact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TokenUsageView {
     pub label: String,
     pub detail: String,
     pub available: bool,
+    pub compact_total: String,
+    pub observed: bool,
+    pub total_tokens: u64,
+    pub non_cached_input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_hit_percent: Option<f64>,
+    pub context: Option<ContextModel>,
     pub windows: Vec<QuotaWindowView>,
+    pub rate_source_label: Option<&'static str>,
+    pub rate_observed_at: Option<String>,
     pub limits: Option<String>,
     pub limits_detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SystemModel {
     pub clock: Option<String>,
     pub cpu: Option<String>,
+    pub cpu_percent: Option<u64>,
     pub cpu_tone: Option<Tone>,
     pub mem: String,
+    pub mem_percent: u64,
+    pub mem_used_gib: f64,
+    pub mem_total_gib: f64,
+    pub cores: u32,
     pub mem_tone: Option<Tone>,
     pub net: Option<String>,
+    pub net_down: Option<String>,
+    pub net_up: Option<String>,
     pub detail: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatsVisibility {
+    pub show_context: bool,
+    pub show_tokens: bool,
+    pub show_quota: bool,
     pub show_cpu: bool,
     pub show_mem: bool,
     pub show_net: bool,
 }
 
-/// Width hiding rules matching `style.css` media queries (`1180`, `1000`, `880`).
+/// Width hiding rules matching `style.css` / Apple titlebar progressive hiding.
 pub fn visible_stats(width_px: f32) -> StatsVisibility {
     StatsVisibility {
+        show_context: width_px > 660.0,
+        show_tokens: width_px > 760.0,
+        show_quota: width_px > 920.0,
         show_cpu: width_px > 880.0,
         show_mem: width_px > 1000.0,
         show_net: width_px > 1180.0,
+    }
+}
+
+pub fn build_context_model(ctx: &ContextUsage) -> ContextModel {
+    let limit = ctx.limit_tokens.filter(|&l| l > 0);
+    let pct = ctx
+        .used_percent
+        .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))
+        .or_else(|| limit.map(|l| ((ctx.used_tokens as f64 / l as f64) * 100.0).clamp(0.0, 100.0)));
+    let used_label = format_compact_tokens(ctx.used_tokens);
+    let limit_label = limit.map(format_compact_tokens);
+    let remain_label = limit.map(|l| format_compact_tokens(l.saturating_sub(ctx.used_tokens)));
+    let compact_pill = match pct {
+        Some(p) => format!("{}%", p.round() as u64),
+        None => used_label.clone(),
+    };
+    ContextModel {
+        used_tokens: ctx.used_tokens,
+        limit_tokens: limit,
+        used_percent: pct,
+        used_label,
+        limit_label,
+        remain_label,
+        compact_pill,
+        warn_compact: pct.is_some_and(|p| p >= 85.0),
     }
 }
 
@@ -82,7 +145,7 @@ fn load_tone(percent: u64) -> Option<Tone> {
     }
 }
 
-fn format_compact_tokens(n: u64) -> String {
+pub fn format_compact_tokens(n: u64) -> String {
     if n < 1_000 {
         return n.to_string();
     }
@@ -101,7 +164,7 @@ fn format_compact_tokens(n: u64) -> String {
     }
 }
 
-fn format_grouped(mut n: u64) -> String {
+pub fn format_grouped(mut n: u64) -> String {
     let mut parts = Vec::new();
     while n >= 1_000 {
         parts.push(format!("{:03}", n % 1_000));
@@ -206,7 +269,18 @@ pub fn token_usage_model(
                 .clone()
                 .unwrap_or_else(|| "等待当前会话的用量数据".to_owned()),
             available: false,
+            compact_total: "—".to_owned(),
+            observed: false,
+            total_tokens: 0,
+            non_cached_input_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 0,
+            cache_hit_percent: None,
+            context: None,
             windows: Vec::new(),
+            rate_source_label: None,
+            rate_observed_at: None,
             limits: None,
             limits_detail: None,
         });
@@ -218,6 +292,14 @@ pub fn token_usage_model(
         "Token {compact}{}",
         if observed { "（接入后）" } else { "" }
     );
+    let cached_total = usage
+        .cache_read_tokens
+        .saturating_add(usage.cache_write_tokens);
+    let non_cached_input_tokens = usage.input_tokens.saturating_sub(cached_total);
+    let cache_hit_percent = (usage.input_tokens > 0).then(|| {
+        ((usage.cache_read_tokens as f64 / usage.input_tokens as f64) * 100.0).clamp(0.0, 100.0)
+    });
+    let context = usage.context.as_ref().map(build_context_model);
     let detail = [
         format!(
             "{}：{} tokens",
@@ -237,6 +319,8 @@ pub fn token_usage_model(
 
     let mut windows_out = Vec::new();
     let mut detail_lines = Vec::new();
+    let mut rate_source_label = None;
+    let mut rate_observed_at = None;
     if let Some(limits) = &usage.rate_limits {
         let valid_windows: Vec<&RateWindow> = limits
             .windows
@@ -250,13 +334,14 @@ pub fn token_usage_model(
             .collect();
 
         if !valid_windows.is_empty() {
-            detail_lines.push(match limits.source {
-                Some(RateLimitSource::Account) => "账户配额（来自账户接口）".to_owned(),
-                Some(RateLimitSource::Shared) => {
-                    "账户配额（同一账户其他会话记录的快照）".to_owned()
-                }
-                None => "账户配额（当前会话记录的快照）".to_owned(),
-            });
+            let source_label = match limits.source {
+                Some(RateLimitSource::Account) => "账户配额（来自账户接口）",
+                Some(RateLimitSource::Shared) => "账户配额（同一账户其他会话记录的快照）",
+                None => "账户配额（当前会话记录的快照）",
+            };
+            rate_source_label = Some(source_label);
+            rate_observed_at = Some(limits.observed_at.clone());
+            detail_lines.push(source_label.to_owned());
             for w in valid_windows {
                 let period = window_period(w);
                 let pct = w.used_percent.round() as u64;
@@ -303,7 +388,18 @@ pub fn token_usage_model(
         label,
         detail,
         available: true,
+        compact_total: compact,
+        observed,
+        total_tokens: usage.total_tokens,
+        non_cached_input_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        output_tokens: usage.output_tokens,
+        cache_hit_percent,
+        context,
         windows: windows_out,
+        rate_source_label,
+        rate_observed_at,
         limits: Some(limits_str),
         limits_detail: Some(limits_detail),
     })
@@ -376,14 +472,21 @@ pub fn system_model(previous: Option<&SystemSample>, sample: &SystemSample) -> S
     SystemModel {
         clock,
         cpu: cpu_percent.map(|p| format!("{p:>3}%")),
+        cpu_percent,
         cpu_tone: cpu_percent.and_then(load_tone),
         mem: format!(
             "{:.1}/{:.1}G",
             used as f64 / GIB,
             sample.mem_total as f64 / GIB
         ),
+        mem_percent,
+        mem_used_gib: used as f64 / GIB,
+        mem_total_gib: sample.mem_total as f64 / GIB,
+        cores: sample.cores,
         mem_tone: load_tone(mem_percent),
         net: net_rates.map(|(down, up)| format!("↓{} ↑{}", format_rate(down), format_rate(up))),
+        net_down: net_rates.map(|(down, _)| format_rate(down).trim().to_owned()),
+        net_up: net_rates.map(|(_, up)| format_rate(up).trim().to_owned()),
         detail: detail.join("\n"),
     }
 }
@@ -455,6 +558,7 @@ mod tests {
             total_tokens: 1_234_567,
             scope: None,
             rate_limits: None,
+            context: None,
         };
         let model = token_usage_model(Some(&info_with_usage(Some(usage.clone()))), 0, 0).unwrap();
         assert_eq!(model.label, "Token 1.2M");
@@ -475,6 +579,8 @@ mod tests {
             reason: None,
             turn_id: None,
             pending_tools: Vec::new(),
+            model: None,
+            reasoning_effort: None,
         });
         assert!(token_usage_model(Some(&foreign_sess), 0, 0).is_none());
 
@@ -521,6 +627,7 @@ mod tests {
                         },
                     ],
                 }),
+                context: None,
             }))
         };
         let km = token_usage_model(Some(&kimi), now, 0).unwrap();
@@ -620,5 +727,37 @@ mod tests {
             TitlebarStyle::MacOsTrafficLights,
             false
         ));
+    }
+
+    #[test]
+    fn context_model_handles_known_limit_warning_and_unknown_limit_fallback() {
+        let with_limit = build_context_model(&ContextUsage {
+            used_tokens: 176_000,
+            limit_tokens: Some(200_000),
+            used_percent: None,
+        });
+        assert_eq!(with_limit.compact_pill, "88%");
+        assert!(with_limit.warn_compact);
+        assert_eq!(with_limit.limit_label.as_deref(), Some("200K"));
+        assert_eq!(with_limit.remain_label.as_deref(), Some("24K"));
+
+        let unknown_limit = build_context_model(&ContextUsage {
+            used_tokens: 14_304,
+            limit_tokens: None,
+            used_percent: None,
+        });
+        assert_eq!(unknown_limit.used_percent, None);
+        assert_eq!(unknown_limit.compact_pill, "14.3K");
+        assert!(!unknown_limit.warn_compact);
+
+        let narrow = visible_stats(700.0);
+        assert!(narrow.show_context);
+        assert!(!narrow.show_tokens);
+        assert!(!narrow.show_quota);
+        assert!(!narrow.show_cpu);
+
+        let wide = visible_stats(1280.0);
+        assert!(wide.show_context && wide.show_tokens && wide.show_quota);
+        assert!(wide.show_cpu && wide.show_mem && wide.show_net);
     }
 }

@@ -194,6 +194,8 @@ fn root_of(request: &Request) -> Option<&str> {
         | Request::FsWatch { root, .. }
         | Request::GitStatus { root }
         | Request::GitDiff { root, .. }
+        | Request::GitLog { root, .. }
+        | Request::GitShow { root, .. }
         | Request::FsSearch { root, .. }
         | Request::FsIndex { root } => Some(root),
         _ => None,

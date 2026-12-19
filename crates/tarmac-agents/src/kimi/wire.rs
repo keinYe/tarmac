@@ -10,9 +10,9 @@ use serde_json::{Map, Value};
 use tarmac_proto::{Provider, TokenUsage};
 
 use super::{SAFE_INTEGER, kimi_home};
-use crate::AgentEnv;
 use crate::usage::history::{HistorySource, UsageCounts};
 use crate::usage::{JsonlTail, TurnEnd, UsageError, UsageReader, add, count};
+use crate::{AgentEnv, SessionMetadata, context_from_counts};
 
 /// At most this many turn ends are remembered; the oldest is dropped first.
 const TURN_ENDS: usize = 32;
@@ -59,6 +59,8 @@ pub fn transcript(session_id: &str, env: &AgentEnv) -> Option<PathBuf> {
 #[derive(Debug, Default)]
 struct State {
     totals: Option<UsageCounts>,
+    latest_context_used: Option<u64>,
+    latest_model: Option<String>,
     turn_ends: VecDeque<(u64, TurnEnd)>,
     /// A failure stays until the file is replaced (v3 `failure`).
     failure: Option<Failure>,
@@ -158,6 +160,23 @@ impl State {
         };
         sum.total()?;
         self.totals = Some(sum);
+        // Totals count every request; the current context and model are the main agent's only,
+        // like `turn_ended`.
+        if row
+            .get("agentId")
+            .is_some_and(|agent| agent.as_str() != Some("main"))
+        {
+            return Ok(());
+        }
+        self.latest_context_used = Some(counts.input);
+        if let Some(model) = row
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            self.latest_model = Some(model.to_owned());
+        }
         Ok(())
     }
 }
@@ -268,6 +287,9 @@ impl UsageReader for WireReader {
         let (true, Some(totals)) = (polled.caught_up, state.totals) else {
             return Ok(None);
         };
+        let context = state
+            .latest_context_used
+            .map(|used| context_from_counts(used, None, None));
         Ok(Some(TokenUsage {
             provider: Provider::Kimi,
             agent_session_id: self.session_id.clone(),
@@ -279,6 +301,7 @@ impl UsageReader for WireReader {
             total_tokens: totals.total()?,
             scope: None,
             rate_limits: None,
+            context,
         }))
     }
 
@@ -297,6 +320,17 @@ impl UsageReader for WireReader {
             .iter()
             .find(|(known, _)| *known == turn)
             .map(|(_, end)| end.clone())
+    }
+
+    fn session_meta(&self) -> SessionMetadata {
+        SessionMetadata {
+            model: self.state.latest_model.clone(),
+            reasoning_effort: None,
+            context: self
+                .state
+                .latest_context_used
+                .map(|used| context_from_counts(used, None, None)),
+        }
     }
 }
 

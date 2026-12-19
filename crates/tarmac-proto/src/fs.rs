@@ -32,8 +32,13 @@ pub const FS_PATH_MAX_BYTES: usize = 4096;
 pub const FS_CONCURRENCY: usize = 4;
 /// Files in one `git-status` result.
 pub const GIT_STATUS_MAX_FILES: usize = 5000;
-/// Bytes of one `git-diff` result.
+/// Bytes of one `git-diff` or `git-show` result.
 pub const GIT_DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Default and maximum commits returned by one `git-log` request.
+pub const GIT_LOG_DEFAULT_LIMIT: u32 = 100;
+pub const GIT_LOG_MAX_LIMIT: u32 = 200;
+/// Total diff bytes of one `git-show` result.
+pub const GIT_SHOW_MAX_BYTES: usize = GIT_DIFF_MAX_BYTES;
 /// Hits of one search, all batches together.
 pub const SEARCH_MAX_HITS: usize = 1000;
 /// Hits in one `fs-search-hits` event.
@@ -226,6 +231,86 @@ pub struct GitDiffResult {
     pub truncated: bool,
 }
 
+/// Kind of a Git decoration ref shown on a commit in `git-log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitRefKind {
+    Head,
+    Branch,
+    Remote,
+    Tag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitRef {
+    pub name: String,
+    pub kind: GitRefKind,
+}
+
+/// One commit entry returned by read-only `git-log` (spec section 14.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitSummary {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub refs: Vec<GitCommitRef>,
+    pub author: String,
+    pub timestamp_sec: i64,
+    pub subject: String,
+    pub on_current: bool,
+}
+
+/// `git-log` result; `available` is false without `git` or outside a work tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitLogResult {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub commits: Vec<GitCommitSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+    pub truncated: bool,
+}
+
+/// File change status within a single commit returned by `git-show`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitCommitFileStatus {
+    A,
+    M,
+    D,
+    R,
+}
+
+/// One file diff entry inside a `git-show` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitShowFile {
+    pub path: String,
+    pub status: GitCommitFileStatus,
+    pub added: u32,
+    pub removed: u32,
+    pub diff: String,
+    pub binary: bool,
+    pub truncated: bool,
+}
+
+/// Read-only single commit detail and per-file unified diff returned by `git-show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitShowResult {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub timestamp_sec: i64,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub files: Vec<GitShowFile>,
+    pub truncated: bool,
+}
+
 /// One search hit; `line` and `col` start at 1, `col` and `len` count bytes of `text`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
@@ -316,6 +401,12 @@ fn windows_reserved(segment: &str) -> bool {
 /// `searchId` rule: 1 to [`SEARCH_ID_CHARS`] characters.
 pub fn valid_search_id(id: &str) -> bool {
     (1..=SEARCH_ID_CHARS).contains(&id.chars().count())
+}
+
+/// Git commit hash rule for `git-log.after` and `git-show.hash` (spec section 14.3): 7 to 40 ASCII
+/// hexadecimal characters, preventing option injection.
+pub fn valid_git_hash(hash: &str) -> bool {
+    (7..=40).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -421,5 +512,19 @@ mod tests {
         assert!(valid_search_id("s1"));
         assert!(!valid_search_id(""));
         assert!(!valid_search_id(&"x".repeat(SEARCH_ID_CHARS + 1)));
+    }
+
+    #[test]
+    fn git_hashes_reject_option_injection_and_out_of_range_lengths() {
+        assert!(valid_git_hash("a1b2c3d"));
+        assert!(valid_git_hash(&"0123456789abcdef".repeat(2)));
+        assert!(valid_git_hash(&"a".repeat(40)));
+        assert!(valid_git_hash("ABCDEF0"));
+        assert!(!valid_git_hash("a1b2c3"));
+        assert!(!valid_git_hash(&"a".repeat(41)));
+        assert!(!valid_git_hash("--all"));
+        assert!(!valid_git_hash("-n10000"));
+        assert!(!valid_git_hash("a1b2c3g"));
+        assert!(!valid_git_hash("a1b2c3d..HEAD"));
     }
 }

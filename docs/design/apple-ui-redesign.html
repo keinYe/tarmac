@@ -1,0 +1,2619 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-platform="macos">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tarmac · Apple 风格 UI 与交互重设计原型 v4</title>
+<style>
+/* ==========================================================================
+   Tarmac Apple-Inspired Design System (v4)
+   - 标题栏：Context 圆环 + Token 分段条 + 配额双圆环 + CPU/内存仪表
+   - 终端子栏：当前模型与 4 档推理强度胶囊（缺省优雅降级）
+   - 左栏：多主机会话（项目行悬停提供 Git 历史与文件窗口双入口）+ 统一历史项目
+   - 独立 Git 窗口：左侧 SVG 点线分支提交图，右侧选中提交完整修改内容
+   - 独立文件窗口：不嵌入主窗口，专注文件浏览编辑与工作区变更
+   ========================================================================== */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "MiSans", "PingFang SC", "Ubuntu", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "MiSans", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "SF Mono", "Ubuntu Sans Mono", Menlo, Monaco, Consolas, "MiSans", monospace;
+
+  --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --radius-win: 14px;
+  --radius-card: 12px;
+  --radius-pill: 999px;
+
+  --brand-claude: #e8835f;
+  --brand-codex: #b8c0cc;
+  --brand-kimi: #5ac8fa;
+  --brand-agy: #7d8dff;
+  --brand-shell: #8e95a0;
+}
+
+/* ---------- Apple Dark Theme (macOS Sequoia) ---------- */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --backdrop: radial-gradient(1280px 800px at 14% 8%, #1d2738 0%, #0f1218 46%, #090a0d 100%);
+  --win-bg: #111216;
+  --win-border: rgba(255, 255, 255, 0.13);
+  --win-shadow: 0 36px 90px rgba(0, 0, 0, 0.68), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --win-shadow-float: 0 42px 110px rgba(0, 0, 0, 0.80), 0 0 0 0.5px rgba(255, 255, 255, 0.15);
+
+  --titlebar-bg: rgba(24, 25, 30, 0.88);
+  --sidebar-bg: rgba(22, 23, 28, 0.90);
+  --inspector-bg: rgba(22, 23, 28, 0.92);
+  --terminal-bg: #0d0e12;
+  --surface-1: #1a1c22;
+  --surface-2: #22252d;
+  --surface-3: #2b2f39;
+  --popover-bg: rgba(30, 32, 39, 0.88);
+  --popover-border: rgba(255, 255, 255, 0.14);
+  --popover-shadow: 0 22px 54px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --text-primary: rgba(255, 255, 255, 0.92);
+  --text-secondary: rgba(235, 235, 245, 0.65);
+  --text-tertiary: rgba(235, 235, 245, 0.42);
+  --text-quaternary: rgba(235, 235, 245, 0.24);
+
+  --fill-hover: rgba(255, 255, 255, 0.06);
+  --fill-active: rgba(255, 255, 255, 0.10);
+  --pill-bg: rgba(255, 255, 255, 0.06);
+  --pill-border: rgba(255, 255, 255, 0.08);
+  --ring-track: rgba(255, 255, 255, 0.12);
+
+  --sys-blue: #0a84ff;
+  --sys-blue-soft: rgba(10, 132, 255, 0.18);
+  --sys-teal: #40c8e0;
+  --sys-mint: #32d7c8;
+  --sys-mint-soft: rgba(50, 215, 200, 0.16);
+  --sys-green: #30d158;
+  --sys-green-soft: rgba(48, 209, 88, 0.16);
+  --sys-orange: #ff9f0a;
+  --sys-orange-soft: rgba(255, 159, 10, 0.18);
+  --sys-red: #ff453a;
+  --sys-red-soft: rgba(255, 69, 58, 0.18);
+  --sys-purple: #bf5af2;
+  --sys-purple-soft: rgba(191, 90, 242, 0.18);
+  --sys-indigo: #5e5ce6;
+
+  --heat-0: rgba(255, 255, 255, 0.06);
+  --heat-1: rgba(48, 209, 88, 0.24);
+  --heat-2: rgba(48, 209, 88, 0.48);
+  --heat-3: rgba(48, 209, 88, 0.72);
+  --heat-4: #30d158;
+}
+
+/* ---------- Apple Light Theme (macOS Sequoia) ---------- */
+[data-theme="light"] {
+  color-scheme: light;
+  --backdrop: radial-gradient(1280px 800px at 16% 8%, #dbe6f6 0%, #e9edf4 48%, #dfe3eb 100%);
+  --win-bg: #f5f5f7;
+  --win-border: rgba(0, 0, 0, 0.12);
+  --win-shadow: 0 32px 80px rgba(15, 23, 42, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --win-shadow-float: 0 38px 96px rgba(15, 23, 42, 0.26), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+
+  --titlebar-bg: rgba(246, 246, 248, 0.90);
+  --sidebar-bg: rgba(238, 239, 243, 0.90);
+  --inspector-bg: rgba(244, 245, 248, 0.94);
+  --terminal-bg: #15171c;
+  --surface-1: #ffffff;
+  --surface-2: #f2f3f7;
+  --surface-3: #e7e8ee;
+  --popover-bg: rgba(255, 255, 255, 0.90);
+  --popover-border: rgba(0, 0, 0, 0.10);
+  --popover-shadow: 0 20px 48px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --hairline: rgba(0, 0, 0, 0.08);
+  --hairline-strong: rgba(0, 0, 0, 0.14);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+
+  --text-primary: rgba(0, 0, 0, 0.88);
+  --text-secondary: rgba(60, 60, 67, 0.68);
+  --text-tertiary: rgba(60, 60, 67, 0.44);
+  --text-quaternary: rgba(60, 60, 67, 0.24);
+
+  --fill-hover: rgba(0, 0, 0, 0.045);
+  --fill-active: rgba(0, 0, 0, 0.08);
+  --pill-bg: rgba(0, 0, 0, 0.045);
+  --pill-border: rgba(0, 0, 0, 0.07);
+  --ring-track: rgba(0, 0, 0, 0.10);
+
+  --sys-blue: #007aff;
+  --sys-blue-soft: rgba(0, 122, 255, 0.14);
+  --sys-teal: #0099bc;
+  --sys-mint: #00a99d;
+  --sys-mint-soft: rgba(0, 169, 157, 0.14);
+  --sys-green: #28cd41;
+  --sys-green-soft: rgba(40, 205, 65, 0.14);
+  --sys-orange: #ff9500;
+  --sys-orange-soft: rgba(255, 149, 0, 0.14);
+  --sys-red: #ff3b30;
+  --sys-red-soft: rgba(255, 59, 48, 0.14);
+  --sys-purple: #af52de;
+  --sys-purple-soft: rgba(175, 82, 222, 0.14);
+  --sys-indigo: #5856d6;
+
+  --brand-codex: #4b5563;
+
+  --heat-0: rgba(0, 0, 0, 0.06);
+  --heat-1: rgba(40, 205, 65, 0.24);
+  --heat-2: rgba(40, 205, 65, 0.48);
+  --heat-3: rgba(40, 205, 65, 0.74);
+  --heat-4: #22b13a;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  width: 100%; height: 100%; margin: 0; padding: 0;
+  font-family: var(--font-ui); font-size: 13px; line-height: 1.45;
+  color: var(--text-primary); -webkit-font-smoothing: antialiased;
+}
+body { display: flex; flex-direction: column; background: var(--backdrop); overflow: hidden; transition: background 0.3s, color 0.25s; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; }
+[hidden] { display: none !important; }
+
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--text-quaternary); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
+
+/* ==========================================================================
+   Prototype Top Showcase Control Bar
+   ========================================================================== */
+.proto-bar {
+  flex: none; height: 46px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 0 18px; background: var(--titlebar-bg); backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%); border-bottom: 1px solid var(--hairline);
+  z-index: 90; user-select: none;
+}
+.proto-left, .proto-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.proto-badge {
+  display: inline-flex; align-items: center; padding: 3px 9px; border-radius: var(--radius-pill);
+  background: var(--sys-blue-soft); color: var(--sys-blue); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+}
+.proto-hint { color: var(--text-tertiary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proto-seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--pill-bg); border: 1px solid var(--hairline); }
+.proto-seg button { padding: 4px 10px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--text-secondary); white-space: nowrap; }
+.proto-seg button:hover { color: var(--text-primary); }
+.proto-seg button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 4px rgba(0,0,0,0.16), 0 0 0 0.5px var(--hairline-strong); }
+.proto-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 7px;
+  background: var(--pill-bg); border: 1px solid var(--hairline); color: var(--text-secondary);
+  font-size: 12px; font-weight: 500; white-space: nowrap; transition: all 0.15s;
+}
+.proto-chip:hover { background: var(--fill-active); color: var(--text-primary); }
+.proto-chip.on { background: var(--sys-blue-soft); border-color: rgba(10, 132, 255, 0.36); color: var(--sys-blue); }
+
+/* ==========================================================================
+   Desktop Stage & Main Window
+   ========================================================================== */
+.stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px 20px 20px; overflow: hidden; }
+.window {
+  position: relative; width: 100%; max-width: 1480px; height: 100%; display: flex; flex-direction: column;
+  background: var(--win-bg); border: 1px solid var(--win-border); border-radius: var(--radius-win);
+  box-shadow: var(--win-shadow); overflow: hidden; z-index: 10;
+}
+
+/* ==========================================================================
+   Titlebar
+   ========================================================================== */
+.titlebar {
+  position: relative; flex: none; height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 12px 0 14px; background: var(--titlebar-bg); backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%); border-bottom: 1px solid var(--hairline);
+  box-shadow: var(--specular); user-select: none; z-index: 30;
+}
+.tb-left, .tb-right { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.tb-left { flex: 1 1 auto; }
+.tb-right { flex: 0 0 auto; }
+
+.traffic-lights { display: flex; align-items: center; gap: 8px; margin-right: 4px; flex: none; }
+[data-platform="winlinux"] .traffic-lights { display: none; }
+.tl { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.18); }
+.tl.close { background: #ff5f57; } .tl.min { background: #febc2e; } .tl.max { background: #28c840; }
+.tl-btn {
+  width: 12px; height: 12px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 8px; font-weight: 700; color: transparent; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.18); transition: color 0.12s;
+}
+.traffic-lights:hover .tl-btn { color: rgba(0,0,0,0.62); }
+.tl-btn.close { background: #ff5f57; } .tl-btn.min { background: #febc2e; } .tl-btn.max { background: #28c840; }
+
+.win-controls { display: none; align-items: center; height: 100%; margin-left: 4px; margin-right: -12px; }
+[data-platform="winlinux"] .win-controls { display: flex; }
+.win-btn { width: 38px; height: 44px; display: grid; place-items: center; color: var(--text-secondary); }
+.win-btn:hover { background: var(--fill-hover); color: var(--text-primary); }
+.win-btn.close:hover { background: #e81123; color: #fff; }
+
+.brand-trigger { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 7px 4px 4px; border-radius: 8px; flex: none; }
+.brand-trigger:hover { background: var(--fill-hover); }
+.brand-logo { width: 20px; height: 20px; border-radius: 5px; display: block; }
+.brand-name { font-family: var(--font-display); font-weight: 600; font-size: 13.5px; letter-spacing: -0.01em; }
+.brand-credit-tip {
+  position: absolute; left: 0; top: 38px; padding: 8px 12px; border-radius: 10px;
+  background: var(--popover-bg); backdrop-filter: blur(24px) saturate(180%); border: 1px solid var(--popover-border);
+  box-shadow: var(--popover-shadow); font-size: 11.5px; color: var(--text-secondary); white-space: nowrap;
+  opacity: 0; pointer-events: none; transform: translateY(-4px); transition: all 0.16s; z-index: 50;
+}
+.brand-trigger:hover .brand-credit-tip { opacity: 1; transform: translateY(0); }
+
+.host-pill { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: var(--radius-pill); background: var(--sys-blue-soft); color: var(--sys-blue); font-size: 11.5px; font-weight: 600; white-space: nowrap; flex: none; }
+.host-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--sys-green); }
+
+.tb-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px;
+  border-radius: var(--radius-pill); background: var(--pill-bg); border: 1px solid var(--pill-border);
+  color: var(--text-primary); font-size: 11.5px; white-space: nowrap; transition: background 0.15s, border-color 0.15s; flex: none;
+}
+.tb-pill:hover { background: var(--fill-active); border-color: var(--hairline-strong); }
+.tb-pill.open { background: var(--sys-blue-soft); border-color: rgba(10, 132, 255, 0.38); }
+.tb-pill .mono { font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tb-pill .muted { color: var(--text-secondary); font-size: 11px; }
+.tb-divider { width: 1px; height: 14px; background: var(--hairline-strong); margin: 0 1px; flex: none; }
+
+.ring-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.ring-svg { display: block; transform: rotate(-90deg); }
+.ring-track { fill: none; stroke: var(--ring-track); }
+.ring-fill { fill: none; stroke-linecap: round; transition: stroke-dashoffset 0.55s var(--ease-spring), stroke 0.3s; }
+.mini-segbar { width: 28px; height: 5px; border-radius: 99px; background: var(--ring-track); overflow: hidden; display: flex; gap: 1px; }
+.mini-segbar span { height: 100%; display: block; transition: width 0.45s var(--ease-spring); }
+
+.quota-item { display: inline-flex; align-items: center; gap: 4.5px; }
+.quota-label { font-weight: 600; font-size: 11px; color: var(--text-secondary); }
+.quota-pct { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.quota-reset { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary); }
+
+.sys-gauge-item { display: inline-flex; align-items: center; gap: 5px; }
+.sys-bar-mini { width: 22px; height: 5px; border-radius: 99px; background: var(--ring-track); overflow: hidden; }
+.sys-bar-mini > i { display: block; height: 100%; border-radius: 99px; transition: width 0.45s var(--ease-spring), background 0.3s; }
+
+.tb-icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: 7px; color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.tb-icon-btn:hover { background: var(--fill-hover); color: var(--text-primary); }
+.tb-icon-btn.active { background: var(--sys-blue-soft); color: var(--sys-blue); }
+.tb-icon-btn.muted-on { background: var(--sys-red-soft); color: var(--sys-red); }
+.tb-icon-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tb-clock { font-family: var(--font-mono); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; padding: 0 3px; }
+
+/* ==========================================================================
+   Model & Reasoning Effort Pill
+   ========================================================================== */
+.model-pill {
+  display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 9px;
+  border-radius: var(--radius-pill); background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10); color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px; white-space: nowrap; cursor: pointer;
+}
+.model-pill:hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255, 255, 255, 0.18); }
+.model-pill.light-surface { background: var(--pill-bg); border: 1px solid var(--hairline); color: var(--text-primary); }
+.model-name { font-family: var(--font-mono); font-size: 11px; font-weight: 600; }
+.model-sep { width: 1px; height: 11px; background: rgba(255, 255, 255, 0.16); }
+.model-pill.light-surface .model-sep { background: var(--hairline-strong); }
+.effort-wrap { display: inline-flex; align-items: center; gap: 5px; }
+.effort-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 10px; }
+.effort-bars i { display: block; width: 2.5px; border-radius: 1.5px; background: rgba(255, 255, 255, 0.18); }
+.model-pill.light-surface .effort-bars i { background: var(--ring-track); }
+.effort-bars i:nth-child(1) { height: 4px; } .effort-bars i:nth-child(2) { height: 6px; }
+.effort-bars i:nth-child(3) { height: 8px; } .effort-bars i:nth-child(4) { height: 10px; }
+.effort-label { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
+.effort-low .effort-label { color: var(--sys-green); } .effort-medium .effort-label { color: var(--sys-blue); }
+.effort-high .effort-label { color: var(--sys-orange); } .effort-xhigh .effort-label { color: var(--sys-purple); }
+.effort-low .effort-bars i:nth-child(-n+1) { background: var(--sys-green); }
+.effort-medium .effort-bars i:nth-child(-n+2) { background: var(--sys-blue); }
+.effort-high .effort-bars i:nth-child(-n+3) { background: var(--sys-orange); }
+.effort-xhigh .effort-bars i:nth-child(-n+4) { background: var(--sys-purple); }
+
+/* ==========================================================================
+   Popovers
+   ========================================================================== */
+.popover-layer { position: absolute; inset: 44px 0 0 0; z-index: 45; pointer-events: none; }
+.popover {
+  position: absolute; top: 8px; width: 334px; padding: 16px; border-radius: 14px;
+  background: var(--popover-bg); backdrop-filter: blur(28px) saturate(190%); -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--popover-border); box-shadow: var(--popover-shadow);
+  pointer-events: auto; animation: popIn 0.18s var(--ease-spring);
+}
+@keyframes popIn { from { opacity: 0; transform: translateY(-6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.pop-title { font-family: var(--font-display); font-size: 13.5px; font-weight: 600; }
+.pop-sub { font-size: 11px; color: var(--text-tertiary); }
+.pop-rings-hero { display: flex; align-items: center; gap: 16px; padding: 12px; border-radius: 11px; background: var(--fill-hover); border: 1px solid var(--hairline); margin-bottom: 12px; }
+.pop-rings-legend { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.pop-ring-row { display: flex; flex-direction: column; gap: 3px; }
+.pop-ring-row-top { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; }
+.pop-ring-row-top strong { font-family: var(--font-mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.cap-bar { width: 100%; height: 6px; border-radius: 99px; background: var(--ring-track); overflow: hidden; }
+.cap-bar > i { display: block; height: 100%; border-radius: 99px; transition: width 0.5s var(--ease-spring); }
+.storage-bar { width: 100%; height: 10px; border-radius: 99px; background: var(--ring-track); overflow: hidden; display: flex; gap: 1.5px; margin: 10px 0 12px; }
+.storage-bar > span { height: 100%; display: block; }
+.kv-list { display: flex; flex-direction: column; gap: 7px; }
+.kv-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.kv-key { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); }
+.kv-swatch { width: 8px; height: 8px; border-radius: 3px; flex: none; }
+.kv-val { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; }
+.pop-foot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--text-tertiary); line-height: 1.5; }
+
+/* ==========================================================================
+   Workspace Layout & Sidebar (Clean — No Worktree, Git Entry on Project Row!)
+   ========================================================================== */
+.workspace { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
+.sidebar { width: 292px; flex: none; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); user-select: none; }
+.side-top { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; }
+.side-top-title { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--text-tertiary); }
+.count-badge { padding: 1px 6px; border-radius: var(--radius-pill); background: var(--pill-bg); font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+.side-add-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--pill-bg); border: 1px solid var(--hairline); color: var(--text-secondary); font-size: 11.5px; font-weight: 500; }
+.side-add-btn:hover { background: var(--fill-active); color: var(--text-primary); }
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 14px; }
+
+.host-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px 4px; margin-top: 4px; }
+.host-header:first-child { margin-top: 0; padding-top: 4px; }
+.host-meta { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.host-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.host-title { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+.host-addr { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary); }
+.host-actions { display: flex; align-items: center; gap: 2px; opacity: 0.72; }
+.host-header:hover .host-actions { opacity: 1; }
+.mini-icon-btn { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--text-secondary); }
+.mini-icon-btn:hover { background: var(--fill-active); color: var(--text-primary); }
+.mini-icon-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+.project-group { margin-bottom: 6px; }
+.project-row { display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 7px; border-radius: 8px; cursor: pointer; transition: background 0.14s; }
+.project-row:hover { background: var(--fill-hover); }
+.proj-chev { width: 12px; height: 12px; color: var(--text-tertiary); transition: transform 0.16s; flex: none; }
+.project-group.collapsed .proj-chev { transform: rotate(-90deg); }
+.project-group.collapsed > .session-list { display: none; }
+.proj-folder { width: 15px; height: 15px; color: var(--sys-blue); flex: none; }
+.proj-name { flex: 1; min-width: 0; font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch-pill {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 88px; height: 19px; padding: 0 6px;
+  border-radius: 5px; background: var(--pill-bg); color: var(--text-secondary);
+  font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.proj-hover-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0.52; transition: opacity 0.14s; flex: none; }
+.project-row:hover .proj-hover-actions,
+.project-row.has-git .proj-hover-actions,
+.project-row.has-files .proj-hover-actions { opacity: 1; }
+.proj-act-btn { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--text-secondary); transition: background 0.12s, color 0.12s; }
+.proj-act-btn:hover { background: var(--fill-active); color: var(--sys-blue); }
+.project-row.has-git .proj-act-btn.git-btn { background: var(--sys-mint-soft); color: var(--sys-mint); }
+.project-row.has-files .proj-act-btn.files-btn { background: var(--sys-blue-soft); color: var(--sys-blue); }
+
+.session-list { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; padding-left: 10px; }
+.session-item {
+  position: relative; display: flex; flex-direction: column; gap: 4px; width: 100%;
+  padding: 7px 9px; border-radius: 10px; text-align: left; border: 1px solid transparent;
+  transition: background 0.15s, border-color 0.15s;
+}
+.session-item:hover { background: var(--fill-hover); }
+.session-item.active { background: var(--sys-blue-soft); border-color: rgba(10, 132, 255, 0.28); }
+.sess-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agent-icon-box { width: 19px; height: 19px; border-radius: 6px; display: grid; place-items: center; flex: none; background: var(--pill-bg); }
+.agent-icon-box svg { width: 12.5px; height: 12.5px; display: block; }
+.sess-brand { font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.sess-state { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+.sess-state.permission { padding: 1px 6px; border-radius: var(--radius-pill); background: var(--sys-red-soft); color: var(--sys-red); font-weight: 600; }
+.state-dot { width: 6.5px; height: 6.5px; border-radius: 50%; flex: none; }
+.state-dot.working { background: var(--sys-orange); animation: applePulse 1.5s ease-in-out infinite; }
+.state-dot.waiting { background: var(--sys-green); }
+.state-dot.permission { background: var(--sys-red); animation: applePulse 1.1s ease-in-out infinite; }
+.state-dot.idle { border: 1.5px solid var(--text-tertiary); background: transparent; }
+@keyframes applePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.sess-right-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.unread-pill { min-width: 18px; height: 17px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--sys-blue); color: #fff; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; display: inline-grid; place-items: center; }
+.sess-preview { padding-left: 25px; font-size: 11.5px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess-preview.alert { color: var(--sys-red); font-weight: 500; }
+
+.sess-micro-meter { margin-left: 25px; display: flex; align-items: center; gap: 6px; margin-top: 1px; }
+.sess-micro-track { flex: 1; height: 3.5px; border-radius: 99px; background: var(--ring-track); overflow: hidden; }
+.sess-micro-track > i { display: block; height: 100%; border-radius: 99px; transition: width 0.45s var(--ease-spring); }
+.sess-micro-label { font-family: var(--font-mono); font-size: 10px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sess-effort-tag { padding: 0 4px; border-radius: 4px; font-family: var(--font-mono); font-size: 9.5px; font-weight: 600; line-height: 15px; }
+.sess-effort-tag.low { background: var(--sys-green-soft); color: var(--sys-green); }
+.sess-effort-tag.medium { background: var(--sys-blue-soft); color: var(--sys-blue); }
+.sess-effort-tag.high { background: var(--sys-orange-soft); color: var(--sys-orange); }
+.sess-effort-tag.xhigh { background: var(--sys-purple-soft); color: var(--sys-purple); }
+
+/* Unified Recent Projects */
+.recent-header { display: flex; align-items: center; justify-content: space-between; margin: 14px 6px 6px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.recent-title { font-size: 11px; font-weight: 600; color: var(--text-tertiary); }
+.recent-sub { font-size: 10px; color: var(--text-quaternary); }
+.recent-row { display: flex; align-items: center; gap: 7px; width: 100%; height: 31px; padding: 0 8px; border-radius: 8px; color: var(--text-secondary); font-size: 12.5px; text-align: left; }
+.recent-row:hover { background: var(--fill-hover); color: var(--text-primary); }
+.recent-row .r-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-tag { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: var(--radius-pill); font-size: 10px; font-weight: 600; flex: none; white-space: nowrap; }
+.host-tag .ht-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; }
+.host-tag.local { background: var(--pill-bg); color: var(--text-tertiary); border: 1px solid var(--hairline); }
+.host-tag.remote { background: var(--sys-blue-soft); color: var(--sys-blue); }
+.host-tag.remote .ht-dot { background: var(--sys-green); }
+.host-tag.offline { background: var(--pill-bg); color: var(--text-tertiary); opacity: 0.72; }
+.host-tag.offline .ht-dot { background: var(--text-tertiary); }
+
+.side-foot { flex: none; padding: 10px 12px; border-top: 1px solid var(--hairline); display: flex; gap: 8px; }
+.foot-btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; background: var(--sys-blue); color: #fff; font-size: 12px; font-weight: 500; }
+.foot-btn:hover { filter: brightness(1.08); }
+.kbd-key { font-family: var(--font-mono); font-size: 10px; padding: 1px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.16); }
+
+/* ==========================================================================
+   Main Stage: Terminal / Dashboard / Spec
+   ========================================================================== */
+.main-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; background: var(--win-bg); }
+.terminal-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--terminal-bg); position: relative; }
+.term-subbar {
+  flex: none; height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 0 16px; background: rgba(255, 255, 255, 0.028); border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px; color: rgba(235, 235, 245, 0.65);
+}
+.term-subbar-left, .term-subbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.term-path { font-family: var(--font-mono); font-size: 11.5px; color: rgba(255, 255, 255, 0.78); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: var(--radius-pill); background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08); font-size: 11px; color: rgba(235, 235, 245, 0.78); white-space: nowrap; }
+.term-chip.action { cursor: pointer; transition: background 0.14s, color 0.14s, border-color 0.14s; }
+.term-chip.action:hover { background: rgba(10, 132, 255, 0.22); border-color: rgba(10, 132, 255, 0.42); color: #fff; }
+.term-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 24px; font-family: var(--font-mono); font-size: 14px; line-height: 1.65; color: #e6ebf2; white-space: pre-wrap; }
+.t-muted { color: #7e8794; } .t-blue { color: #64b5f6; } .t-green { color: #5bd684; }
+.t-amber { color: #ffba52; } .t-red { color: #ff6e67; } .t-teal { color: #5de0d3; }
+.t-pink { color: #f589c0; } .t-bold { font-weight: 600; color: #ffffff; }
+.t-link { color: #64b5f6; text-decoration: underline; text-decoration-style: dotted; cursor: pointer; }
+.t-cursor { display: inline-block; width: 8px; height: 16px; background: #e6ebf2; vertical-align: -3px; animation: blink 1.05s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.hooks-card {
+  position: absolute; right: 18px; bottom: 18px; width: 390px; padding: 16px; border-radius: 14px;
+  background: rgba(28, 30, 38, 0.90); backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 24px 56px rgba(0, 0, 0, 0.54);
+  color: rgba(255, 255, 255, 0.92); z-index: 25; animation: popIn 0.22s var(--ease-spring);
+}
+.hooks-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.hooks-badge { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: rgba(125, 141, 255, 0.18); flex: none; }
+.hooks-title { font-size: 13.5px; font-weight: 600; }
+.hooks-sub { font-size: 11.5px; color: rgba(235, 235, 245, 0.60); }
+.hooks-desc { font-size: 12px; line-height: 1.55; color: rgba(235, 235, 245, 0.72); margin: 0 0 10px; }
+.hooks-plan { padding: 9px 11px; border-radius: 9px; background: rgba(0,0,0,0.34); border: 1px solid rgba(255,255,255,0.08); font-family: var(--font-mono); font-size: 11px; color: rgba(235,235,245,0.8); margin-bottom: 12px; line-height: 1.55; }
+.hooks-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.apple-btn { height: 29px; padding: 0 12px; border-radius: 7px; font-size: 12px; font-weight: 500; }
+.apple-btn.ghost { background: var(--fill-active); color: var(--text-primary); }
+.apple-btn.primary { background: var(--sys-blue); color: #fff; }
+
+/* Right Inspector */
+.inspector { width: 312px; flex: none; display: flex; flex-direction: column; background: var(--inspector-bg); border-left: 1px solid var(--hairline); }
+.inspector.closed { display: none; }
+.insp-head { padding: 10px 14px; border-bottom: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.insp-seg { flex: 1; display: grid; grid-template-columns: 1fr 1fr; padding: 2px; border-radius: 8px; background: var(--pill-bg); border: 1px solid var(--hairline); }
+.insp-seg button { height: 24px; border-radius: 6px; font-size: 11.5px; font-weight: 500; color: var(--text-secondary); }
+.insp-seg button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.14); }
+.insp-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; }
+.insp-day { font-size: 11px; font-weight: 600; color: var(--text-tertiary); margin: 10px 0 6px; }
+.insp-day:first-child { margin-top: 2px; }
+.rec-card { width: 100%; text-align: left; padding: 10px 11px; border-radius: 10px; background: var(--surface-1); border: 1px solid var(--hairline); margin-bottom: 7px; }
+.rec-meta { display: flex; align-items: center; justify-content: space-between; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary); margin-bottom: 4px; }
+.rec-text { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-primary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.rec-card.expanded .rec-text { display: block; }
+.inset-group { border-radius: 11px; background: var(--surface-1); border: 1px solid var(--hairline); overflow: hidden; margin-bottom: 12px; }
+.inset-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; font-size: 12px; border-bottom: 1px solid var(--hairline); }
+.inset-row:last-child { border-bottom: 0; }
+.inset-label { color: var(--text-secondary); flex: none; }
+.inset-value { color: var(--text-primary); font-family: var(--font-mono); font-size: 11.5px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-card { padding: 12px; border-radius: 11px; background: var(--surface-1); border: 1px solid var(--hairline); margin-bottom: 11px; }
+.diag-card-title { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+
+/* ==========================================================================
+   Shared Floating Window Chrome (Independent Git Window & File Window)
+   ========================================================================== */
+.float-win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  border-radius: var(--radius-win);
+  box-shadow: var(--win-shadow-float);
+  overflow: hidden;
+  animation: winOpen 0.22s var(--ease-spring);
+}
+@keyframes winOpen { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.float-titlebar {
+  flex: none; height: 42px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 0 12px 0 14px; background: var(--titlebar-bg); backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%); border-bottom: 1px solid var(--hairline);
+  box-shadow: var(--specular); cursor: grab; user-select: none;
+}
+.float-titlebar:active { cursor: grabbing; }
+.float-tb-left, .float-tb-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.float-win-title { font-family: var(--font-display); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.float-win-path { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Dedicated Independent Git History Window (NEW in v4) ---------- */
+#git-window {
+  top: 42px;
+  right: 34px;
+  width: min(980px, calc(100% - 68px));
+  height: min(670px, calc(100% - 62px));
+  z-index: 42;
+}
+.git-body { flex: 1; min-height: 0; display: flex; }
+
+/* Left Column: SVG Dot-Line Graph + Branches + Commit Messages */
+.git-left {
+  width: 386px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+  border-right: 1px solid var(--hairline);
+  user-select: none;
+}
+.git-left-bar {
+  flex: none;
+  height: 38px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-1);
+}
+.git-filter-seg {
+  display: inline-flex; padding: 2px; border-radius: 7px; background: var(--pill-bg); border: 1px solid var(--hairline);
+}
+.git-filter-seg button {
+  height: 22px; padding: 0 9px; border-radius: 5px; font-size: 11px; font-weight: 500; color: var(--text-secondary);
+}
+.git-filter-seg button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.14); }
+.git-commit-list {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 6px 6px 12px;
+}
+
+.commit-row {
+  position: relative;
+  width: 100%;
+  min-height: 60px;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 0 10px 0 4px;
+  border-radius: 9px;
+  text-align: left;
+  border: 1px solid transparent;
+  transition: background 0.13s, border-color 0.13s;
+}
+.commit-row:hover { background: var(--fill-hover); }
+.commit-row.active { background: var(--sys-blue-soft); border-color: rgba(10, 132, 255, 0.30); }
+.graph-cell {
+  width: 52px;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+}
+.graph-cell svg { width: 52px; height: 100%; display: block; overflow: visible; }
+.commit-content {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+.commit-top-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.commit-subject {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commit-branches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ref-chip {
+  display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 6px;
+  border-radius: 5px; font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+}
+.ref-chip.head   { background: var(--sys-blue-soft); color: var(--sys-blue); }
+.ref-chip.branch { background: var(--sys-mint-soft); color: var(--sys-mint); }
+.ref-chip.remote { background: var(--pill-bg); color: var(--text-secondary); border: 1px solid var(--hairline); }
+.ref-chip.tag    { background: var(--sys-orange-soft); color: var(--sys-orange); }
+.commit-sub-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 10.5px; color: var(--text-tertiary); font-family: var(--font-mono);
+}
+
+/* Right Column: Selected Commit Modification Content */
+.git-right {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--terminal-bg);
+  color: #e6ebf2;
+}
+.commit-hero {
+  flex: none;
+  padding: 14px 18px 12px;
+  background: rgba(255, 255, 255, 0.032);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.commit-hero-top {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.commit-hero h3 {
+  margin: 0; font-family: var(--font-display); font-size: 15px; font-weight: 600; color: #fff; line-height: 1.35;
+}
+.commit-hero-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin-top: 7px; font-size: 11.5px; color: rgba(235, 235, 245, 0.65);
+}
+.commit-hash-pill {
+  padding: 1px 7px; border-radius: 5px; background: rgba(10, 132, 255, 0.16); color: #7ac0ff;
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.commit-files-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.cfile-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px;
+  border-radius: 7px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(235, 235, 245, 0.78); font-family: var(--font-mono); font-size: 11px;
+}
+.cfile-pill:hover { background: rgba(255, 255, 255, 0.11); color: #fff; }
+.cfile-pill.active { background: rgba(10, 132, 255, 0.22); border-color: rgba(10, 132, 255, 0.45); color: #fff; }
+
+.diffstat-bar { display: inline-flex; width: 54px; height: 5px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.12); gap: 1px; flex: none; }
+.diffstat-add { background: #30d158; height: 100%; }
+.diffstat-del { background: #ff453a; height: 100%; }
+
+.git-diff-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 20px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.diff-file-card {
+  border-radius: 10px; overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.02);
+}
+.diff-file-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 12px; background: rgba(255, 255, 255, 0.045);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  font-family: var(--font-mono); font-size: 11.5px; color: rgba(255, 255, 255, 0.88);
+}
+.diff-lines { padding: 6px 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.62; }
+.code-line { display: flex; padding: 0 14px 0 0; white-space: pre; }
+.code-line:hover { background: rgba(255,255,255,0.03); }
+.code-line.diff-add { background: rgba(48, 209, 88, 0.13); color: #c7f9d5; }
+.code-line.diff-del { background: rgba(255, 69, 58, 0.14); color: #ffc7c4; }
+.code-line.diff-hunk { background: rgba(10, 132, 255, 0.10); color: #82c4ff; padding-top: 2px; padding-bottom: 2px; }
+.code-ln { width: 42px; flex: none; text-align: right; padding-right: 10px; color: #5c6573; user-select: none; }
+.code-gutter { width: 3px; margin-right: 10px; border-radius: 2px; flex: none; }
+.code-line.diff-add .code-gutter { background: #30d158; }
+.code-line.diff-del .code-gutter { background: #ff453a; }
+
+/* ---------- Independent File Window (Files + Uncommitted Changes) ---------- */
+#file-window {
+  top: 72px;
+  left: 110px;
+  width: min(860px, calc(100% - 140px));
+  height: min(600px, calc(100% - 96px));
+  z-index: 38;
+}
+.file-win-subbar {
+  flex: none; height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 0 12px; background: var(--surface-1); border-bottom: 1px solid var(--hairline);
+}
+.file-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.file-tab { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; color: var(--text-secondary); }
+.file-tab.active { background: var(--fill-active); color: var(--text-primary); font-weight: 500; }
+.file-tab .dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--sys-orange); }
+.file-body { flex: 1; min-height: 0; display: flex; }
+.file-side { width: 224px; flex: none; padding: 10px 8px; background: var(--surface-2); border-right: 1px solid var(--hairline); overflow-y: auto; user-select: none; }
+.tree-item { width: 100%; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12px; color: var(--text-secondary); text-align: left; }
+.tree-item:hover { background: var(--fill-hover); color: var(--text-primary); }
+.tree-item.active { background: var(--sys-blue-soft); color: var(--sys-blue); font-weight: 500; }
+.git-badge { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
+.git-badge.M { color: var(--sys-orange); } .git-badge.A { color: var(--sys-green); } .git-badge.D { color: var(--sys-red); }
+.file-editor { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--terminal-bg); color: #e6ebf2; }
+.code-area { flex: 1; overflow: auto; padding: 12px 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.65; }
+.file-statusbar { flex: none; height: 28px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; background: var(--surface-1); border-top: 1px solid var(--hairline); font-size: 11.5px; color: var(--text-secondary); }
+
+/* ==========================================================================
+   Dashboard & Spec Views
+   ========================================================================== */
+.dashboard-pane, .spec-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 26px 36px; background: var(--win-bg); }
+.dash-inner, .spec-inner { max-width: 1160px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.dash-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.dash-title-group h2, .spec-hero h1 { margin: 0; font-family: var(--font-display); font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.dash-title-group p, .spec-hero p { margin: 3px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+.dash-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.apple-seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--pill-bg); border: 1px solid var(--hairline); }
+.apple-seg button { min-width: 44px; height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.apple-seg button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 4px rgba(0,0,0,0.16); }
+.filter-pill { height: 30px; padding: 0 11px; border-radius: 8px; background: var(--surface-1); border: 1px solid var(--hairline); font-size: 12px; }
+.filter-pill.active { border-color: rgba(10, 132, 255, 0.45); background: var(--sys-blue-soft); color: var(--sys-blue); }
+
+.bento-top { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; }
+.bento-bottom, .spec-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.spec-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.apple-card { padding: 18px 20px; border-radius: 14px; background: var(--surface-1); border: 1px solid var(--hairline); box-shadow: var(--specular); }
+.card-eyebrow { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+.hero-token-row { display: flex; align-items: center; gap: 20px; }
+.hero-number { font-family: var(--font-display); font-size: 32px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.hero-delta { display: inline-flex; align-items: center; margin-top: 6px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--sys-green-soft); color: var(--sys-green); font-size: 11.5px; font-weight: 600; }
+.token-mini-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+.token-mini-cell { padding: 9px 10px; border-radius: 10px; background: var(--fill-hover); border: 1px solid var(--hairline); }
+.token-mini-cell .k { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-secondary); }
+.token-mini-cell .v { margin-top: 4px; font-family: var(--font-mono); font-size: 14px; font-weight: 600; }
+.quota-bento-body { display: flex; align-items: center; gap: 18px; margin-top: 4px; }
+.quota-ring-stats { flex: 1; display: flex; flex-direction: column; gap: 11px; }
+.heatmap-wrap { overflow-x: auto; padding-bottom: 4px; }
+.heatmap-grid { display: grid; grid-template-columns: 28px repeat(52, minmax(11px, 1fr)); gap: 3.5px; align-items: center; }
+.hm-day-label { font-size: 10px; color: var(--text-tertiary); }
+.hm-cell { aspect-ratio: 1; border-radius: 3px; cursor: pointer; }
+.hm-cell.selected { box-shadow: 0 0 0 1.5px var(--sys-blue); }
+.week-bars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 12px; height: 188px; align-items: end; padding-top: 14px; }
+.week-col { display: flex; flex-direction: column; align-items: center; gap: 7px; height: 100%; justify-content: flex-end; cursor: pointer; }
+.week-bar-track { width: 100%; max-width: 44px; height: 132px; border-radius: 10px; background: var(--fill-hover); display: flex; align-items: flex-end; padding: 3px; }
+.week-bar-fill { width: 100%; border-radius: 7px; background: linear-gradient(180deg, #32d7c8 0%, #0a84ff 100%); }
+.week-col.active .week-bar-fill { background: linear-gradient(180deg, #5ef083 0%, #30d158 100%); }
+.week-val { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+.week-lbl { font-size: 11.5px; color: var(--text-tertiary); }
+.rank-list { display: flex; flex-direction: column; gap: 12px; }
+.rank-item { display: flex; flex-direction: column; gap: 5px; }
+.rank-row-top { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; }
+.rank-name { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
+.rank-nums { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; }
+.rank-pct { color: var(--text-tertiary); font-size: 11px; min-width: 32px; text-align: right; }
+
+.spec-ring-demo { display: flex; align-items: center; justify-content: space-around; padding: 14px 8px; border-radius: 11px; background: var(--fill-hover); border: 1px solid var(--hairline); margin-top: 10px; }
+.ring-demo-item { display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-secondary); }
+.spec-list { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 12.5px; line-height: 1.7; }
+.spec-list strong { color: var(--text-primary); }
+.spec-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+.spec-table th, .spec-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--hairline); }
+.spec-table th { color: var(--text-tertiary); font-weight: 600; font-size: 11px; }
+.spec-table td { color: var(--text-secondary); }
+.spec-table td:first-child { color: var(--text-primary); font-weight: 600; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+  padding: 8px 14px; border-radius: var(--radius-pill);
+  background: var(--popover-bg); backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--popover-border); box-shadow: var(--popover-shadow);
+  font-size: 12px; color: var(--text-primary); z-index: 120; animation: popIn 0.2s var(--ease-spring);
+}
+
+@media (max-width: 1160px) {
+  .bento-top, .bento-bottom, .spec-grid-2, .spec-grid-3 { grid-template-columns: 1fr; }
+  .proto-hint { display: none; }
+}
+</style>
+</head>
+<body>
+
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <defs>
+    <symbol id="logo-tarmac" viewBox="0 0 64 64">
+      <rect x="1" y="1" width="62" height="62" rx="14" fill="#16181e" stroke="rgba(255,255,255,0.16)" stroke-width="2"/>
+      <rect x="11" y="18" width="16" height="5" rx="2.5" fill="#ff9f0a"/>
+      <rect x="11" y="29.5" width="11" height="5" rx="2.5" fill="#30d158"/>
+      <rect x="11" y="41" width="14" height="5" rx="2.5" fill="#ff453a"/>
+      <path d="M34 17 L49 32 L34 47" fill="none" stroke="#32d7c8" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="logo-claude" viewBox="0 0 24 24">
+      <path fill="#E8835F" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/>
+    </symbol>
+    <symbol id="logo-codex" viewBox="0 0 24 24">
+      <path fill="currentColor" fill-rule="evenodd" d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/>
+    </symbol>
+    <symbol id="logo-kimi" viewBox="0 0 24 24">
+      <path fill="#1783FF" d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z"/>
+      <path fill="currentColor" d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z"/>
+    </symbol>
+    <symbol id="logo-agy" viewBox="0 0 24 24">
+      <linearGradient id="agy-grad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#4285F4"/><stop offset="50%" stop-color="#7D8DFF"/><stop offset="100%" stop-color="#30D158"/>
+      </linearGradient>
+      <path fill="url(#agy-grad)" d="M20.6 21.4c1.2.9 2.8.3 1.3-1.3C17 15.2 18 2 12 2S7 15.2 2.1 20.1c-1.5 1.6.1 2.2 1.3 1.3 4.6-3.2 4.3-8.8 8.6-8.8s4 5.6 8.6 8.8z"/>
+    </symbol>
+    <symbol id="logo-shell" viewBox="0 0 24 24">
+      <path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M5 7l5 5-5 5M12 17h7"/>
+    </symbol>
+    <symbol id="icon-git" viewBox="0 0 24 24">
+      <circle cx="6" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="6" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="18" cy="10" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M6 8.5v7M18 12.5c0 3.2-2.5 5.5-6.5 5.5H8.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ========================================================================
+     Prototype Showcase Control Bar
+     ======================================================================== -->
+<header class="proto-bar">
+  <div class="proto-left">
+    <span class="proto-badge">Apple UI 重设计 · v4</span>
+    <div class="proto-seg" id="main-mode-seg" role="tablist">
+      <button class="active" data-mode="terminal">终端工作台</button>
+      <button data-mode="dashboard">用量统计</button>
+      <button data-mode="spec">设计规范与能力表</button>
+    </div>
+    <span class="proto-hint">点左侧项目行上的 Git 图标可打开独立 Git 历史窗口（左点线提交图 + 右修改内容）</span>
+  </div>
+  <div class="proto-right">
+    <button class="proto-chip" id="toggle-git-win-btn">独立 Git 窗口</button>
+    <button class="proto-chip" id="toggle-file-win-btn">独立文件窗口</button>
+    <button class="proto-chip" id="toggle-hooks-btn">Hooks 卡片</button>
+    <button class="proto-chip on" id="toggle-inspector-proto">右栏检查器</button>
+    <button class="proto-chip" id="toggle-platform-btn">窗口: macOS</button>
+    <button class="proto-chip" id="toggle-theme-btn">外观: 深色</button>
+  </div>
+</header>
+
+<!-- ========================================================================
+     Desktop Stage (Main Window + Independent Git Window + Independent File Window)
+     ======================================================================== -->
+<main class="stage" id="desktop-stage">
+  <section class="window" id="app-window" onmousedown="focusWindow('main')">
+
+    <!-- Unified Apple Titlebar -->
+    <div class="titlebar">
+      <div class="tb-left">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="tl close"></span><span class="tl min"></span><span class="tl max"></span>
+        </div>
+
+        <div class="brand-trigger" tabindex="0">
+          <svg class="brand-logo"><use href="#logo-tarmac"/></svg>
+          <span class="brand-name">Tarmac</span>
+          <div class="brand-credit-tip">字体：Ubuntu Sans Mono、Ubuntu（Canonical）；中文字体 MiSans（小米）；图标字体 Symbols Nerd Font（Nerd Fonts）</div>
+        </div>
+
+        <span class="host-pill" id="tb-host-pill" hidden>
+          <span class="dot"></span><span id="tb-host-name">build-box</span>
+        </span>
+
+        <!-- Context Window Ring Pill -->
+        <button class="tb-pill" id="tb-ctx-btn" title="当前上下文窗口用量（点击查看详情与压缩建议）">
+          <span class="ring-wrap" style="width:18px;height:18px">
+            <svg class="ring-svg" width="18" height="18" viewBox="0 0 18 18">
+              <circle class="ring-track" id="tb-ctx-track" cx="9" cy="9" r="6.8" stroke-width="2.4"/>
+              <circle class="ring-fill" id="tb-ctx-ring" cx="9" cy="9" r="6.8" stroke-width="2.4"/>
+            </svg>
+          </span>
+          <span class="muted">Context</span>
+          <span class="quota-pct" id="tb-ctx-pct">64%</span>
+          <span class="quota-reset" id="tb-ctx-ratio">128K/200K</span>
+        </button>
+
+        <!-- Session Total Token Pill -->
+        <button class="tb-pill" id="tb-token-btn" title="当前会话累计 Token 构成与缓存命中率">
+          <span class="muted">Token</span>
+          <span class="mono" id="tb-token-val" style="font-weight:600">1.2M</span>
+          <span class="mini-segbar" id="tb-token-bar" aria-hidden="true">
+            <span style="width:24%;background:var(--sys-blue)"></span>
+            <span style="width:62%;background:var(--sys-mint)"></span>
+            <span style="width:14%;background:var(--sys-orange)"></span>
+          </span>
+        </button>
+
+        <!-- Account Quota Rings Pill -->
+        <button class="tb-pill" id="tb-quota-btn" title="点击展开账户配额圆环详情">
+          <span class="quota-item" id="tb-q1">
+            <span class="ring-wrap" style="width:18px;height:18px">
+              <svg class="ring-svg" width="18" height="18" viewBox="0 0 18 18">
+                <circle class="ring-track" cx="9" cy="9" r="6.8" stroke-width="2.4"/>
+                <circle class="ring-fill" id="tb-q1-ring" cx="9" cy="9" r="6.8" stroke-width="2.4"/>
+              </svg>
+            </span>
+            <span class="quota-label" id="tb-q1-period">5h</span>
+            <span class="quota-pct" id="tb-q1-pct">38%</span>
+            <span class="quota-reset" id="tb-q1-reset">2h14m</span>
+          </span>
+          <span class="tb-divider"></span>
+          <span class="quota-item" id="tb-q2">
+            <span class="ring-wrap" style="width:18px;height:18px">
+              <svg class="ring-svg" width="18" height="18" viewBox="0 0 18 18">
+                <circle class="ring-track" cx="9" cy="9" r="6.8" stroke-width="2.4"/>
+                <circle class="ring-fill" id="tb-q2-ring" cx="9" cy="9" r="6.8" stroke-width="2.4"/>
+              </svg>
+            </span>
+            <span class="quota-label" id="tb-q2-period">7d</span>
+            <span class="quota-pct" id="tb-q2-pct">74%</span>
+            <span class="quota-reset" id="tb-q2-reset">3d5h</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="tb-right">
+        <button class="tb-pill" id="tb-sys-btn" title="点击查看主机 CPU / 内存 / 网络详情">
+          <span class="sys-gauge-item">
+            <span class="ring-wrap" style="width:16px;height:16px">
+              <svg class="ring-svg" width="16" height="16" viewBox="0 0 16 16">
+                <circle class="ring-track" cx="8" cy="8" r="6" stroke-width="2.2"/>
+                <circle class="ring-fill" id="tb-cpu-ring" cx="8" cy="8" r="6" stroke-width="2.2"/>
+              </svg>
+            </span>
+            <span class="mono" id="tb-cpu-val">34%</span>
+          </span>
+          <span class="tb-divider"></span>
+          <span class="sys-gauge-item">
+            <span class="sys-bar-mini"><i id="tb-mem-bar"></i></span>
+            <span class="mono" id="tb-mem-val">12.4G</span>
+          </span>
+          <span class="tb-divider"></span>
+          <span class="mono muted" id="tb-net-val">↓1.5M ↑85K</span>
+        </button>
+
+        <span class="tb-clock" id="tb-clock">14:32</span>
+        <span class="tb-divider"></span>
+
+        <button class="tb-icon-btn" id="tb-dash-btn" title="用量统计 Dashboard">
+          <svg viewBox="0 0 24 24"><path d="M4 19h16M7 16V9M12 16V5M17 16v-4"/></svg>
+          <span id="tb-dash-label">统计</span>
+        </button>
+        <button class="tb-icon-btn" id="tb-mute-btn" title="桌面通知开关">
+          <svg id="tb-mute-icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 01-3.46 0"/></svg>
+        </button>
+        <button class="tb-icon-btn active" id="tb-inspector-btn" title="显示或隐藏右栏检查器 (Ctrl+Shift+H)">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg>
+        </button>
+
+        <div class="win-controls" aria-hidden="true">
+          <button class="win-btn">─</button><button class="win-btn">□</button><button class="win-btn close">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Frosted Popovers -->
+    <div class="popover-layer" id="popover-layer">
+      <div class="popover" id="pop-ctx" style="left: 145px;" hidden>
+        <div class="pop-head"><span class="pop-title">当前 Context 上下文窗口</span><span class="pop-sub" id="pop-ctx-source"></span></div>
+        <div class="pop-rings-hero">
+          <div class="ring-wrap" style="width:76px;height:76px">
+            <svg class="ring-svg" width="76" height="76" viewBox="0 0 76 76">
+              <circle class="ring-track" id="pop-ctx-track" cx="38" cy="38" r="30" stroke-width="7.5"/>
+              <circle class="ring-fill" id="pop-ctx-ring" cx="38" cy="38" r="30" stroke-width="7.5"/>
+            </svg>
+            <span id="pop-ctx-center" style="position:absolute;font-family:var(--font-mono);font-size:15px;font-weight:700">64%</span>
+          </div>
+          <div class="pop-rings-legend">
+            <div class="pop-ring-row">
+              <div class="pop-ring-row-top"><span style="color:var(--text-secondary)">当前占用</span><strong id="pop-ctx-used">128K</strong></div>
+              <div class="cap-bar"><i id="pop-ctx-bar"></i></div>
+              <span style="font-size:10.5px;color:var(--text-tertiary)" id="pop-ctx-limit-note"></span>
+            </div>
+          </div>
+        </div>
+        <div class="kv-list" id="pop-ctx-kv"></div>
+        <div class="pop-foot" id="pop-ctx-advice"></div>
+      </div>
+
+      <div class="popover" id="pop-token" style="left: 260px;" hidden>
+        <div class="pop-head"><span class="pop-title">当前会话 Token 累计构成</span><span class="pop-sub" id="pop-token-cache-badge" style="color:var(--sys-green);font-weight:600"></span></div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between">
+          <span style="font-family:var(--font-display);font-size:24px;font-weight:700;font-variant-numeric:tabular-nums" id="pop-token-total"></span>
+          <span style="font-size:11.5px;color:var(--text-tertiary)">tokens 累计</span>
+        </div>
+        <div class="storage-bar" id="pop-token-bar"></div>
+        <div class="kv-list" id="pop-token-kv"></div>
+        <div class="pop-foot">累计总量包含多轮对话消耗；当前单轮上下文占用请看左侧 Context 圆环。</div>
+      </div>
+
+      <div class="popover" id="pop-quota" style="left: 360px;" hidden>
+        <div class="pop-head"><span class="pop-title">账户配额窗口</span><span class="pop-sub" id="pop-quota-source"></span></div>
+        <div class="pop-rings-hero">
+          <svg class="ring-svg" width="76" height="76" viewBox="0 0 76 76" style="flex:none">
+            <circle class="ring-track" cx="38" cy="38" r="31" stroke-width="7"/>
+            <circle class="ring-fill" id="pop-ring-outer" cx="38" cy="38" r="31" stroke-width="7"/>
+            <circle class="ring-track" cx="38" cy="38" r="20.5" stroke-width="7"/>
+            <circle class="ring-fill" id="pop-ring-inner" cx="38" cy="38" r="20.5" stroke-width="7"/>
+          </svg>
+          <div class="pop-rings-legend" id="pop-quota-rows"></div>
+        </div>
+        <div class="pop-foot">观测时间：<span id="pop-quota-observed" style="font-family:var(--font-mono)"></span> · 倒计时归零后等待新快照。</div>
+      </div>
+
+      <div class="popover" id="pop-sys" style="right: 110px;" hidden>
+        <div class="pop-head"><span class="pop-title" id="pop-sys-host"></span><span class="pop-sub" id="pop-sys-tz"></span></div>
+        <div class="pop-rings-hero" style="justify-content:space-around">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+            <div class="ring-wrap" style="width:68px;height:68px">
+              <svg class="ring-svg" width="68" height="68" viewBox="0 0 68 68">
+                <circle class="ring-track" cx="34" cy="34" r="27" stroke-width="6.5"/>
+                <circle class="ring-fill" id="pop-sys-cpu-ring" cx="34" cy="34" r="27" stroke-width="6.5"/>
+              </svg>
+              <span id="pop-sys-cpu-txt" style="position:absolute;font-family:var(--font-mono);font-size:14px;font-weight:700"></span>
+            </div>
+            <span style="font-size:11px;color:var(--text-secondary)" id="pop-sys-cores"></span>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+            <div class="ring-wrap" style="width:68px;height:68px">
+              <svg class="ring-svg" width="68" height="68" viewBox="0 0 68 68">
+                <circle class="ring-track" cx="34" cy="34" r="27" stroke-width="6.5"/>
+                <circle class="ring-fill" id="pop-sys-mem-ring" cx="34" cy="34" r="27" stroke-width="6.5"/>
+              </svg>
+              <span id="pop-sys-mem-txt" style="position:absolute;font-family:var(--font-mono);font-size:14px;font-weight:700"></span>
+            </div>
+            <span style="font-size:11px;color:var(--text-secondary)" id="pop-sys-mem-sub"></span>
+          </div>
+        </div>
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:var(--sys-blue)"></span>网络下载</span><span class="kv-val" id="pop-sys-down"></span></div>
+          <div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:var(--sys-mint)"></span>网络上传</span><span class="kv-val" id="pop-sys-up"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Workspace Area -->
+    <div class="workspace" id="workspace">
+
+      <!-- Left Sidebar (Git History Icon at Project Row + Unified Recent) -->
+      <aside class="sidebar" id="sidebar">
+        <div class="side-top">
+          <div class="side-top-title"><span>会话</span><span class="count-badge">5</span></div>
+          <button class="side-add-btn" id="add-host-btn">+ 远程主机</button>
+        </div>
+
+        <div class="side-scroll" id="sidebar-scroll">
+          <!-- Remote Host -->
+          <div class="host-header">
+            <div class="host-meta">
+              <span class="host-dot" style="background:var(--sys-green)"></span>
+              <span class="host-title">build-box</span>
+              <span class="host-addr">10.0.0.24</span>
+            </div>
+            <div class="host-actions">
+              <button class="mini-icon-btn" title="在 build-box 新建 Shell" onclick="showToast('已在 build-box 发起新建 Shell')"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+            </div>
+          </div>
+
+          <div class="project-group" data-project="ml-worker">
+            <div class="project-row" ondblclick="openFileWindow('ml-worker')" onclick="toggleGroup(this)" title="单击折叠 · 双击打开独立文件窗口">
+              <svg class="proj-chev" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6l3.5 4 3.5-4"/></svg>
+              <svg class="proj-folder" viewBox="0 0 24 24"><path fill="currentColor" opacity="0.9" d="M3 6.5A2.5 2.5 0 015.5 4h4.17a2 2 0 011.42.59l1.32 1.32a1 1 0 00.71.29H18.5A2.5 2.5 0 0121 8.7v8.8a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5v-11z"/></svg>
+              <span class="proj-name">ml-worker</span>
+              <span class="branch-pill">exp/kv</span>
+              <span class="proj-hover-actions">
+                <button class="proj-act-btn git-btn" title="打开独立 Git 历史窗口" onclick="event.stopPropagation();openGitWindow('ml-worker')">
+                  <svg width="13" height="13"><use href="#icon-git"/></svg>
+                </button>
+                <button class="proj-act-btn files-btn" title="打开独立文件窗口" onclick="event.stopPropagation();openFileWindow('ml-worker')">
+                  <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg>
+                </button>
+              </span>
+            </div>
+            <div class="session-list" id="list-ml-worker"></div>
+          </div>
+
+          <!-- Local Host -->
+          <div class="host-header">
+            <div class="host-meta">
+              <span class="host-dot" style="background:var(--sys-blue)"></span>
+              <span class="host-title">本机</span>
+            </div>
+            <div class="host-actions">
+              <button class="mini-icon-btn" title="新建本机 Shell" onclick="showToast('已新建本机 Shell 会话')"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+            </div>
+          </div>
+
+          <div class="project-group" data-project="tarmac">
+            <div class="project-row" ondblclick="openFileWindow('tarmac')" onclick="toggleGroup(this)" title="单击折叠 · 双击打开独立文件窗口">
+              <svg class="proj-chev" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6l3.5 4 3.5-4"/></svg>
+              <svg class="proj-folder" viewBox="0 0 24 24"><path fill="currentColor" opacity="0.9" d="M3 6.5A2.5 2.5 0 015.5 4h4.17a2 2 0 011.42.59l1.32 1.32a1 1 0 00.71.29H18.5A2.5 2.5 0 0121 8.7v8.8a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5v-11z"/></svg>
+              <span class="proj-name">tarmac</span>
+              <span class="branch-pill">main</span>
+              <span class="proj-hover-actions">
+                <button class="proj-act-btn git-btn" title="打开独立 Git 历史窗口" onclick="event.stopPropagation();openGitWindow('tarmac')">
+                  <svg width="13" height="13"><use href="#icon-git"/></svg>
+                </button>
+                <button class="proj-act-btn files-btn" title="打开独立文件窗口" onclick="event.stopPropagation();openFileWindow('tarmac')">
+                  <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg>
+                </button>
+              </span>
+            </div>
+            <div class="session-list" id="list-tarmac"></div>
+          </div>
+
+          <div class="project-group" data-project="api-gateway">
+            <div class="project-row" ondblclick="openFileWindow('api-gateway')" onclick="toggleGroup(this)" title="单击折叠 · 双击打开独立文件窗口">
+              <svg class="proj-chev" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6l3.5 4 3.5-4"/></svg>
+              <svg class="proj-folder" viewBox="0 0 24 24"><path fill="currentColor" opacity="0.9" d="M3 6.5A2.5 2.5 0 015.5 4h4.17a2 2 0 011.42.59l1.32 1.32a1 1 0 00.71.29H18.5A2.5 2.5 0 0121 8.7v8.8a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5v-11z"/></svg>
+              <span class="proj-name">api-gateway</span>
+              <span class="branch-pill">feat/limit</span>
+              <span class="proj-hover-actions">
+                <button class="proj-act-btn git-btn" title="打开独立 Git 历史窗口" onclick="event.stopPropagation();openGitWindow('api-gateway')">
+                  <svg width="13" height="13"><use href="#icon-git"/></svg>
+                </button>
+                <button class="proj-act-btn files-btn" title="打开独立文件窗口" onclick="event.stopPropagation();openFileWindow('api-gateway')">
+                  <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg>
+                </button>
+              </span>
+            </div>
+            <div class="session-list" id="list-api-gateway"></div>
+          </div>
+
+          <!-- Unified Recent Projects (Local + Remote Combined) -->
+          <div class="recent-header">
+            <span class="recent-title">历史项目</span>
+            <span class="recent-sub">本机 · 远程统一</span>
+          </div>
+          <div id="unified-recent-list"></div>
+        </div>
+
+        <div class="side-foot">
+          <button class="foot-btn" onclick="showToast('已创建新 Shell (Ctrl+Shift+N)')">
+            <span>+ 新建 Shell</span><span class="kbd-key">⌃⇧N</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <div class="main-stage">
+
+        <!-- VIEW 1: Terminal Workspace -->
+        <div class="terminal-pane" id="view-terminal">
+          <div class="term-subbar">
+            <div class="term-subbar-left">
+              <span id="term-agent-badge" class="term-chip">Claude Code</span>
+              <button class="model-pill" id="term-model-pill" onclick="showModelSourceToast()" title="当前会话模型与推理级别">
+                <span class="model-name" id="term-model-name">claude-opus-4-6</span>
+                <span class="model-sep" id="term-effort-sep"></span>
+                <span class="effort-wrap effort-high" id="term-effort-wrap">
+                  <span class="effort-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                  <span class="effort-label" id="term-effort-label">High</span>
+                </span>
+              </button>
+              <span class="term-path" id="term-cwd">/home/me/projects/tarmac</span>
+            </div>
+            <div class="term-subbar-right">
+              <button class="term-chip action" onclick="openGitWindow(currentSession.project)">
+                <svg width="12" height="12"><use href="#icon-git"/></svg>
+                <span>Git 窗口</span>
+              </button>
+              <button class="term-chip action" onclick="openFileWindow(currentSession.project)">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg>
+                <span>文件窗口</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="term-body" id="term-body"></div>
+
+          <div class="hooks-card" id="hooks-card" hidden>
+            <div class="hooks-head">
+              <div class="hooks-badge"><svg width="18" height="18"><use href="#logo-agy"/></svg></div>
+              <div>
+                <div class="hooks-title">配置 Antigravity statusLine 转发</div>
+                <div class="hooks-sub">写入前自动备份原配置 · 可随时一键撤销</div>
+              </div>
+            </div>
+            <p class="hooks-desc">将 statusLine 转发给 Tarmac 以实时展示配额圆环、模型与推理级别；原有状态栏命令通过 <code>--forward</code> 保留输出。</p>
+            <div class="hooks-plan">目标：~/.gemini/antigravity-cli/settings.json<br>标记：# tarmac-app</div>
+            <div class="hooks-actions">
+              <button class="apple-btn ghost" onclick="toggleHooksCard(false)">暂不提醒</button>
+              <button class="apple-btn primary" onclick="toggleHooksCard(false);showToast('已授权安装 Antigravity statusLine 转发')">授权安装</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 2: Usage Dashboard -->
+        <div class="dashboard-pane" id="view-dashboard" hidden>
+          <div class="dash-inner">
+            <div class="dash-header">
+              <div class="dash-title-group">
+                <h2>Agent Token 用量统计</h2>
+                <p id="dash-date-range">2025-12-20 至 2026-12-19 · 本地时区 Asia/Shanghai</p>
+              </div>
+              <div class="dash-controls">
+                <div class="apple-seg" id="dash-period-seg">
+                  <button class="active" data-period="year">年</button>
+                  <button data-period="month">月</button>
+                  <button data-period="week">周</button>
+                  <button data-period="day">日</button>
+                </div>
+                <button class="filter-pill" id="dash-host-filter" onclick="cycleDashFilter('host')">主机：全部</button>
+                <button class="filter-pill" id="dash-agent-filter" onclick="cycleDashFilter('agent')">Agent：全部</button>
+              </div>
+            </div>
+
+            <div class="bento-top">
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>区间总用量与 Token 构成</span><span style="color:var(--sys-green);font-weight:600">缓存命中率 68.4%</span></div>
+                <div class="hero-token-row">
+                  <div class="ring-wrap" style="width:94px;height:94px">
+                    <svg class="ring-svg" width="94" height="94" viewBox="0 0 94 94">
+                      <circle class="ring-track" cx="47" cy="47" r="39" stroke-width="8"/>
+                      <circle class="ring-fill" cx="47" cy="47" r="39" stroke-width="8" stroke="var(--sys-mint)" stroke-dasharray="245.04" stroke-dashoffset="77.4"/>
+                      <circle class="ring-track" cx="47" cy="47" r="28" stroke-width="7"/>
+                      <circle class="ring-fill" cx="47" cy="47" r="28" stroke-width="7" stroke="var(--sys-blue)" stroke-dasharray="175.93" stroke-dashoffset="112.6"/>
+                    </svg>
+                    <div style="position:absolute;text-align:center">
+                      <div style="font-family:var(--font-mono);font-size:15px;font-weight:700">68%</div>
+                      <div style="font-size:9.5px;color:var(--text-tertiary)">缓存命中</div>
+                    </div>
+                  </div>
+                  <div style="flex:1;min-width:0">
+                    <div class="hero-number" id="dash-total-tokens">48.6M</div>
+                    <div class="hero-delta">↑ 较上周期 +14.2% · 跨 2 台主机已就绪</div>
+                    <div class="storage-bar" style="margin-top:12px;margin-bottom:0">
+                      <span style="width:22%;background:var(--sys-blue)"></span>
+                      <span style="width:58%;background:var(--sys-mint)"></span>
+                      <span style="width:11%;background:var(--sys-purple)"></span>
+                      <span style="width:9%;background:var(--sys-orange)"></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="token-mini-grid">
+                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-blue)"></span>输入(含缓存)</div><div class="v" id="dash-m-in">44.2M</div></div>
+                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-mint)"></span>缓存读取</div><div class="v" id="dash-m-cr">28.1M</div></div>
+                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-purple)"></span>缓存写入</div><div class="v" id="dash-m-cw">5.4M</div></div>
+                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-orange)"></span>输出</div><div class="v" id="dash-m-out">4.4M</div></div>
+                </div>
+              </div>
+
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>实时账户配额圆环</span><span style="color:var(--text-tertiary)">Claude Code · 本机</span></div>
+                <div class="quota-bento-body">
+                  <svg class="ring-svg" width="110" height="110" viewBox="0 0 110 110" style="flex:none">
+                    <circle class="ring-track" cx="55" cy="55" r="45" stroke-width="9"/>
+                    <circle class="ring-fill" cx="55" cy="55" r="45" stroke-width="9" stroke="var(--sys-orange)" stroke-dasharray="282.74" stroke-dashoffset="73.5"/>
+                    <circle class="ring-track" cx="55" cy="55" r="32" stroke-width="9"/>
+                    <circle class="ring-fill" cx="55" cy="55" r="32" stroke-width="9" stroke="var(--sys-green)" stroke-dasharray="201.06" stroke-dashoffset="124.7"/>
+                  </svg>
+                  <div class="quota-ring-stats">
+                    <div class="pop-ring-row">
+                      <div class="pop-ring-row-top"><span style="color:var(--text-secondary)">5 小时滚动窗口</span><strong style="color:var(--sys-green)">38%</strong></div>
+                      <div class="cap-bar"><i style="width:38%;background:var(--sys-green)"></i></div>
+                      <span style="font-size:11px;color:var(--text-tertiary)">2h14m 后复位 (16:46)</span>
+                    </div>
+                    <div class="pop-ring-row">
+                      <div class="pop-ring-row-top"><span style="color:var(--text-secondary)">7 天配额窗口</span><strong style="color:var(--sys-orange)">74%</strong></div>
+                      <div class="cap-bar"><i style="width:74%;background:var(--sys-orange)"></i></div>
+                      <span style="font-size:11px;color:var(--text-tertiary)">3d5h 后复位 (12-22)</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="apple-card">
+              <div class="card-eyebrow">
+                <span id="dash-chart-title">近一年活跃热力图</span>
+                <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-tertiary)">
+                  少
+                  <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-0);display:inline-block"></i>
+                  <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-1);display:inline-block"></i>
+                  <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-2);display:inline-block"></i>
+                  <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-3);display:inline-block"></i>
+                  <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-4);display:inline-block"></i>
+                  多
+                </span>
+              </div>
+              <div class="heatmap-wrap" id="dash-heatmap-box"><div class="heatmap-grid" id="dash-heatmap"></div></div>
+              <div class="week-bars" id="dash-week-box" hidden></div>
+            </div>
+
+            <div class="bento-bottom">
+              <div class="apple-card"><div class="card-eyebrow"><span>按项目用量分布</span><span style="color:var(--text-tertiary)">占比进度条</span></div><div class="rank-list" id="dash-rank-projects"></div></div>
+              <div class="apple-card"><div class="card-eyebrow"><span>按 Agent 用量分布</span><span style="color:var(--text-tertiary)">4 家已采集</span></div><div class="rank-list" id="dash-rank-agents"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 3: Design Spec (v4 — Pure 3-Window Architecture, No Worktree) -->
+        <div class="spec-pane" id="view-spec" hidden>
+          <div class="spec-inner">
+            <div class="spec-hero">
+              <h1>Tarmac · Apple 风格 UI 与交互规范（v4 定稿草案）</h1>
+              <p>三窗口职责分离：主窗口专注多 Agent 终端监控、独立文件窗口专注代码浏览编辑、独立 Git 窗口专注「点线分支提交图 + 选中提交修改内容」，全程保持只读 Git 边界、无 Worktree 写操作负担。</p>
+            </div>
+
+            <div class="spec-grid-2">
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>1. Context 上下文圆环阈值</span><span>区别于累计 Token</span></div>
+                <div class="spec-ring-demo">
+                  <div class="ring-demo-item">
+                    <div class="ring-wrap" style="width:46px;height:46px">
+                      <svg class="ring-svg" width="46" height="46" viewBox="0 0 46 46">
+                        <circle class="ring-track" cx="23" cy="23" r="18" stroke-width="4.5"/>
+                        <circle class="ring-fill" cx="23" cy="23" r="18" stroke-width="4.5" stroke="var(--sys-mint)" stroke-dasharray="113.1" stroke-dashoffset="78"/>
+                      </svg>
+                      <span style="position:absolute;font-family:var(--font-mono);font-size:11px;font-weight:600">31%</span>
+                    </div>
+                    <span>充裕 (&lt;60%)</span>
+                  </div>
+                  <div class="ring-demo-item">
+                    <div class="ring-wrap" style="width:46px;height:46px">
+                      <svg class="ring-svg" width="46" height="46" viewBox="0 0 46 46">
+                        <circle class="ring-track" cx="23" cy="23" r="18" stroke-width="4.5"/>
+                        <circle class="ring-fill" cx="23" cy="23" r="18" stroke-width="4.5" stroke="var(--sys-orange)" stroke-dasharray="113.1" stroke-dashoffset="40.7"/>
+                      </svg>
+                      <span style="position:absolute;font-family:var(--font-mono);font-size:11px;font-weight:600">64%</span>
+                    </div>
+                    <span>关注 (60–84%)</span>
+                  </div>
+                  <div class="ring-demo-item">
+                    <div class="ring-wrap" style="width:46px;height:46px">
+                      <svg class="ring-svg" width="46" height="46" viewBox="0 0 46 46">
+                        <circle class="ring-track" cx="23" cy="23" r="18" stroke-width="4.5"/>
+                        <circle class="ring-fill" cx="23" cy="23" r="18" stroke-width="4.5" stroke="var(--sys-red)" stroke-dasharray="113.1" stroke-dashoffset="14.7"/>
+                      </svg>
+                      <span style="position:absolute;font-family:var(--font-mono);font-size:11px;font-weight:600">87%</span>
+                    </div>
+                    <span>建议压缩 (≥85%)</span>
+                  </div>
+                  <div class="ring-demo-item">
+                    <div class="ring-wrap" style="width:46px;height:46px">
+                      <svg class="ring-svg" width="46" height="46" viewBox="0 0 46 46">
+                        <circle class="ring-track" cx="23" cy="23" r="18" stroke-width="4.5" stroke-dasharray="4 4"/>
+                      </svg>
+                      <span style="position:absolute;font-family:var(--font-mono);font-size:10px;color:var(--text-secondary)">48K</span>
+                    </div>
+                    <span>上限未知降级</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>2. Agent 数据采集能力对照</span><span>不猜测未知字段</span></div>
+                <table class="spec-table" style="margin-top:4px">
+                  <thead><tr><th>Agent</th><th>Context 来源</th><th>上限来源</th><th>模型 / 推理级别</th></tr></thead>
+                  <tbody>
+                    <tr><td>Claude Code</td><td>statusLine / 最新 usage</td><td><code>context_window_size</code></td><td>模型有 / effort 视版本</td></tr>
+                    <tr><td>Codex</td><td>rollout <code>last_token_usage</code></td><td><code>model_context_window</code></td><td>rollout <code>turn_context</code></td></tr>
+                    <tr><td>Antigravity</td><td>最新 <code>PLANNER_RESPONSE</code></td><td>statusLine 或仅显数值</td><td>同字段内置</td></tr>
+                    <tr><td>Kimi</td><td>最新 <code>wire.jsonl</code></td><td>无上限，虚线环显数值</td><td>仅模型名</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="spec-grid-3">
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>3. 左侧栏入口布局</span></div>
+                <ul class="spec-list">
+                  <li><strong>项目行双入口</strong>：每个项目行右侧提供「Git 历史窗口」与「独立文件窗口」两个极简图标按钮，不引入 Worktree 层级。</li>
+                  <li><strong>统一历史项目</strong>：底部单一「历史项目」区合并本机与远程主机，项目后用来源胶囊标记。</li>
+                </ul>
+              </div>
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>4. 独立 Git 历史窗口</span></div>
+                <ul class="spec-list">
+                  <li><strong>左栏提交图</strong>：多泳道 SVG 点线提交轨道（含分叉/合并连线）+ 分支/HEAD/Tag 胶囊 + 提交信息与短 Hash。</li>
+                  <li><strong>右栏修改内容</strong>：选中提交的元数据、<code>+增/-删</code> 比例条、文件过滤芯片与完整只读 Unified Diff。</li>
+                </ul>
+              </div>
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>5. 协议与生命周期边界</span></div>
+                <ul class="spec-list">
+                  <li><strong>纯只读 Git 扩展</strong>：协议 v5 仅新增只读 <code>git-log</code> / <code>git-show</code>，本机与远程 SSH 共用工作目录边界校验。</li>
+                  <li><strong>独立窗口生命周期</strong>：关闭 Git 窗口或文件窗口均不触发 daemon 退出确认。</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div><!-- /.main-stage -->
+
+      <!-- Right Xcode-Style Inspector -->
+      <aside class="inspector" id="inspector">
+        <div class="insp-head">
+          <div class="insp-seg" id="insp-seg">
+            <button class="active" data-tab="history">输入记录</button>
+            <button data-tab="diag">诊断与配额</button>
+          </div>
+          <button class="mini-icon-btn" title="隐藏检查器 (Ctrl+Shift+H)" onclick="toggleInspector(false)">
+            <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="insp-body" id="insp-history-tab"></div>
+
+        <div class="insp-body" id="insp-diag-tab" hidden>
+          <div class="diag-card" id="diag-ctx-card">
+            <div class="diag-card-title"><span>当前 Context 占用</span><span id="diag-ctx-val" style="font-family:var(--font-mono)"></span></div>
+            <div class="cap-bar"><i id="diag-ctx-bar"></i></div>
+            <div style="margin-top:6px;font-size:11px;color:var(--text-tertiary)" id="diag-ctx-sub"></div>
+          </div>
+
+          <div class="diag-card" id="diag-model-card">
+            <div class="diag-card-title"><span>模型与推理级别</span><span id="diag-model-source" style="font-size:10.5px;color:var(--text-tertiary)"></span></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+              <span id="diag-model-name" style="font-family:var(--font-mono);font-size:12.5px;font-weight:600"></span>
+              <span id="diag-effort-badge" class="sess-effort-tag high"></span>
+            </div>
+            <div class="cap-bar"><i id="diag-effort-bar"></i></div>
+          </div>
+
+          <div class="diag-card">
+            <div class="diag-card-title"><span>Token 缓存命中率</span><span id="diag-cache-pct" style="font-family:var(--font-mono);color:var(--sys-green)"></span></div>
+            <div class="cap-bar"><i id="diag-cache-bar" style="background:var(--sys-mint)"></i></div>
+            <div style="margin-top:6px;font-size:11px;color:var(--text-tertiary)" id="diag-cache-note"></div>
+          </div>
+
+          <div class="diag-card" id="diag-quota-card">
+            <div class="diag-card-title"><span>配额健康度</span><span style="font-size:11px;color:var(--text-tertiary)">实时快照</span></div>
+            <div id="diag-quota-bars" style="display:flex;flex-direction:column;gap:10px"></div>
+          </div>
+
+          <div class="inset-group" id="diag-kv-group"></div>
+        </div>
+      </aside>
+
+    </div><!-- /.workspace -->
+  </section>
+
+  <!-- ======================================================================
+       Independent Git History Window (Left: Dot-Line Graph + Branches + Msg,
+       Right: Selected Commit Modifications / Diff)
+       ====================================================================== -->
+  <section class="float-win" id="git-window" hidden onmousedown="focusWindow('git')">
+    <div class="float-titlebar" id="git-win-drag">
+      <div class="float-tb-left">
+        <div class="traffic-lights">
+          <button class="tl-btn close" title="关闭 Git 窗口" onclick="closeGitWindow()">×</button>
+          <button class="tl-btn min" title="最小化" onclick="closeGitWindow()">−</button>
+          <button class="tl-btn max" title="缩放" onclick="toggleWinMax('git-window')">+</button>
+        </div>
+        <svg width="15" height="15" style="color:var(--sys-mint);flex:none"><use href="#icon-git"/></svg>
+        <span class="float-win-title" id="gw-proj-title">tarmac</span>
+        <span class="branch-pill" id="gw-branch-pill">main</span>
+        <span class="host-tag local" id="gw-host-tag">本机</span>
+        <span class="float-win-path" id="gw-root-path">/home/me/projects/tarmac</span>
+      </div>
+      <div class="float-tb-right">
+        <button class="proto-chip" id="gw-insert-btn" onclick="insertCommitToSession()">插入提交引用到当前会话</button>
+        <div class="win-controls" aria-hidden="true">
+          <button class="win-btn" onclick="closeGitWindow()">─</button>
+          <button class="win-btn" onclick="toggleWinMax('git-window')">□</button>
+          <button class="win-btn close" onclick="closeGitWindow()">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="git-body">
+      <!-- Left: Dot-line Commit Graph + Branch Badges + Subject -->
+      <div class="git-left">
+        <div class="git-left-bar">
+          <div class="git-filter-seg" id="gw-branch-filter">
+            <button class="active" data-scope="all" onclick="setGitScope('all')">全部分支</button>
+            <button data-scope="current" onclick="setGitScope('current')">仅当前分支</button>
+          </div>
+          <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-tertiary)" id="gw-commit-count">6 次提交</span>
+        </div>
+        <div class="git-commit-list" id="gw-commit-list"></div>
+      </div>
+
+      <!-- Right: Selected Commit Summary & Full Modified Content -->
+      <div class="git-right">
+        <div class="commit-hero" id="gw-commit-hero"></div>
+        <div class="git-diff-scroll" id="gw-diff-scroll"></div>
+        <div class="file-statusbar">
+          <span id="gw-status-left">只读 Git 历史 · 协议 v5</span>
+          <span style="font-family:var(--font-mono)" id="gw-status-right"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       Independent Project File Window (Separate from Git History Window)
+       ====================================================================== -->
+  <section class="float-win" id="file-window" hidden onmousedown="focusWindow('files')">
+    <div class="float-titlebar" id="file-win-drag">
+      <div class="float-tb-left">
+        <div class="traffic-lights">
+          <button class="tl-btn close" title="关闭文件窗口" onclick="closeFileWindow()">×</button>
+          <button class="tl-btn min" title="最小化" onclick="closeFileWindow()">−</button>
+          <button class="tl-btn max" title="缩放" onclick="toggleWinMax('file-window')">+</button>
+        </div>
+        <svg width="15" height="15" viewBox="0 0 24 24" style="color:var(--sys-blue);flex:none"><path fill="currentColor" d="M3 6.5A2.5 2.5 0 015.5 4h4.17a2 2 0 011.42.59l1.32 1.32a1 1 0 00.71.29H18.5A2.5 2.5 0 0121 8.7v8.8a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5v-11z"/></svg>
+        <span class="float-win-title" id="fw-proj-title">tarmac</span>
+        <span class="branch-pill" id="fw-branch-pill">main</span>
+        <span class="host-tag local" id="fw-host-tag">本机</span>
+        <span class="float-win-path" id="fw-root-path">/home/me/projects/tarmac</span>
+      </div>
+      <div class="float-tb-right">
+        <button class="proto-chip" id="fw-insert-btn" onclick="insertFileToSession()">插入路径引用到当前会话</button>
+        <div class="win-controls" aria-hidden="true">
+          <button class="win-btn" onclick="closeFileWindow()">─</button>
+          <button class="win-btn" onclick="toggleWinMax('file-window')">□</button>
+          <button class="win-btn close" onclick="closeFileWindow()">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-win-subbar">
+      <div class="file-tabs" id="fw-tabs"></div>
+      <span style="font-size:11px;color:var(--text-tertiary)">独立文件窗口 · 不遮挡终端</span>
+    </div>
+
+    <div class="file-body">
+      <div class="file-side" id="fw-side"></div>
+      <div class="file-editor">
+        <div class="code-area" id="fw-code-area"></div>
+        <div class="file-statusbar">
+          <span id="fw-status-left">Rust · UTF-8 · 协议 v5 只限工作目录</span>
+          <span style="font-family:var(--font-mono)" id="fw-status-right"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+/* ==========================================================================
+   Mock Data (Strictly Neutral — Clean No-Worktree Repo + Rich Git Graph)
+   ========================================================================== */
+const HOSTS = {
+  local:  { name: '本机', isRemote: false, tz: 'UTC+08:00', clock: '14:32', cpu: 34, cores: 12, memUsed: 12.4, memTotal: 32.0, memPct: 39, down: '1.5M', up: '85K' },
+  remote: { name: 'build-box', addr: '10.0.0.24', isRemote: true, tz: 'UTC+00:00', clock: '06:32', cpu: 82, cores: 32, memUsed: 54.8, memTotal: 64.0, memPct: 86, down: '18.2M', up: '4.1M' }
+};
+
+const EFFORT_META = {
+  low:    { label: 'Low',    short: 'L',  pct: 25,  color: 'var(--sys-green)' },
+  medium: { label: 'Medium', short: 'M',  pct: 50,  color: 'var(--sys-blue)' },
+  high:   { label: 'High',   short: 'H',  pct: 75,  color: 'var(--sys-orange)' },
+  xhigh:  { label: 'XHigh',  short: 'XH', pct: 100, color: 'var(--sys-purple)' }
+};
+
+const SESSIONS = [
+  {
+    id: 's1', host: 'local', project: 'tarmac', branch: 'main', cwd: '/home/me/projects/tarmac',
+    brand: 'claude', brandLabel: 'Claude Code', model: 'claude-opus-4-6', effort: 'high', modelSource: 'statusLine + transcript',
+    context: {
+      pct: 64, usedLabel: '128K', limitLabel: '200K', remainLabel: '72K', source: 'statusLine context_window',
+      breakdown: [['系统与工具定义', '24K', 'var(--sys-blue)'], ['缓存命中上下文', '86K', 'var(--sys-mint)'], ['本轮新增消息', '18K', 'var(--sys-orange)']]
+    },
+    state: 'working', stateLabel: '工作中', unread: 0,
+    preview: '重构标题栏配额与 Context 为进度圆环并补单测',
+    token: { compact: '1.2M', total: '1,234,567', input: '1,200,000', cacheRead: '800,000', cacheWrite: '142,000', output: '34,567', cachePct: 67, segs: [24, 58, 11, 7] },
+    quotas: [{ period: '5h', pct: 38, reset: '2h14m', resetAt: '今日 16:46' }, { period: '7d', pct: 74, reset: '3d5h', resetAt: '12-22 19:30' }],
+    quotaSource: '账户配额（statusLine 转发）', observedAt: '14:31:40',
+    records: [
+      { day: '今天', time: '14:28', text: '把标题栏的 Context 窗口和 5h/7d 配额都改成进度圆环，超过 85% 标红提醒压缩。' },
+      { day: '今天', time: '14:05', text: '点左侧项目行的 Git 图标弹出独立 Git 历史窗口，左列点线分支图，右列看选中提交改动。' }
+    ],
+    diag: [['状态', '工作中 (hooks 已验证)'], ['分支', 'main'], ['会话 ID', 'cl-8f3a19'], ['工作目录', '/home/me/projects/tarmac'], ['Hooks', '已安装 · 10 项生效']],
+    terminalHtml:
+`<span class="t-muted">╭─</span> <span class="t-bold">Claude Code</span> <span class="t-muted">· claude-opus-4-6 (High) ·</span> <span class="t-teal">tarmac (main)</span>
+<span class="t-muted">╰─▶</span> 重构标题栏配额与 Context 为进度圆环并补单测
+
+<span class="t-amber">●</span> <span class="t-bold">Read</span> <span class="t-link" onclick="openFileWindow('tarmac')">apps/tarmac-app/src/titlebar/model.rs</span>
+<span class="t-green">✓</span> Context 占用 <span class="t-amber">64% (128K / 200K)</span>，已同步至标题栏圆环与左侧水位条。
+
+<span class="t-amber">●</span> <span class="t-bold">Bash</span> <span class="t-muted">cargo test -p tarmac-app titlebar::</span>
+  running 6 tests ... <span class="t-green">ok</span>
+
+<span class="t-teal">❯</span> <span class="t-muted">点击左侧项目行上的 Git 图标（或上方「Git 窗口」）打开独立提交历史窗口…</span> <span class="t-cursor"></span>`
+  },
+  {
+    id: 's2', host: 'local', project: 'tarmac', branch: 'main', cwd: '/home/me/projects/tarmac',
+    brand: 'codex', brandLabel: 'Codex', model: 'gpt-5.3-codex', effort: 'xhigh', modelSource: 'rollout turn_context',
+    context: {
+      pct: 87, usedLabel: '223K', limitLabel: '256K', remainLabel: '33K', source: 'rollout last_token_usage / model_context_window',
+      breakdown: [['缓存命中上下文', '174K', 'var(--sys-mint)'], ['非缓存输入', '49K', 'var(--sys-orange)'], ['剩余安全余量', '33K', 'var(--sys-red)']]
+    },
+    state: 'waiting', stateLabel: '等待输入', unread: 2,
+    preview: '已完成 14 项布局回归测试，当前 Context 已达 87%',
+    token: { compact: '1.9M', total: '1,912,480', input: '1,820,000', cacheRead: '1,410,000', cacheWrite: '42,000', output: '92,480', cachePct: 77, segs: [19, 71, 4, 6] },
+    quotas: [{ period: '5h', pct: 22, reset: '3h40m', resetAt: '今日 18:12' }, { period: '7d', pct: 46, reset: '5d1h', resetAt: '12-24 15:30' }],
+    quotaSource: '账户配额（rollout 快照）', observedAt: '14:29:12',
+    records: [{ day: '今天', time: '14:20', text: '跑一下 tarmac-app 的布局与多窗口生命周期回归测试。' }],
+    diag: [['状态', '等待输入 (rollout 已绑定)'], ['分支', 'main'], ['会话 ID', 'cx-29c4b0'], ['工作目录', '/home/me/projects/tarmac']],
+    terminalHtml:
+`<span class="t-muted">codex ·</span> <span class="t-bold">gpt-5.3-codex</span> <span class="t-pink">[reasoning: xhigh]</span> <span class="t-muted">· /home/me/projects/tarmac</span>
+
+<span class="t-green">✓</span> 已完成 14 项定向测试，全部通过。
+<span class="t-red">⚠</span> 当前 Context 占用 <span class="t-red">87% (223K / 256K)</span>，标题栏圆环与左侧水位条已标红提示 <code>/compact</code>。
+
+<span class="t-green">›</span> <span class="t-cursor"></span>`
+  },
+  {
+    id: 's3', host: 'local', project: 'api-gateway', branch: 'feat/limit', cwd: '/home/me/projects/api-gateway',
+    brand: 'agy', brandLabel: 'Antigravity', model: 'Gemini 4 Neon', effort: 'high', modelSource: 'statusLine model.id',
+    context: {
+      pct: 31, usedLabel: '310K', limitLabel: '1.0M', remainLabel: '690K', source: 'transcript 最新 PLANNER_RESPONSE',
+      breakdown: [['缓存读取上下文', '238K', 'var(--sys-mint)'], ['非缓存输入', '72K', 'var(--sys-blue)']]
+    },
+    state: 'permission', stateLabel: '等待授权', unread: 1,
+    preview: '请求执行：cargo run --bin migrate -- --dry-run',
+    token: { compact: '2.1M', total: '2,108,420', input: '1,980,000', cacheRead: '1,210,000', cacheWrite: '240,000', output: '128,420', cachePct: 61, segs: [26, 54, 12, 8] },
+    quotas: [{ period: '5h', pct: 86, reset: '48m', resetAt: '今日 15:20' }, { period: '7d', pct: 62, reset: '2d9h', resetAt: '12-21 23:30' }],
+    quotaSource: '账户配额（statusLine 转发）', observedAt: '14:31:55',
+    records: [{ day: '今天', time: '14:26', text: '给限流中间件加上滑动窗口单元测试，并验证 dry-run 迁移。' }],
+    diag: [['状态', '等待授权 (工具确认中)'], ['分支', 'feat/limit'], ['会话 ID', 'ag-71e009'], ['工作目录', '/home/me/projects/api-gateway']],
+    terminalHtml:
+`<span class="t-blue">◆ Antigravity</span> <span class="t-muted">· Gemini 4 Neon (High) · api-gateway (feat/limit)</span>
+
+已更新 <span class="t-link" onclick="openFileWindow('api-gateway')">src/middleware/rate_limit.rs</span> 并补充滑动窗口边界测试。
+
+<span class="t-red">╭─ 需要你的授权 ──────────────────────────────────────╮</span>
+<span class="t-red">│</span> 命令：<span class="t-bold">cargo run --bin migrate -- --dry-run</span>          <span class="t-red">│</span>
+<span class="t-red">│</span> [Y] 允许本次   [A] 本会话允许   [N] 拒绝            <span class="t-red">│</span>
+<span class="t-red">╰─────────────────────────────────────────────────────╯</span>
+
+<span class="t-amber">›</span> <span class="t-cursor"></span>`
+  },
+  {
+    id: 's4', host: 'local', project: 'api-gateway', branch: 'feat/limit', cwd: '/home/me/projects/api-gateway',
+    brand: 'shell', brandLabel: 'zsh', model: null, effort: null, modelSource: null, context: null,
+    state: 'idle', stateLabel: '空闲', unread: 0, preview: 'git status -sb', token: null, quotas: [],
+    records: [{ day: '今天', time: '14:10', text: 'git status -sb' }],
+    diag: [['状态', '空闲 (zsh)'], ['进程 PID', '49104'], ['工作目录', '/home/me/projects/api-gateway']],
+    terminalHtml:
+`<span class="t-teal">~/projects/api-gateway</span> <span class="t-pink">feat/limit</span> <span class="t-green">❯</span> git status -sb
+## feat/limit...origin/feat/limit
+ M src/middleware/rate_limit.rs
+
+<span class="t-teal">~/projects/api-gateway</span> <span class="t-pink">feat/limit</span> <span class="t-green">❯</span> <span class="t-cursor"></span>`
+  },
+  {
+    id: 's5', host: 'remote', project: 'ml-worker', branch: 'exp/kv', cwd: '/srv/work/ml-worker',
+    brand: 'kimi', brandLabel: 'Kimi', model: 'kimi-code/k3', effort: null, modelSource: 'wire.jsonl usage.record',
+    context: {
+      pct: null, usedLabel: '48K', limitLabel: null, remainLabel: null, source: 'wire.jsonl 最新 usage.record（未上报上限）',
+      breakdown: [['缓存读取上下文', '36K', 'var(--sys-mint)'], ['非缓存输入', '12K', 'var(--sys-blue)']]
+    },
+    state: 'working', stateLabel: '工作中', unread: 3, preview: '分析 KV cache 内存峰值并生成 benchmark 报告',
+    token: { compact: '890K', total: '892,410', input: '840,000', cacheRead: '590,000', cacheWrite: '88,000', output: '52,410', cachePct: 70, segs: [22, 62, 10, 6] },
+    quotas: [{ period: '5h', pct: 14, reset: '4h05m', resetAt: '今日 18:37' }, { period: '月', pct: 52, reset: '11d6h', resetAt: '12-30 20:30' }],
+    quotaSource: '账户配额（来自账户接口）', observedAt: '06:31:50',
+    records: [{ day: '今天', time: '06:24', text: '在 build-box 上跑一轮 batch=32 的 KV cache 压测并输出峰值内存。' }],
+    diag: [['主机', 'build-box (10.0.0.24)'], ['状态', '工作中 (SSH bridge 正常)'], ['工作目录', '/srv/work/ml-worker']],
+    terminalHtml:
+`<span class="t-blue">✦ Kimi Code</span> <span class="t-muted">· kimi-code/k3 @ build-box · /srv/work/ml-worker (exp/kv)</span>
+
+<span class="t-amber">●</span> 正在汇总 batch=32 压测结果…
+  p50 latency : <span class="t-green">14.2 ms</span>   peak VRAM : <span class="t-teal">18.6 / 24.0 GiB</span>
+
+<span class="t-muted">注：Kimi 未上报上下文窗口上限，上方 Context 自动降级为虚线圆环 + 48K。</span>
+
+<span class="t-blue">❯</span> <span class="t-cursor"></span>`
+  }
+];
+
+const RECENT_PROJECTS = [
+  { name: 'inference-bench', path: '/srv/work/inference-bench', hostType: 'remote', hostLabel: 'build-box', online: true },
+  { name: 'cli-toolkit',     path: '/home/me/projects/cli-toolkit', hostType: 'local', hostLabel: '本机', online: true },
+  { name: 'design-tokens',   path: '/home/me/projects/design-tokens', hostType: 'local', hostLabel: '本机', online: true },
+  { name: 'dataset-etl',     path: '/data/pipelines/dataset-etl', hostType: 'offline', hostLabel: 'gpu-node · 离线', online: false }
+];
+
+/* Multi-lane Dot-Line Git History Data (with Branch Fork & Merge Curves) */
+const GIT_REPOS = {
+  tarmac: {
+    name: 'tarmac', branch: 'main', root: '/home/me/projects/tarmac', hostType: 'local', hostLabel: '本机',
+    commits: [
+      {
+        hash: 'e4b91c2', fullHash: 'e4b91c2a7d93018f2b04c51e9a81f0b3c2d7e61a',
+        lane: 0, color: '#0a84ff', onCurrent: true,
+        // lanes passing through top -> center -> bottom, plus branch/merge curves
+        topLanes: [], bottomLanes: [0, 1], mergeFrom: 1,
+        refs: [{ txt: 'HEAD → main', cls: 'head' }],
+        msg: 'Merge branch \'feat/apple-ui\'：合并标题栏圆环与独立窗口',
+        author: 'Alex Chen', time: '18 分钟前', add: 186, del: 42,
+        files: [
+          {
+            path: 'apps/tarmac-app/src/titlebar/model.rs', status: 'M', add: 62, del: 14,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -34,8 +34,19 @@ pub struct QuotaWindowView {' },
+              { ln: '34', kind: 'ctx', text: '     pub used_percent: u64,' },
+              { ln: '35', kind: 'ctx', text: '     pub reset: String,' },
+              { ln: '36', kind: 'ctx', text: '     pub tone: Tone,' },
+              { ln: '37', kind: 'ctx', text: ' }' },
+              { ln: '38', kind: 'add', text: '+pub struct ContextWindowView {' },
+              { ln: '39', kind: 'add', text: '+    pub used_tokens: u64,' },
+              { ln: '40', kind: 'add', text: '+    pub limit_tokens: Option<u64>,' },
+              { ln: '41', kind: 'add', text: '+    pub used_percent: Option<u64>,' },
+              { ln: '42', kind: 'add', text: '+}' }
+            ]
+          },
+          {
+            path: 'apps/tarmac-app/src/titlebar/mod.rs', status: 'M', add: 124, del: 28,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -214,7 +214,9 @@ pub fn render(...) -> AnyElement {' },
+              { ln: '214', kind: 'del', text: '-    left = left.child(div().child(limits));' },
+              { ln: '215', kind: 'add', text: '+    left = left.child(render_context_ring(&u.context));' },
+              { ln: '216', kind: 'add', text: '+    left = left.child(render_quota_rings(&u.windows));' }
+            ]
+          }
+        ]
+      },
+      {
+        hash: '9a2f7d0', fullHash: '9a2f7d04c81e55b20d174a66f3e091b2a7c84d01',
+        lane: 1, color: '#32d7c8', onCurrent: false,
+        topLanes: [0, 1], bottomLanes: [0, 1],
+        refs: [{ txt: 'feat/apple-ui', cls: 'branch' }],
+        msg: 'feat: 拆分独立 Git 历史窗口与独立项目文件窗口',
+        author: 'Alex Chen', time: '1 小时前', add: 248, del: 89,
+        files: [
+          {
+            path: 'apps/tarmac-app/src/git_window.rs', status: 'A', add: 192, del: 0,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -0,0 +1,14 @@' },
+              { ln: '1', kind: 'add', text: '+//! Read-only Git commit graph and diff window.' },
+              { ln: '2', kind: 'add', text: '+pub fn open_git_window(project: ProjectKey, cx: &mut App) {' },
+              { ln: '3', kind: 'add', text: '+    cx.open_window(git_window_options(&project), |window, cx| {' },
+              { ln: '4', kind: 'add', text: '+        cx.new(|cx| GitHistoryView::new(project, window, cx))' },
+              { ln: '5', kind: 'add', text: '+    });' },
+              { ln: '6', kind: 'add', text: '+}' }
+            ]
+          },
+          {
+            path: 'apps/tarmac-app/src/sidebar/mod.rs', status: 'M', add: 56, del: 89,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -458,6 +458,8 @@ fn render_host_section(...) {' },
+              { ln: '458', kind: 'del', text: '-    // Double-click switches embedded center view' },
+              { ln: '459', kind: 'add', text: '+    // Project row hover buttons open independent Git / File windows' },
+              { ln: '460', kind: 'add', text: '+    row = row.child(git_window_btn).child(file_window_btn);' }
+            ]
+          }
+        ]
+      },
+      {
+        hash: '7c1e3b4', fullHash: '7c1e3b49d20a18c34f56b78e9012a34c56d78e91',
+        lane: 1, color: '#32d7c8', onCurrent: false,
+        topLanes: [0, 1], bottomLanes: [0], forkFrom: 0,
+        refs: [],
+        msg: 'style: 引入 Apple Sequoia 深浅双主题令牌与毛玻璃 Popover',
+        author: 'Alex Chen', time: '3 小时前', add: 134, del: 52,
+        files: [
+          {
+            path: 'apps/tarmac-app/src/theme.rs', status: 'M', add: 134, del: 52,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -15,8 +15,12 @@' },
+              { ln: '15', kind: 'del', text: '-pub const TITLEBAR_HEIGHT: f32 = 36.0;' },
+              { ln: '16', kind: 'add', text: '+pub const TITLEBAR_HEIGHT: f32 = 44.0;' },
+              { ln: '17', kind: 'add', text: '+pub const SYS_BLUE: u32 = 0x0a84ff;' },
+              { ln: '18', kind: 'add', text: '+pub const SYS_GREEN: u32 = 0x30d158;' },
+              { ln: '19', kind: 'add', text: '+pub const SYS_ORANGE: u32 = 0xff9f0a;' },
+              { ln: '20', kind: 'add', text: '+pub const SYS_RED: u32 = 0xff453a;' }
+            ]
+          }
+        ]
+      },
+      {
+        hash: 'd66c7fe', fullHash: 'd66c7fe1a9b82c34d5e6f708192a3b4c5d6e7f80',
+        lane: 0, color: '#0a84ff', onCurrent: true,
+        topLanes: [0], bottomLanes: [0],
+        refs: [{ txt: 'origin/main', cls: 'remote' }],
+        msg: 'fix: Windows 安装包随附官方 ConPTY 修复滚轮历史',
+        author: 'Alex Chen', time: '昨天 21:12', add: 64, del: 12,
+        files: [
+          {
+            path: 'scripts/package-rust.mjs', status: 'M', add: 64, del: 12,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -95,4 +95,9 @@ function stageWindowsConpty() {' },
+              { ln: '95', kind: 'add', text: '+ const CONPTY_VERSION = "1.25.261109001";' },
+              { ln: '96', kind: 'add', text: '+ verifySha256(archive, EXPECTED_CONPTY_SHA256);' },
+              { ln: '97', kind: 'add', text: '+ copyNextToBinary(["conpty.dll", "OpenConsole.exe"]);' }
+            ]
+          }
+        ]
+      },
+      {
+        hash: '34d348d', fullHash: '34d348d88a1c77f09e22b41a66d09c8e11a2b3c4',
+        lane: 0, color: '#0a84ff', onCurrent: true,
+        topLanes: [0], bottomLanes: [0],
+        refs: [],
+        msg: 'feat: 接入卡片支持一键配置 Antigravity statusLine 转发',
+        author: 'Alex Chen', time: '3 天前', add: 318, del: 24,
+        files: [
+          {
+            path: 'crates/tarmac-agents/src/agy/status_line.rs', status: 'A', add: 318, del: 24,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -1,6 +1,10 @@' },
+              { ln: '1', kind: 'add', text: '+pub struct AgyStatusLine;' },
+              { ln: '2', kind: 'add', text: '+// Plan -> SHA-256 hash check -> backup -> atomic write' }
+            ]
+          }
+        ]
+      },
+      {
+        hash: '6a5c0db', fullHash: '6a5c0db12f4a890bcde1234567890abcdef12345',
+        lane: 0, color: '#0a84ff', onCurrent: true,
+        topLanes: [0], bottomLanes: [],
+        refs: [{ txt: 'v0.4.1', cls: 'tag' }],
+        msg: 'fix: GPUI 终端 binary 模式下恢复 Codex 回车提交证据',
+        author: 'Alex Chen', time: '6 天前', add: 42, del: 9,
+        files: [
+          {
+            path: 'crates/tarmac-core/src/session.rs', status: 'M', add: 42, del: 9,
+            lines: [
+              { ln: '', kind: 'hunk', text: '@@ -310,4 +310,5 @@' },
+              { ln: '310', kind: 'del', text: '- if binary != Some(true) && data.contains(\'\\r\') {' },
+              { ln: '311', kind: 'add', text: '+ if input_contains_enter(&bytes) {' }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+};
+GIT_REPOS['api-gateway'] = { ...GIT_REPOS.tarmac, name: 'api-gateway', branch: 'feat/limit', root: '/home/me/projects/api-gateway' };
+GIT_REPOS['ml-worker'] = { ...GIT_REPOS.tarmac, name: 'ml-worker', branch: 'exp/kv', root: '/srv/work/ml-worker', hostType: 'remote', hostLabel: 'build-box' };
+
+const PROJECT_FILES = {
+  tarmac: {
+    name: 'tarmac', branch: 'main', root: '/home/me/projects/tarmac', hostType: 'local', hostLabel: '本机',
+    files: [
+      {
+        id: 'model.rs', label: 'src/titlebar/model.rs', badge: 'M', dirty: true, lang: 'Rust',
+        lines: [
+          { ln: 38, code: 'pub struct ContextWindowView {', diff: 'add' },
+          { ln: 39, code: '    pub used_tokens: u64,', diff: 'add' },
+          { ln: 40, code: '    pub limit_tokens: Option<u64>,', diff: 'add' },
+          { ln: 41, code: '    pub used_percent: Option<u64>,', diff: 'add' },
+          { ln: 42, code: '}', diff: 'add' },
+          { ln: 43, code: '' },
+          { ln: 44, code: 'pub struct QuotaWindowView {' },
+          { ln: 45, code: '    pub period: String,' },
+          { ln: 46, code: '    pub used_percent: u64,' },
+          { ln: 47, code: '    pub reset: String,' },
+          { ln: 48, code: '}' }
+        ]
+      },
+      {
+        id: 'theme.rs', label: 'src/theme.rs', badge: 'M', dirty: false, lang: 'Rust',
+        lines: [
+          { ln: 1, code: '//! Apple Sequoia visual tokens.' },
+          { ln: 2, code: 'pub const TITLEBAR_HEIGHT: f32 = 44.0;', diff: 'add' },
+          { ln: 3, code: 'pub const SYS_BLUE: u32 = 0x0a84ff;' },
+          { ln: 4, code: 'pub const SYS_GREEN: u32 = 0x30d158;' },
+          { ln: 5, code: 'pub const SYS_ORANGE: u32 = 0xff9f0a;' },
+          { ln: 6, code: 'pub const SYS_RED: u32 = 0xff453a;' }
+        ]
+      }
+    ]
+  }
+};
+PROJECT_FILES['api-gateway'] = { ...PROJECT_FILES.tarmac, name: 'api-gateway', branch: 'feat/limit', root: '/home/me/projects/api-gateway' };
+PROJECT_FILES['ml-worker'] = { ...PROJECT_FILES.tarmac, name: 'ml-worker', branch: 'exp/kv', root: '/srv/work/ml-worker', hostType: 'remote', hostLabel: 'build-box' };
+
+/* ==========================================================================
+   State & Helpers
+   ========================================================================== */
+let currentSession = SESSIONS[0];
+let currentMode = 'terminal';
+let inspectorOpen = true;
+let inspectorTab = 'history';
+let openPopover = null;
+let muted = false;
+let dashPeriod = 'year';
+let dashHostIdx = 0;
+let dashAgentIdx = 0;
+
+let gitWinOpen = false;
+let gitWinProject = 'tarmac';
+let gitScope = 'all';
+let gitSelectedIdx = 0;
+let gitSelectedFileFilter = 'all';
+
+let fileWinOpen = false;
+let fileWinProject = 'tarmac';
+let fileWinActiveFile = 'model.rs';
+let zCounter = 42;
+
+const DASH_HOSTS = ['全部', '本机', 'build-box'];
+const DASH_AGENTS = ['全部', 'Claude Code', 'Codex', 'Kimi', 'Antigravity'];
+
+function ctxColor(pct) { return pct == null ? 'var(--text-tertiary)' : pct < 60 ? 'var(--sys-mint)' : pct < 85 ? 'var(--sys-orange)' : 'var(--sys-red)'; }
+function quotaColor(pct) { return pct < 50 ? 'var(--sys-green)' : pct < 80 ? 'var(--sys-orange)' : 'var(--sys-red)'; }
+function sysColor(pct) { return pct < 70 ? 'var(--sys-green)' : pct < 90 ? 'var(--sys-orange)' : 'var(--sys-red)'; }
+function setRing(el, r, pct, color) {
+  const c = 2 * Math.PI * r;
+  const v = Math.max(0, Math.min(100, pct));
+  el.setAttribute('stroke-dasharray', c.toFixed(2));
+  el.setAttribute('stroke-dashoffset', (c * (1 - v / 100)).toFixed(2));
+  el.style.stroke = color;
+}
+function brandLogoId(b) { return { claude: '#logo-claude', codex: '#logo-codex', kimi: '#logo-kimi', agy: '#logo-agy', shell: '#logo-shell' }[b] || '#logo-shell'; }
+function brandColor(b) { return { claude: 'var(--brand-claude)', codex: 'var(--brand-codex)', kimi: 'var(--brand-kimi)', agy: 'var(--brand-agy)', shell: 'var(--brand-shell)' }[b] || 'var(--brand-shell)'; }
+function escapeHtml(str) { return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+/* ==========================================================================
+   Sidebar Rendering
+   ========================================================================== */
+function renderSidebar() {
+  const buckets = { 'ml-worker': [], 'tarmac': [], 'api-gateway': [] };
+  SESSIONS.forEach(s => buckets[s.project].push(s));
+
+  Object.entries(buckets).forEach(([proj, list]) => {
+    const el = document.getElementById('list-' + proj);
+    if (!el) return;
+    el.innerHTML = list.map(s => {
+      const active = s.id === currentSession.id ? 'active' : '';
+      const stateCls = s.state === 'permission' ? 'sess-state permission' : 'sess-state';
+      const previewCls = s.state === 'permission' ? 'sess-preview alert' : 'sess-preview';
+      const eff = s.effort ? EFFORT_META[s.effort] : null;
+      let meterHtml = '';
+      if (s.context) {
+        const hasPct = s.context.pct != null;
+        const barW = hasPct ? s.context.pct : 28;
+        const barCol = ctxColor(s.context.pct);
+        const lbl = hasPct ? `Ctx ${s.context.pct}%` : `Ctx ${s.context.usedLabel}`;
+        meterHtml = `
+          <div class="sess-micro-meter" title="当前 Context 上下文占用水位">
+            <span class="sess-micro-track"><i style="width:${barW}%;background:${barCol}"></i></span>
+            <span class="sess-micro-label" style="color:${hasPct && s.context.pct >= 85 ? 'var(--sys-red)' : ''}">${lbl}</span>
+            ${eff ? `<span class="sess-effort-tag ${s.effort}" title="推理级别：${eff.label}">${eff.short}</span>` : ''}
+          </div>`;
+      }
+      return `
+        <button class="session-item ${active}" onclick="selectSession('${s.id}')">
+          <div class="sess-top">
+            <span class="agent-icon-box" style="color:${brandColor(s.brand)}"><svg><use href="${brandLogoId(s.brand)}"/></svg></span>
+            <span class="sess-brand">${s.brandLabel}</span>
+            <span class="${stateCls}"><span class="state-dot ${s.state}"></span><span>${s.stateLabel}</span></span>
+            <span class="sess-right-meta">${s.unread > 0 ? `<span class="unread-pill">${s.unread}</span>` : ''}</span>
+          </div>
+          <div class="${previewCls}">${s.preview}</div>
+          ${meterHtml}
+        </button>`;
+    }).join('');
+  });
+
+  document.querySelectorAll('.project-group').forEach(g => {
+    const row = g.querySelector('.project-row');
+    row.classList.toggle('has-git', gitWinOpen && g.dataset.project === gitWinProject);
+    row.classList.toggle('has-files', fileWinOpen && g.dataset.project === fileWinProject);
+  });
+
+  document.getElementById('unified-recent-list').innerHTML = RECENT_PROJECTS.map(p => {
+    const badge = p.hostType === 'local'
+      ? `<span class="host-tag local">${p.hostLabel}</span>`
+      : `<span class="host-tag ${p.hostType}"><span class="ht-dot"></span><span>${p.hostLabel}</span></span>`;
+    const msg = p.online ? `正在 ${p.hostLabel} 的 ${p.path} 新建 Shell…` : `远程主机 ${p.hostLabel} 当前离线，请先重连`;
+    return `<button class="recent-row" title="${p.path}" onclick="showToast('${msg}')">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="opacity:0.55;flex:none"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+      <span class="r-name">${p.name}</span>${badge}
+    </button>`;
+  }).join('');
+}
+
+/* ==========================================================================
+   Active Session Rendering (Context + Token + Quotas + Model + Inspector)
+   ========================================================================== */
+function renderActiveSession() {
+  const s = currentSession;
+  const host = HOSTS[s.host];
+
+  const hostPill = document.getElementById('tb-host-pill');
+  hostPill.hidden = !host.isRemote;
+  if (host.isRemote) document.getElementById('tb-host-name').textContent = host.name;
+
+  // Context Ring
+  const ctxBtn = document.getElementById('tb-ctx-btn');
+  const diagCtxCard = document.getElementById('diag-ctx-card');
+  if (s.context) {
+    ctxBtn.hidden = false; diagCtxCard.hidden = false;
+    const c = s.context, hasPct = c.pct != null, col = ctxColor(c.pct);
+    const tbTrack = document.getElementById('tb-ctx-track'), tbRing = document.getElementById('tb-ctx-ring');
+    const popTrack = document.getElementById('pop-ctx-track'), popRing = document.getElementById('pop-ctx-ring');
+    if (hasPct) {
+      tbTrack.removeAttribute('stroke-dasharray'); popTrack.removeAttribute('stroke-dasharray');
+      setRing(tbRing, 6.8, c.pct, col); setRing(popRing, 30, c.pct, col);
+      document.getElementById('tb-ctx-pct').textContent = c.pct + '%';
+      document.getElementById('tb-ctx-pct').style.color = col;
+      document.getElementById('tb-ctx-ratio').textContent = `${c.usedLabel}/${c.limitLabel}`;
+      document.getElementById('pop-ctx-center').textContent = c.pct + '%';
+      document.getElementById('pop-ctx-center').style.color = col;
+      document.getElementById('pop-ctx-used').textContent = c.usedLabel;
+      document.getElementById('pop-ctx-bar').style.width = c.pct + '%';
+      document.getElementById('pop-ctx-bar').style.background = col;
+      document.getElementById('pop-ctx-limit-note').textContent = `窗口上限 ${c.limitLabel} · 剩余约 ${c.remainLabel}`;
+      document.getElementById('pop-ctx-advice').innerHTML = c.pct >= 85
+        ? '⚠️ 当前上下文已超过 85%，建议执行 <code>/compact</code> 或开启新对话。'
+        : '上下文空间健康；超过 85% 时圆环自动变红提醒。';
+      document.getElementById('diag-ctx-val').textContent = `${c.pct}% · ${c.usedLabel}/${c.limitLabel}`;
+      document.getElementById('diag-ctx-val').style.color = col;
+      document.getElementById('diag-ctx-bar').style.width = c.pct + '%';
+      document.getElementById('diag-ctx-bar').style.background = col;
+      document.getElementById('diag-ctx-sub').textContent = `剩余约 ${c.remainLabel} · 来源：${c.source}`;
+    } else {
+      tbTrack.setAttribute('stroke-dasharray', '3 3'); popTrack.setAttribute('stroke-dasharray', '5 4');
+      setRing(tbRing, 6.8, 0, 'transparent'); setRing(popRing, 30, 0, 'transparent');
+      document.getElementById('tb-ctx-pct').textContent = c.usedLabel;
+      document.getElementById('tb-ctx-pct').style.color = 'var(--text-primary)';
+      document.getElementById('tb-ctx-ratio').textContent = '上限未知';
+      document.getElementById('pop-ctx-center').textContent = c.usedLabel;
+      document.getElementById('pop-ctx-center').style.color = 'var(--text-primary)';
+      document.getElementById('pop-ctx-used').textContent = c.usedLabel;
+      document.getElementById('pop-ctx-bar').style.width = '0%';
+      document.getElementById('pop-ctx-limit-note').textContent = '该 Agent 未上报上下文上限，仅展示最近一轮输入';
+      document.getElementById('pop-ctx-advice').textContent = '遵循容错原则：缺少官方上限字段时不估算百分比。';
+      document.getElementById('diag-ctx-val').textContent = `${c.usedLabel}（上限未知）`;
+      document.getElementById('diag-ctx-val').style.color = 'var(--text-secondary)';
+      document.getElementById('diag-ctx-bar').style.width = '0%';
+      document.getElementById('diag-ctx-sub').textContent = `来源：${c.source}`;
+    }
+    document.getElementById('pop-ctx-source').textContent = c.source;
+    document.getElementById('pop-ctx-kv').innerHTML = c.breakdown.map(([k, v, sw]) =>
+      `<div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:${sw}"></span>${k}</span><span class="kv-val">${v}</span></div>`).join('');
+  } else { ctxBtn.hidden = true; diagCtxCard.hidden = true; }
+
+  // Token Pill
+  const tokenBtn = document.getElementById('tb-token-btn');
+  if (s.token) {
+    tokenBtn.hidden = false;
+    document.getElementById('tb-token-val').textContent = s.token.compact;
+    const spans = tokenBtn.querySelectorAll('.mini-segbar span');
+    spans[0].style.width = s.token.segs[0] + '%'; spans[1].style.width = (s.token.segs[1] + s.token.segs[2]) + '%'; spans[2].style.width = s.token.segs[3] + '%';
+    document.getElementById('pop-token-total').textContent = s.token.total;
+    document.getElementById('pop-token-cache-badge').textContent = `缓存命中 ${s.token.cachePct}%`;
+    document.getElementById('pop-token-bar').innerHTML = `<span style="width:${s.token.segs[0]}%;background:var(--sys-blue)"></span><span style="width:${s.token.segs[1]}%;background:var(--sys-mint)"></span><span style="width:${s.token.segs[2]}%;background:var(--sys-purple)"></span><span style="width:${s.token.segs[3]}%;background:var(--sys-orange)"></span>`;
+    document.getElementById('pop-token-kv').innerHTML = `
+      <div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:var(--sys-blue)"></span>输入（含缓存）</span><span class="kv-val">${s.token.input}</span></div>
+      <div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:var(--sys-mint)"></span>缓存读取</span><span class="kv-val">${s.token.cacheRead}</span></div>
+      <div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:var(--sys-purple)"></span>缓存写入</span><span class="kv-val">${s.token.cacheWrite}</span></div>
+      <div class="kv-row"><span class="kv-key"><span class="kv-swatch" style="background:var(--sys-orange)"></span>输出</span><span class="kv-val">${s.token.output}</span></div>`;
+  } else { tokenBtn.hidden = true; }
+
+  // Quotas
+  const quotaBtn = document.getElementById('tb-quota-btn');
+  if (s.quotas.length >= 2) {
+    quotaBtn.hidden = false;
+    const [q1, q2] = s.quotas, c1 = quotaColor(q1.pct), c2 = quotaColor(q2.pct);
+    setRing(document.getElementById('tb-q1-ring'), 6.8, q1.pct, c1);
+    document.getElementById('tb-q1-period').textContent = q1.period;
+    document.getElementById('tb-q1-pct').textContent = q1.pct + '%'; document.getElementById('tb-q1-pct').style.color = c1;
+    document.getElementById('tb-q1-reset').textContent = q1.reset;
+    setRing(document.getElementById('tb-q2-ring'), 6.8, q2.pct, c2);
+    document.getElementById('tb-q2-period').textContent = q2.period;
+    document.getElementById('tb-q2-pct').textContent = q2.pct + '%'; document.getElementById('tb-q2-pct').style.color = c2;
+    document.getElementById('tb-q2-reset').textContent = q2.reset;
+    document.getElementById('pop-quota-source').textContent = s.quotaSource;
+    document.getElementById('pop-quota-observed').textContent = s.observedAt;
+    setRing(document.getElementById('pop-ring-outer'), 31, q2.pct, c2);
+    setRing(document.getElementById('pop-ring-inner'), 20.5, q1.pct, c1);
+    document.getElementById('pop-quota-rows').innerHTML = [q1, q2].map(q => {
+      const col = quotaColor(q.pct);
+      return `<div class="pop-ring-row"><div class="pop-ring-row-top"><span style="color:var(--text-secondary)">${q.period} 窗口</span><strong style="color:${col}">${q.pct}%</strong></div><div class="cap-bar"><i style="width:${q.pct}%;background:${col}"></i></div><span style="font-size:10.5px;color:var(--text-tertiary)">${q.reset} 后复位（${q.resetAt}）</span></div>`;
+    }).join('');
+  } else { quotaBtn.hidden = true; }
+
+  // System Gauges
+  const cpuCol = sysColor(host.cpu), memCol = sysColor(host.memPct);
+  setRing(document.getElementById('tb-cpu-ring'), 6, host.cpu, cpuCol);
+  document.getElementById('tb-cpu-val').textContent = host.cpu + '%';
+  document.getElementById('tb-cpu-val').style.color = host.cpu >= 70 ? cpuCol : 'var(--text-primary)';
+  const memBar = document.getElementById('tb-mem-bar'); memBar.style.width = host.memPct + '%'; memBar.style.background = memCol;
+  document.getElementById('tb-mem-val').textContent = host.memUsed.toFixed(1) + 'G';
+  document.getElementById('tb-mem-val').style.color = host.memPct >= 70 ? memCol : 'var(--text-primary)';
+  document.getElementById('tb-net-val').textContent = `↓${host.down} ↑${host.up}`;
+  document.getElementById('tb-clock').textContent = host.clock;
+  document.getElementById('pop-sys-host').textContent = host.isRemote ? `远程主机 · ${host.name}` : '本机系统监控';
+  document.getElementById('pop-sys-tz').textContent = `${host.clock} (${host.tz})`;
+  setRing(document.getElementById('pop-sys-cpu-ring'), 27, host.cpu, cpuCol);
+  document.getElementById('pop-sys-cpu-txt').textContent = host.cpu + '%';
+  document.getElementById('pop-sys-cores').textContent = `CPU · ${host.cores} 核`;
+  setRing(document.getElementById('pop-sys-mem-ring'), 27, host.memPct, memCol);
+  document.getElementById('pop-sys-mem-txt').textContent = host.memPct + '%';
+  document.getElementById('pop-sys-mem-sub').textContent = `${host.memUsed.toFixed(1)} / ${host.memTotal.toFixed(1)} GiB`;
+  document.getElementById('pop-sys-down').textContent = host.down + 'B/s';
+  document.getElementById('pop-sys-up').textContent = host.up + 'B/s';
+
+  // Terminal Subbar & Model Pill
+  document.getElementById('term-agent-badge').textContent = s.brandLabel;
+  document.getElementById('term-cwd').textContent = s.cwd;
+  document.getElementById('term-body').innerHTML = s.terminalHtml;
+
+  const modelPill = document.getElementById('term-model-pill');
+  const effortSep = document.getElementById('term-effort-sep');
+  const effortWrap = document.getElementById('term-effort-wrap');
+  const diagModelCard = document.getElementById('diag-model-card');
+  if (s.model) {
+    modelPill.hidden = false; diagModelCard.hidden = false;
+    document.getElementById('term-model-name').textContent = s.model;
+    document.getElementById('diag-model-name').textContent = s.model;
+    document.getElementById('diag-model-source').textContent = s.modelSource || '';
+    const badge = document.getElementById('diag-effort-badge'), eBar = document.getElementById('diag-effort-bar');
+    if (s.effort && EFFORT_META[s.effort]) {
+      const em = EFFORT_META[s.effort];
+      effortSep.hidden = false; effortWrap.hidden = false; effortWrap.className = `effort-wrap effort-${s.effort}`;
+      document.getElementById('term-effort-label').textContent = em.label;
+      badge.style.background = ''; badge.style.color = ''; badge.className = `sess-effort-tag ${s.effort}`;
+      badge.textContent = `推理：${em.label}`; eBar.style.width = em.pct + '%'; eBar.style.background = em.color;
+    } else {
+      effortSep.hidden = true; effortWrap.hidden = true; badge.className = 'sess-effort-tag';
+      badge.style.background = 'var(--pill-bg)'; badge.style.color = 'var(--text-tertiary)';
+      badge.textContent = '推理级别未上报'; eBar.style.width = '0%';
+    }
+  } else { modelPill.hidden = true; diagModelCard.hidden = true; }
+
+  document.getElementById('gw-insert-btn').textContent = `插入提交引用到 ${s.brandLabel}`;
+  document.getElementById('fw-insert-btn').textContent = `插入路径引用到 ${s.brandLabel}`;
+
+  // Inspector
+  const histEl = document.getElementById('insp-history-tab');
+  let lastDay = '';
+  histEl.innerHTML = s.records.map(r => {
+    const h = r.day !== lastDay ? `<div class="insp-day">${r.day}</div>` : ''; lastDay = r.day;
+    return `${h}<button class="rec-card" onclick="this.classList.toggle('expanded')"><div class="rec-meta"><span>${r.time}</span><span>点击展开</span></div><p class="rec-text">${r.text}</p></button>`;
+  }).join('');
+
+  const cachePct = s.token ? s.token.cachePct : 0;
+  document.getElementById('diag-cache-pct').textContent = s.token ? cachePct + '%' : '—';
+  document.getElementById('diag-cache-bar').style.width = cachePct + '%';
+  document.getElementById('diag-cache-note').textContent = s.token ? `缓存读取 ${s.token.cacheRead} / 输入 ${s.token.input}` : '原生 Shell 不采集 Token';
+
+  const qCard = document.getElementById('diag-quota-card');
+  if (s.quotas.length) {
+    qCard.hidden = false;
+    document.getElementById('diag-quota-bars').innerHTML = s.quotas.map(q => {
+      const col = quotaColor(q.pct);
+      return `<div><div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px"><span style="color:var(--text-secondary)">${q.period} 窗口 · ${q.reset} 复位</span><span style="font-family:var(--font-mono);font-weight:600;color:${col}">${q.pct}%</span></div><div class="cap-bar"><i style="width:${q.pct}%;background:${col}"></i></div></div>`;
+    }).join('');
+  } else { qCard.hidden = true; }
+
+  document.getElementById('diag-kv-group').innerHTML = s.diag.map(([k, v]) => `<div class="inset-row"><span class="inset-label">${k}</span><span class="inset-value" title="${v}">${v}</span></div>`).join('');
+}
+
+function showModelSourceToast() {
+  if (!currentSession.model) return;
+  const eff = currentSession.effort ? ` · 推理 ${EFFORT_META[currentSession.effort].label}` : ' · 推理级别未上报';
+  showToast(`模型 ${currentSession.model}${eff}（来源：${currentSession.modelSource}）`);
+}
+function selectSession(id) {
+  const f = SESSIONS.find(x => x.id === id); if (!f) return;
+  currentSession = f; f.unread = 0;
+  if (currentMode !== 'terminal') setMode('terminal');
+  closePopovers(); renderSidebar(); renderActiveSession();
+}
+function toggleGroup(rowEl) { rowEl.parentElement.classList.toggle('collapsed'); }
+
+/* ==========================================================================
+   Independent Git History Window (Dot-Line Graph Left + Full Diff Right)
+   ========================================================================== */
+function laneX(lane) { return 16 + lane * 18; }
+function laneStroke(lane) { return lane === 0 ? '#0a84ff' : '#32d7c8'; }
+
+function buildGraphSvg(cm, idx, total, singleBranch) {
+  // Renders crisp vertical rails, merge/fork bezier curves, and the commit dot
+  const cx = singleBranch ? laneX(0) : laneX(cm.lane);
+  const cy = 30;
+  let paths = '';
+
+  if (singleBranch) {
+    if (idx > 0) paths += `<line x1="${cx}" y1="0" x2="${cx}" y2="${cy}" stroke="${laneStroke(0)}" stroke-width="2"/>`;
+    if (idx < total - 1) paths += `<line x1="${cx}" y1="${cy}" x2="${cx}" y2="66" stroke="${laneStroke(0)}" stroke-width="2"/>`;
+  } else {
+    (cm.topLanes || []).forEach(l => {
+      const x = laneX(l);
+      paths += `<line x1="${x}" y1="0" x2="${x}" y2="${cy}" stroke="${laneStroke(l)}" stroke-width="2" stroke-linecap="round"/>`;
+    });
+    (cm.bottomLanes || []).forEach(l => {
+      const x = laneX(l);
+      paths += `<line x1="${x}" y1="${cy}" x2="${x}" y2="66" stroke="${laneStroke(l)}" stroke-width="2" stroke-linecap="round"/>`;
+    });
+    if (cm.mergeFrom != null) {
+      const fx = laneX(cm.mergeFrom);
+      paths += `<path d="M ${fx} 66 C ${fx} 44, ${cx} 44, ${cx} ${cy}" fill="none" stroke="${laneStroke(cm.mergeFrom)}" stroke-width="2"/>`;
+    }
+    if (cm.forkFrom != null) {
+      const tx = laneX(cm.forkFrom);
+      paths += `<path d="M ${cx} ${cy} C ${cx} 50, ${tx} 46, ${tx} 66" fill="none" stroke="${laneStroke(cm.lane)}" stroke-width="2"/>`;
+    }
+  }
+  paths += `<circle cx="${cx}" cy="${cy}" r="5.2" fill="${singleBranch ? laneStroke(0) : cm.color}" stroke="var(--surface-2)" stroke-width="2.2"/>`;
+  return `<svg viewBox="0 0 52 66" preserveAspectRatio="none">${paths}</svg>`;
+}
+
+function openGitWindow(projKey) {
+  gitWinProject = GIT_REPOS[projKey] ? projKey : 'tarmac';
+  gitWinOpen = true;
+  gitSelectedIdx = 0;
+  gitSelectedFileFilter = 'all';
+  document.getElementById('git-window').hidden = false;
+  focusWindow('git');
+  document.getElementById('toggle-git-win-btn').classList.add('on');
+  renderGitWindow();
+  renderSidebar();
+}
+function closeGitWindow() {
+  gitWinOpen = false;
+  document.getElementById('git-window').hidden = true;
+  document.getElementById('toggle-git-win-btn').classList.remove('on');
+  renderSidebar();
+}
+function setGitScope(scope) {
+  gitScope = scope;
+  gitSelectedIdx = 0;
+  gitSelectedFileFilter = 'all';
+  document.querySelectorAll('#gw-branch-filter button').forEach(b => b.classList.toggle('active', b.dataset.scope === scope));
+  renderGitWindow();
+}
+function selectGitCommit(idx) {
+  gitSelectedIdx = idx;
+  gitSelectedFileFilter = 'all';
+  renderGitWindow();
+}
+function selectGitFileFilter(path) {
+  gitSelectedFileFilter = path;
+  renderGitWindow();
+}
+
+function renderGitWindow() {
+  const repo = GIT_REPOS[gitWinProject];
+  document.getElementById('gw-proj-title').textContent = repo.name;
+  document.getElementById('gw-branch-pill').textContent = repo.branch;
+  document.getElementById('gw-root-path').textContent = repo.root;
+  const tag = document.getElementById('gw-host-tag');
+  tag.className = `host-tag ${repo.hostType}`;
+  tag.innerHTML = repo.hostType === 'remote' ? `<span class="ht-dot"></span><span>${repo.hostLabel}</span>` : repo.hostLabel;
+
+  const list = gitScope === 'current' ? repo.commits.filter(c => c.onCurrent) : repo.commits;
+  document.getElementById('gw-commit-count').textContent = `${list.length} 次提交`;
+  if (gitSelectedIdx >= list.length) gitSelectedIdx = 0;
+
+  // Render Left Column: Dot-line Graph + Branch Badges + Commit Message
+  document.getElementById('gw-commit-list').innerHTML = list.map((cm, i) => `
+    <button class="commit-row ${i === gitSelectedIdx ? 'active' : ''}" onclick="selectGitCommit(${i})">
+      <div class="graph-cell">${buildGraphSvg(cm, i, list.length, gitScope === 'current')}</div>
+      <div class="commit-content">
+        <div class="commit-top-line"><span class="commit-subject">${cm.msg}</span></div>
+        ${cm.refs.length ? `<div class="commit-branches">${cm.refs.map(r => `<span class="ref-chip ${r.cls}">${r.txt}</span>`).join('')}</div>` : ''}
+        <div class="commit-sub-line"><span>${cm.hash} · ${cm.author}</span><span>${cm.time}</span></div>
+      </div>
+    </button>
+  `).join('');
+
+  // Render Right Column: Selected Commit Details + Modified Files Diff
+  const active = list[gitSelectedIdx] || list[0];
+  const tot = Math.max(1, active.add + active.del);
+  const addW = Math.round((active.add / tot) * 100);
+
+  document.getElementById('gw-commit-hero').innerHTML = `
+    <div class="commit-hero-top">
+      <h3>${active.msg}</h3>
+      <span class="commit-hash-pill" title="点击复制完整 Hash" onclick="showToast('已复制提交 Hash：${active.fullHash.slice(0, 12)}')">${active.hash}</span>
+    </div>
+    <div class="commit-hero-meta">
+      <span>作者：${active.author}</span>
+      <span>时间：${active.time}</span>
+      <span>改动：${active.files.length} 个文件</span>
+      <span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono)">
+        <span style="color:#5bd684">+${active.add}</span>
+        <span style="color:#ff6e67">-${active.del}</span>
+        <span class="diffstat-bar"><span class="diffstat-add" style="width:${addW}%"></span><span class="diffstat-del" style="width:${100 - addW}%"></span></span>
+      </span>
+    </div>
+    <div class="commit-files-strip">
+      <button class="cfile-pill ${gitSelectedFileFilter === 'all' ? 'active' : ''}" onclick="selectGitFileFilter('all')">全部改动 (${active.files.length})</button>
+      ${active.files.map(f => `
+        <button class="cfile-pill ${gitSelectedFileFilter === f.path ? 'active' : ''}" onclick="selectGitFileFilter('${f.path}')">
+          <span class="git-badge ${f.status}" style="margin:0">${f.status}</span>
+          <span>${f.path.split('/').pop()}</span>
+        </button>`).join('')}
+    </div>
+  `;
+
+  const visibleFiles = gitSelectedFileFilter === 'all' ? active.files : active.files.filter(f => f.path === gitSelectedFileFilter);
+  document.getElementById('gw-diff-scroll').innerHTML = visibleFiles.map(f => `
+    <div class="diff-file-card">
+      <div class="diff-file-head">
+        <span><span class="git-badge ${f.status}" style="margin-right:8px">${f.status}</span>${f.path}</span>
+        <span style="display:inline-flex;align-items:center;gap:8px;font-size:11px">
+          <span style="color:#5bd684">+${f.add}</span>
+          <span style="color:#ff6e67">-${f.del}</span>
+          <button style="color:#7ac0ff;font-size:11px" onclick="showToast('已插入 ${f.path} 到 ${currentSession.brandLabel}')">插入路径</button>
+        </span>
+      </div>
+      <div class="diff-lines">
+        ${f.lines.map(l => `
+          <div class="code-line ${l.kind === 'add' ? 'diff-add' : l.kind === 'del' ? 'diff-del' : l.kind === 'hunk' ? 'diff-hunk' : ''}">
+            <span class="code-ln">${l.ln}</span><span class="code-gutter"></span><span>${escapeHtml(l.text)}</span>
+          </div>`).join('')}
+      </div>
+    </div>
+  `).join('');
+
+  document.getElementById('gw-status-left').textContent = `git show ${active.hash} · 只读历史浏览`;
+  document.getElementById('gw-status-right').textContent = `${repo.hostLabel} · ${repo.name} (${repo.branch})`;
+}
+
+function insertCommitToSession() {
+  const repo = GIT_REPOS[gitWinProject];
+  const list = gitScope === 'current' ? repo.commits.filter(c => c.onCurrent) : repo.commits;
+  const cm = list[gitSelectedIdx] || list[0];
+  showToast(`已插入提交 ${cm.hash} 到 ${currentSession.brandLabel}`);
+}
+
+/* ==========================================================================
+   Independent File Window
+   ========================================================================== */
+function openFileWindow(projKey) {
+  fileWinProject = PROJECT_FILES[projKey] ? projKey : 'tarmac';
+  fileWinOpen = true;
+  fileWinActiveFile = PROJECT_FILES[fileWinProject].files[0].id;
+  document.getElementById('file-window').hidden = false;
+  focusWindow('files');
+  document.getElementById('toggle-file-win-btn').classList.add('on');
+  renderFileWindow();
+  renderSidebar();
+}
+function closeFileWindow() {
+  fileWinOpen = false;
+  document.getElementById('file-window').hidden = true;
+  document.getElementById('toggle-file-win-btn').classList.remove('on');
+  renderSidebar();
+}
+function renderFileWindow() {
+  const proj = PROJECT_FILES[fileWinProject];
+  document.getElementById('fw-proj-title').textContent = proj.name;
+  document.getElementById('fw-branch-pill').textContent = proj.branch;
+  document.getElementById('fw-root-path').textContent = proj.root;
+  const tag = document.getElementById('fw-host-tag');
+  tag.className = `host-tag ${proj.hostType}`;
+  tag.innerHTML = proj.hostType === 'remote' ? `<span class="ht-dot"></span><span>${proj.hostLabel}</span>` : proj.hostLabel;
+
+  document.getElementById('fw-tabs').innerHTML = proj.files.map(f => `
+    <button class="file-tab ${f.id === fileWinActiveFile ? 'active' : ''}" onclick="fileWinActiveFile='${f.id}';renderFileWindow()">
+      <span>${f.id}</span>${f.dirty ? '<span class="dirty"></span>' : ''}
+    </button>`).join('');
+  document.getElementById('fw-side').innerHTML = `<div style="font-size:11px;font-weight:600;color:var(--text-tertiary);padding:2px 8px 8px">项目文件</div>` +
+    proj.files.map(f => `
+      <button class="tree-item ${f.id === fileWinActiveFile ? 'active' : ''}" onclick="fileWinActiveFile='${f.id}';renderFileWindow()">
+        <span>📄</span><span>${f.label}</span><span class="git-badge ${f.badge}">${f.badge}</span>
+      </button>`).join('');
+  const active = proj.files.find(f => f.id === fileWinActiveFile) || proj.files[0];
+  document.getElementById('fw-code-area').innerHTML = active.lines.map(l => `
+    <div class="code-line ${l.diff ? 'diff-' + l.diff : ''}">
+      <span class="code-ln">${l.ln}</span><span class="code-gutter"></span><span>${escapeHtml(l.code)}</span>
+    </div>`).join('');
+  document.getElementById('fw-status-left').textContent = `${active.lang} · UTF-8 · 协议 v5 只限工作目录`;
+  document.getElementById('fw-status-right').textContent = `${proj.hostLabel} · ${active.label}`;
+}
+function insertFileToSession() {
+  const proj = PROJECT_FILES[fileWinProject];
+  const f = proj.files.find(x => x.id === fileWinActiveFile) || proj.files[0];
+  showToast(`已插入引用 ${proj.name}/${f.label} 到 ${currentSession.brandLabel}`);
+}
+
+/* Multi-Window Focus, Maximize & Dragging */
+function focusWindow(which) {
+  zCounter += 1;
+  const id = which === 'git' ? 'git-window' : which === 'files' ? 'file-window' : 'app-window';
+  document.getElementById(id).style.zIndex = zCounter;
+}
+function toggleWinMax(winId) {
+  const w = document.getElementById(winId);
+  const maxed = w.dataset.maxed === '1';
+  if (!maxed) {
+    w.dataset.prevStyle = w.getAttribute('style') || '';
+    w.dataset.maxed = '1';
+    w.style.top = '16px'; w.style.left = '20px'; w.style.right = '20px';
+    w.style.width = 'calc(100% - 40px)'; w.style.height = 'calc(100% - 36px)';
+  } else {
+    w.dataset.maxed = '0';
+    w.setAttribute('style', w.dataset.prevStyle || '');
+    focusWindow(winId === 'git-window' ? 'git' : 'files');
+  }
+}
+function bindDrag(handleId, winId, focusKey) {
+  const handle = document.getElementById(handleId);
+  const win = document.getElementById(winId);
+  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  handle.addEventListener('mousedown', e => {
+    if (e.target.closest('button')) return;
+    dragging = true; focusWindow(focusKey);
+    const sr = document.getElementById('desktop-stage').getBoundingClientRect();
+    const r = win.getBoundingClientRect();
+    sx = e.clientX; sy = e.clientY; ox = r.left - sr.left; oy = r.top - sr.top;
+    win.style.right = 'auto'; win.style.left = ox + 'px'; win.style.top = oy + 'px';
+  });
+  window.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    win.style.left = Math.max(8, ox + e.clientX - sx) + 'px';
+    win.style.top = Math.max(8, oy + e.clientY - sy) + 'px';
+  });
+  window.addEventListener('mouseup', () => { dragging = false; });
+}
+bindDrag('git-win-drag', 'git-window', 'git');
+bindDrag('file-win-drag', 'file-window', 'files');
+
+/* ==========================================================================
+   Popovers, Modes, Dashboard & Wiring
+   ========================================================================== */
+function togglePopover(key) {
+  const map = { ctx: ['pop-ctx', 'tb-ctx-btn'], token: ['pop-token', 'tb-token-btn'], quota: ['pop-quota', 'tb-quota-btn'], sys: ['pop-sys', 'tb-sys-btn'] };
+  const wasSame = openPopover === key;
+  closePopovers();
+  if (!wasSame) {
+    openPopover = key;
+    document.getElementById(map[key][0]).hidden = false;
+    document.getElementById(map[key][1]).classList.add('open');
+  }
+}
+function closePopovers() {
+  openPopover = null;
+  ['pop-ctx', 'pop-token', 'pop-quota', 'pop-sys'].forEach(id => document.getElementById(id).hidden = true);
+  ['tb-ctx-btn', 'tb-token-btn', 'tb-quota-btn', 'tb-sys-btn'].forEach(id => document.getElementById(id).classList.remove('open'));
+}
+function setMode(mode) {
+  currentMode = mode; closePopovers();
+  document.getElementById('view-terminal').hidden = mode !== 'terminal';
+  document.getElementById('view-dashboard').hidden = mode !== 'dashboard';
+  document.getElementById('view-spec').hidden = mode !== 'spec';
+  document.getElementById('sidebar').hidden = mode !== 'terminal';
+  document.getElementById('inspector').classList.toggle('closed', !inspectorOpen || mode !== 'terminal');
+  document.querySelectorAll('#main-mode-seg button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  document.getElementById('tb-dash-btn').classList.toggle('active', mode === 'dashboard');
+  document.getElementById('tb-dash-label').textContent = mode === 'dashboard' ? '返回' : '统计';
+}
+function renderDashboard() {
+  const periodMeta = {
+    year:  { total: '48.6M', in: '44.2M', cr: '28.1M', cw: '5.4M', out: '4.4M', range: '2025-12-20 至 2026-12-19 · 本地时区 Asia/Shanghai', chart: '近一年活跃热力图' },
+    month: { total: '6.8M',  in: '6.1M',  cr: '4.0M',  cw: '780K', out: '680K', range: '2026-12-01 至 2026-12-31 · 本月统计', chart: '12 月每日用量分布' },
+    week:  { total: '2.4M',  in: '2.2M',  cr: '1.5M',  cw: '260K', out: '210K', range: '2026-12-14 至 2026-12-20 · 本周统计', chart: '本周每日 Token 用量' },
+    day:   { total: '412K',  in: '378K',  cr: '254K',  cw: '44K',  out: '34K',  range: '2026-12-19 · 当日明细', chart: '当日分时段活跃趋势' }
+  }[dashPeriod];
+  document.getElementById('dash-date-range').textContent = periodMeta.range;
+  document.getElementById('dash-total-tokens').textContent = periodMeta.total;
+  document.getElementById('dash-m-in').textContent = periodMeta.in;
+  document.getElementById('dash-m-cr').textContent = periodMeta.cr;
+  document.getElementById('dash-m-cw').textContent = periodMeta.cw;
+  document.getElementById('dash-m-out').textContent = periodMeta.out;
+  document.getElementById('dash-chart-title').textContent = periodMeta.chart;
+
+  const hmBox = document.getElementById('dash-heatmap-box'), wkBox = document.getElementById('dash-week-box');
+  if (dashPeriod === 'year') {
+    hmBox.hidden = false; wkBox.hidden = true;
+    const grid = document.getElementById('dash-heatmap');
+    if (!grid.dataset.built) {
+      const days = ['一', '', '三', '', '五', '', '日'];
+      let html = '';
+      for (let r = 0; r < 7; r++) {
+        html += `<span class="hm-day-label">${days[r]}</span>`;
+        for (let c = 0; c < 52; c++) {
+          const seed = Math.sin(c * 12.9898 + r * 78.233) * 43758.5453;
+          const frac = seed - Math.floor(seed);
+          const lvl = frac < 0.25 ? 0 : frac < 0.5 ? 1 : frac < 0.72 ? 2 : frac < 0.9 ? 3 : 4;
+          const tokens = lvl === 0 ? '0' : `${Math.round(lvl * 110 + frac * 90)}K`;
+          html += `<span class="hm-cell ${c === 51 && r === 5 ? 'selected' : ''}" style="background:var(--heat-${lvl})" title="2026 第 ${c+1} 周 · ${tokens}" onclick="showToast('已选中日期：${tokens} tokens')"></span>`;
+        }
+      }
+      grid.innerHTML = html; grid.dataset.built = '1';
+    }
+  } else {
+    hmBox.hidden = true; wkBox.hidden = false;
+    wkBox.innerHTML = [
+      { lbl: '周一 14', val: '280K', pct: 48 }, { lbl: '周二 15', val: '410K', pct: 70 },
+      { lbl: '周三 16', val: '365K', pct: 62 }, { lbl: '周四 17', val: '590K', pct: 100 },
+      { lbl: '周五 18', val: '340K', pct: 58 }, { lbl: '周六 19', val: '412K', pct: 72, active: true },
+      { lbl: '周日 20', val: '95K', pct: 18 }
+    ].map(b => `<div class="week-col ${b.active ? 'active' : ''}" onclick="showToast('已选中 ${b.lbl}：${b.val}')"><span class="week-val">${b.val}</span><div class="week-bar-track"><div class="week-bar-fill" style="height:${b.pct}%"></div></div><span class="week-lbl">${b.lbl}</span></div>`).join('');
+  }
+  document.getElementById('dash-rank-projects').innerHTML = [
+    { name: '本机 · tarmac', val: '22.4M', pct: 46, color: 'var(--sys-blue)' },
+    { name: 'build-box · ml-worker', val: '14.1M', pct: 29, color: 'var(--sys-mint)' },
+    { name: '本机 · api-gateway', val: '8.7M', pct: 18, color: 'var(--sys-indigo)' },
+    { name: '本机 · cli-toolkit', val: '3.4M', pct: 7, color: 'var(--sys-purple)' }
+  ].map(p => `<div class="rank-item"><div class="rank-row-top"><span class="rank-name">${p.name}</span><span class="rank-nums"><span>${p.val}</span><span class="rank-pct">${p.pct}%</span></span></div><div class="cap-bar"><i style="width:${p.pct}%;background:${p.color}"></i></div></div>`).join('');
+  document.getElementById('dash-rank-agents').innerHTML = [
+    { name: 'Claude Code', logo: '#logo-claude', val: '21.9M', pct: 45, color: 'var(--brand-claude)' },
+    { name: 'Codex', logo: '#logo-codex', val: '12.6M', pct: 26, color: 'var(--sys-blue)' },
+    { name: 'Kimi', logo: '#logo-kimi', val: '8.3M', pct: 17, color: 'var(--brand-kimi)' },
+    { name: 'Antigravity', logo: '#logo-agy', val: '5.8M', pct: 12, color: 'var(--brand-agy)' }
+  ].map(a => `<div class="rank-item"><div class="rank-row-top"><span class="rank-name"><svg width="14" height="14" style="color:${a.color}"><use href="${a.logo}"/></svg>${a.name}</span><span class="rank-nums"><span>${a.val}</span><span class="rank-pct">${a.pct}%</span></span></div><div class="cap-bar"><i style="width:${a.pct}%;background:${a.color}"></i></div></div>`).join('');
+}
+function cycleDashFilter(kind) {
+  if (kind === 'host') {
+    dashHostIdx = (dashHostIdx + 1) % DASH_HOSTS.length;
+    const btn = document.getElementById('dash-host-filter');
+    btn.textContent = `主机：${DASH_HOSTS[dashHostIdx]}`; btn.classList.toggle('active', dashHostIdx > 0);
+  } else {
+    dashAgentIdx = (dashAgentIdx + 1) % DASH_AGENTS.length;
+    const btn = document.getElementById('dash-agent-filter');
+    btn.textContent = `Agent：${DASH_AGENTS[dashAgentIdx]}`; btn.classList.toggle('active', dashAgentIdx > 0);
+  }
+}
+function toggleHooksCard(force) {
+  const card = document.getElementById('hooks-card');
+  const next = typeof force === 'boolean' ? force : card.hidden;
+  if (next && currentMode !== 'terminal') setMode('terminal');
+  card.hidden = !next;
+  document.getElementById('toggle-hooks-btn').classList.toggle('on', next);
+}
+function toggleInspector(force) {
+  inspectorOpen = typeof force === 'boolean' ? force : !inspectorOpen;
+  document.getElementById('inspector').classList.toggle('closed', !inspectorOpen || currentMode !== 'terminal');
+  document.getElementById('tb-inspector-btn').classList.toggle('active', inspectorOpen);
+  document.getElementById('toggle-inspector-proto').classList.toggle('on', inspectorOpen);
+}
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toast'); el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 2500);
+}
+
+document.getElementById('tb-ctx-btn').addEventListener('click', e => { e.stopPropagation(); togglePopover('ctx'); });
+document.getElementById('tb-token-btn').addEventListener('click', e => { e.stopPropagation(); togglePopover('token'); });
+document.getElementById('tb-quota-btn').addEventListener('click', e => { e.stopPropagation(); togglePopover('quota'); });
+document.getElementById('tb-sys-btn').addEventListener('click', e => { e.stopPropagation(); togglePopover('sys'); });
+document.addEventListener('click', e => { if (openPopover && !e.target.closest('.popover')) closePopovers(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closePopovers();
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h') { e.preventDefault(); toggleInspector(); }
+});
+document.querySelectorAll('#main-mode-seg button').forEach(btn => btn.addEventListener('click', () => setMode(btn.dataset.mode)));
+document.getElementById('tb-dash-btn').addEventListener('click', () => setMode(currentMode === 'dashboard' ? 'terminal' : 'dashboard'));
+document.getElementById('tb-inspector-btn').addEventListener('click', () => toggleInspector());
+document.getElementById('toggle-inspector-proto').addEventListener('click', () => toggleInspector());
+document.getElementById('toggle-hooks-btn').addEventListener('click', () => toggleHooksCard());
+document.getElementById('toggle-git-win-btn').addEventListener('click', () => {
+  if (gitWinOpen && Number(document.getElementById('git-window').style.zIndex || 0) >= zCounter) closeGitWindow();
+  else openGitWindow(currentSession.project);
+});
+document.getElementById('toggle-file-win-btn').addEventListener('click', () => {
+  if (fileWinOpen && Number(document.getElementById('file-window').style.zIndex || 0) >= zCounter) closeFileWindow();
+  else openFileWindow(currentSession.project);
+});
+document.getElementById('tb-mute-btn').addEventListener('click', () => {
+  muted = !muted; document.getElementById('tb-mute-btn').classList.toggle('muted-on', muted);
+  document.getElementById('tb-mute-icon').innerHTML = muted
+    ? '<path d="M13.73 21a2 2 0 01-3.46 0M18.63 13A17.89 17.89 0 0118 8M6.26 6.26A5.86 5.86 0 006 8c0 7-3 9-3 9h14M18 8a6 6 0 00-9.33-5M1 1l22 22"/>'
+    : '<path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 01-3.46 0"/>';
+  showToast(muted ? '已静音桌面通知' : '已开启桌面通知');
+});
+document.querySelectorAll('#insp-seg button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    inspectorTab = btn.dataset.tab;
+    document.querySelectorAll('#insp-seg button').forEach(b => b.classList.toggle('active', b === btn));
+    document.getElementById('insp-history-tab').hidden = inspectorTab !== 'history';
+    document.getElementById('insp-diag-tab').hidden = inspectorTab !== 'diag';
+  });
+});
+document.querySelectorAll('#dash-period-seg button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    dashPeriod = btn.dataset.period;
+    document.querySelectorAll('#dash-period-seg button').forEach(b => b.classList.toggle('active', b === btn));
+    renderDashboard();
+  });
+});
+document.getElementById('toggle-theme-btn').addEventListener('click', () => {
+  const root = document.documentElement;
+  const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  document.getElementById('toggle-theme-btn').textContent = next === 'dark' ? '外观: 深色' : '外观: 浅色';
+});
+document.getElementById('toggle-platform-btn').addEventListener('click', () => {
+  const root = document.documentElement;
+  const next = root.getAttribute('data-platform') === 'macos' ? 'winlinux' : 'macos';
+  root.setAttribute('data-platform', next);
+  document.getElementById('toggle-platform-btn').textContent = next === 'macos' ? '窗口: macOS' : '窗口: Win·Linux';
+});
+document.getElementById('add-host-btn').addEventListener('click', () => showToast('添加远程主机：首次连接用一次性密码部署专用 ~/.ssh/tarmac_* 密钥'));
+
+/* Initial Render */
+renderSidebar();
+renderActiveSession();
+renderDashboard();
+
+const params = new URLSearchParams(location.search);
+if (params.get('theme') === 'light') document.getElementById('toggle-theme-btn').click();
+if (params.get('mode')) setMode(params.get('mode'));
+if (params.get('git') === '1') openGitWindow(currentSession.project);
+if (params.get('files') === '1') openFileWindow(currentSession.project);
+</script>
+</body>
+</html>

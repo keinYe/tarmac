@@ -5,6 +5,7 @@ mod app;
 mod cards;
 mod daemon;
 mod files;
+mod git_history;
 mod notify;
 mod panels;
 mod remote;
@@ -15,6 +16,8 @@ mod theme;
 mod time;
 mod titlebar;
 mod usage_dashboard;
+mod widgets;
+mod windows;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -102,6 +105,8 @@ fn main() {
             )
             .expect("failed to open Tarmac window");
         let entity = app_view.expect("window created");
+        let main_handle: gpui::AnyWindowHandle = window.into();
+        entity.update(cx, |this, _| this.set_main_window(main_handle));
         let _ = window.update(cx, |_, window, cx| {
             let close_entity = entity.clone();
             window.on_window_should_close(cx, move |window, cx| {
@@ -110,6 +115,18 @@ fn main() {
             window.focus(&entity.read(cx).focus_handle(cx), cx);
             cx.activate(true);
         });
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let app_for_close = entity.clone();
+        cx.on_window_closed(move |cx, _| {
+            let live = cx.windows();
+            if !live.contains(&main_handle) {
+                app_for_close.update(cx, |this, cx| this.close_all_secondary_windows(cx));
+                cx.quit();
+            } else {
+                app_for_close.update(cx, |this, cx| {
+                    this.reconcile_closed_secondary_windows(&live, cx);
+                });
+            }
+        })
+        .detach();
     });
 }

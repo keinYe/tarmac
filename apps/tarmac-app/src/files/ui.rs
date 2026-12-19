@@ -1,9 +1,8 @@
 //! View-side state of the file browser that holds GPUI entities or only matters while the
-//! window is open: the editors of the open tabs, the tab menu, the unsaved-changes dialogs
-//! and image zoom (docs/app-rust-spec.md sections 15.3 to 15.6).
+//! windows are open: per-project editors, search boxes, scroll handles, tab menu, unsaved-changes
+//! dialogs and image zoom (`docs/app-rust-spec.md` sections 15.3 to 15.6).
 
 use std::collections::HashMap;
-
 use std::time::Duration;
 
 use gpui::{
@@ -71,8 +70,9 @@ pub struct TreeEdit {
     pub error: Option<String>,
 }
 
-/// Quick open (Ctrl+P): its input, the ranked paths and the selected row.
+/// Quick open (Ctrl+P): its owning project, input, ranked paths and selected row.
 pub struct Palette {
+    pub key: ProjectKey,
     pub input: Entity<InputState>,
     pub results: Vec<Ranked>,
     pub selected: usize,
@@ -87,6 +87,7 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 /// A right-click menu on a tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TabMenu {
+    pub key: ProjectKey,
     pub path: String,
     pub x: f32,
     pub y: f32,
@@ -97,9 +98,9 @@ pub struct TabMenu {
 pub enum FilesDialog {
     /// Closing a tab with unsaved changes: save, discard or cancel.
     CloseTab { key: ProjectKey, path: String },
-    /// Closing a project's file browser while some of its tabs are unsaved.
+    /// Closing a project's file window while some of its tabs are unsaved.
     CloseProject { key: ProjectKey, paths: Vec<String> },
-    /// Quitting while tabs are unsaved; each can be ticked to be saved.
+    /// Quitting the main window while tabs are unsaved across any project.
     Exit {
         items: Vec<(ProjectKey, String, bool)>,
     },
@@ -112,6 +113,18 @@ pub enum FilesDialog {
     },
 }
 
+impl FilesDialog {
+    /// The project window that owns this dialog, or `None` for the main-window exit dialog.
+    pub fn project_key(&self) -> Option<&ProjectKey> {
+        match self {
+            FilesDialog::CloseTab { key, .. }
+            | FilesDialog::CloseProject { key, .. }
+            | FilesDialog::Delete { key, .. } => Some(key),
+            FilesDialog::Exit { .. } => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FilesUi {
     editors: HashMap<(ProjectKey, String), Entity<EditorState>>,
@@ -120,34 +133,33 @@ pub struct FilesUi {
     pub zoom: HashMap<(ProjectKey, String), ImageZoom>,
     /// Exit waits for these saves before going on to the exit confirmation.
     pub exit_after_saves: bool,
-    /// The tab bar scrolls to the active tab when it changes.
-    pub tabs_scroll: ScrollHandle,
-    last_active: Option<(ProjectKey, usize)>,
+    /// Per-project tab bar scroll handles.
+    pub tabs_scroll: HashMap<ProjectKey, ScrollHandle>,
+    last_active: HashMap<ProjectKey, usize>,
     /// Markdown previews scroll in our own container so split mode can follow the editor.
     preview_scroll: HashMap<(ProjectKey, String), ScrollHandle>,
     synced_row: HashMap<(ProjectKey, String), usize>,
-    /// The "go to line" input, while it is open.
-    pub go_to: Option<Entity<InputState>>,
+    /// The "go to line" input, while it is open in a project window.
+    pub go_to: Option<(ProjectKey, Entity<InputState>)>,
     /// The tab whose conflict diff is shown instead of its editor.
     pub conflict_diff: Option<(ProjectKey, String)>,
-    /// Quick open, while it is open.
+    /// Quick open, while it is open in a project window.
     pub palette: Option<Palette>,
-    /// Set when quick open closed: its input is gone, so the root takes focus back.
-    pub refocus_root: bool,
-    /// The full-text search box and the project its text belongs to.
-    pub search_input: Option<Entity<InputState>>,
-    search_input_for: Option<ProjectKey>,
-    search_seq: u64,
+    /// Set when quick open closed: its input is gone, so the owning file window takes focus back.
+    pub refocus_window: Option<ProjectKey>,
+    /// Per-project full-text search input boxes.
+    pub search_inputs: HashMap<ProjectKey, Entity<InputState>>,
+    search_seq: HashMap<ProjectKey, u64>,
     /// The name being typed in the tree, if any.
     pub tree_edit: Option<TreeEdit>,
-    /// The tree row last clicked (F2 and Delete act on it) and the tree's focus.
-    pub tree_selected: Option<String>,
-    pub tree_focus: Option<FocusHandle>,
-    /// The last insert: session id and label, shown with "switch to" until closed.
-    pub insert_notice: Option<(String, String)>,
-    /// The Git diff view's list and the hunk last moved to.
-    pub diff_scroll: UniformListScrollHandle,
-    pub diff_hunk: usize,
+    /// The tree row last clicked (F2 and Delete act on it) per project, and per-window tree focus.
+    pub tree_selected: HashMap<ProjectKey, String>,
+    pub tree_focus: HashMap<ProjectKey, FocusHandle>,
+    /// The last insert per project: session id and label, shown with "switch to" until closed.
+    pub insert_notice: HashMap<ProjectKey, (String, String)>,
+    /// Per-project Git diff view's list scroll handle and last hunk index.
+    pub diff_scroll: HashMap<ProjectKey, UniformListScrollHandle>,
+    pub diff_hunk: HashMap<ProjectKey, usize>,
 }
 
 impl FilesUi {
@@ -159,9 +171,26 @@ impl FilesUi {
         self.preview_scroll.get(&(key.clone(), path.to_owned()))
     }
 
-    /// Opens "go to line" for the active editor; Enter moves the cursor there.
+    pub fn tabs_scroll_for(&self, key: &ProjectKey) -> ScrollHandle {
+        self.tabs_scroll.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn diff_scroll_for(&self, key: &ProjectKey) -> UniformListScrollHandle {
+        self.diff_scroll.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn search_input_for(&self, key: &ProjectKey) -> Option<&Entity<InputState>> {
+        self.search_inputs.get(key)
+    }
+
+    pub fn tree_focus_for(&self, key: &ProjectKey) -> Option<&FocusHandle> {
+        self.tree_focus.get(key)
+    }
+
+    /// Opens "go to line" for the active editor of `key`; Enter moves the cursor there.
     pub fn open_go_to(
         &mut self,
+        key: ProjectKey,
         target: Entity<EditorState>,
         window: &mut Window,
         cx: &mut Context<TarmacAppView>,
@@ -191,7 +220,7 @@ impl FilesUi {
             },
         )
         .detach();
-        self.go_to = Some(input);
+        self.go_to = Some((key, input));
     }
 
     /// The editor's text of a tab, or `None` when it has no editor.
@@ -200,27 +229,30 @@ impl FilesUi {
             .map(|state| state.read(cx).value().to_string())
     }
 
-    /// Makes the editors match the tabs: creates one for the active text tab of the showing
-    /// project, loads text read from disk into editors without unsaved changes, and drops
-    /// the editors of closed tabs.
-    pub fn sync(
+    /// Makes the editors match the tabs of `key`: creates one for the active text tab, loads text
+    /// read from disk into editors without unsaved changes, and drops editors of closed projects.
+    pub fn sync_for(
         &mut self,
+        key: &ProjectKey,
         browser: &mut FileBrowser,
         window: &mut Window,
         cx: &mut Context<TarmacAppView>,
     ) {
-        if self.tree_focus.is_none() {
-            self.tree_focus = Some(cx.focus_handle());
-        }
+        self.tree_focus
+            .entry(key.clone())
+            .or_insert_with(|| cx.focus_handle());
+        self.tabs_scroll.entry(key.clone()).or_default();
+        self.diff_scroll.entry(key.clone()).or_default();
+
         // Renamed files keep their editors (and unsaved edits) under the new path.
-        for (key, from, to) in std::mem::take(&mut browser.renames) {
+        for (rkey, from, to) in std::mem::take(&mut browser.renames) {
             let moved: Vec<((ProjectKey, String), (ProjectKey, String))> = self
                 .editors
                 .keys()
-                .filter(|id| id.0 == key)
+                .filter(|id| id.0 == rkey)
                 .filter_map(|id| {
                     let path = super::ops::renamed(&id.1, &from, &to)?;
-                    Some((id.clone(), (key.clone(), path)))
+                    Some((id.clone(), (rkey.clone(), path)))
                 })
                 .collect();
             for (old, new) in moved {
@@ -228,42 +260,56 @@ impl FilesUi {
                     self.editors.insert(new, state);
                 }
             }
-            if let Some(selected) = &self.tree_selected
-                && let Some(path) = super::ops::renamed(selected, &from, &to)
+            if let Some(selected) = self.tree_selected.get(&rkey).cloned()
+                && let Some(path) = super::ops::renamed(&selected, &from, &to)
             {
-                self.tree_selected = Some(path);
+                self.tree_selected.insert(rkey, path);
             }
         }
-        self.editors.retain(|(key, path), _| {
+        self.editors.retain(|(k, path), _| {
             browser
                 .projects
-                .get(key)
+                .get(k)
                 .is_some_and(|p| p.tabs.iter().any(|t| &t.path == path))
         });
-        self.zoom.retain(|(key, path), _| {
+        self.zoom.retain(|(k, path), _| {
             browser
                 .projects
-                .get(key)
+                .get(k)
                 .is_some_and(|p| p.tabs.iter().any(|t| &t.path == path))
         });
-        self.preview_scroll.retain(|(key, path), _| {
+        self.preview_scroll.retain(|(k, path), _| {
             browser
                 .projects
-                .get(key)
+                .get(k)
                 .is_some_and(|p| p.tabs.iter().any(|t| &t.path == path))
         });
-        let Some(project) = browser.showing_view() else {
+        self.search_inputs
+            .retain(|k, _| browser.projects.contains_key(k));
+        self.tabs_scroll
+            .retain(|k, _| browser.projects.contains_key(k));
+        self.diff_scroll
+            .retain(|k, _| browser.projects.contains_key(k));
+        self.tree_focus
+            .retain(|k, _| browser.projects.contains_key(k));
+        self.tree_selected
+            .retain(|k, _| browser.projects.contains_key(k));
+        self.insert_notice
+            .retain(|k, _| browser.projects.contains_key(k));
+
+        let Some(project) = browser.projects.get(key) else {
             return;
         };
-        let key = project.key.clone();
         let Some(tab) = project.active_tab() else {
             return;
         };
         if let Some(index) = project.active
-            && self.last_active != Some((key.clone(), index))
+            && self.last_active.get(key) != Some(&index)
         {
-            self.tabs_scroll.scroll_to_item(index);
-            self.last_active = Some((key.clone(), index));
+            if let Some(scroll) = self.tabs_scroll.get(key) {
+                scroll.scroll_to_item(index);
+            }
+            self.last_active.insert(key.clone(), index);
         }
         let markdown_mode = super::extension(&tab.path)
             .eq_ignore_ascii_case("md")
@@ -275,7 +321,7 @@ impl FilesUi {
                 .or_default();
         }
         if markdown_mode == Some(TabMode::Split) {
-            self.follow_editor(&key, &tab.path, cx);
+            self.follow_editor(key, &tab.path, cx);
         }
         let TabContent::Text {
             text,
@@ -295,17 +341,15 @@ impl FilesUi {
                     let text = text.clone();
                     state.update(cx, |state, cx| state.set_value(text, window, cx));
                     let version = version.clone();
-                    browser.editor_synced(&key, &path, &version);
+                    browser.editor_synced(key, &path, &version);
                 }
             }
             None => {
-                // Highlighting is off for files above the editing limit (section 15.3).
                 let language = if *size > FS_EDIT_MAX_BYTES {
                     "text"
                 } else {
                     editor::language_for(&path)
                 };
-                // Wrapping lays out every line; only Markdown prose of moderate size wraps.
                 let wrap = language == "markdown" && *size <= SOFT_WRAP_MAX_BYTES;
                 let text = text.clone();
                 let version = version.clone();
@@ -319,7 +363,6 @@ impl FilesUi {
                         .default_value(text)
                 });
                 let (sub_key, sub_path) = id.clone();
-                // Cursor moves and scrolling redraw the status bar and the split preview.
                 cx.observe(&state, |_, _, cx| cx.notify()).detach();
                 cx.subscribe_in(
                     &state,
@@ -327,7 +370,6 @@ impl FilesUi {
                     move |this, state, event: &InputEvent, _, cx| {
                         if let InputEvent::Change = event {
                             let files = &mut this.state.files;
-                            // Comparing on every keystroke is only cheap for moderate files.
                             if files
                                 .text_size(&sub_key, &sub_path)
                                 .is_some_and(|size| size <= CLEAN_CHECK_MAX_BYTES)
@@ -343,20 +385,21 @@ impl FilesUi {
                 )
                 .detach();
                 self.editors.insert(id, state);
-                browser.editor_synced(&key, &path, &version);
+                browser.editor_synced(key, &path, &version);
             }
         }
-        self.apply_cursor_target(browser, window, cx);
+        self.apply_cursor_target_for(key, browser, window, cx);
     }
 
-    /// Moves the editor to a search match once the file is loaded into it.
-    fn apply_cursor_target(
+    /// Moves the editor of `key` to a search/terminal-link match once the file is loaded.
+    fn apply_cursor_target_for(
         &mut self,
+        key: &ProjectKey,
         browser: &mut FileBrowser,
         window: &mut Window,
         cx: &mut Context<TarmacAppView>,
     ) {
-        let Some(target) = browser.cursor_target.clone() else {
+        let Some(target) = browser.cursor_target.clone().filter(|t| &t.key == key) else {
             return;
         };
         let loaded = browser
@@ -383,69 +426,72 @@ impl FilesUi {
         });
     }
 
-    /// Makes sure the search box exists and shows the showing project's query.
-    pub fn sync_search_input(
+    /// Ensures the search box exists for `key` and shows its query.
+    pub fn sync_search_input_for(
         &mut self,
+        key: &ProjectKey,
         browser: &FileBrowser,
         window: &mut Window,
         cx: &mut Context<TarmacAppView>,
     ) {
-        let Some(key) = browser.showing.clone() else {
+        if self.search_inputs.contains_key(key) {
             return;
-        };
-        let input = match &self.search_input {
-            Some(input) => input.clone(),
-            None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("在项目中搜索"));
-                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                        let immediate = matches!(event, InputEvent::PressEnter { .. });
-                        this.files_ui.schedule_search(immediate, window, cx);
-                    }
-                })
-                .detach();
-                self.search_input = Some(input.clone());
-                input
-            }
-        };
-        if self.search_input_for.as_ref() != Some(&key) {
-            let query = browser
-                .searches
-                .get(&key)
-                .map(|s| s.query.clone())
-                .unwrap_or_default();
-            input.update(cx, |input, cx| input.set_value(query, window, cx));
-            self.search_input_for = Some(key);
         }
+        let initial = browser
+            .searches
+            .get(key)
+            .map(|s| s.query.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("在项目中搜索"));
+        if !initial.is_empty() {
+            input.update(cx, |input, cx| input.set_value(initial, window, cx));
+        }
+        let sub_key = key.clone();
+        cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    let immediate = matches!(event, InputEvent::PressEnter { .. });
+                    this.files_ui
+                        .schedule_search(sub_key.clone(), immediate, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.search_inputs.insert(key.clone(), input);
     }
 
-    /// Runs the search for the box's text after a short pause (or now, on Enter).
+    /// Runs the search for `key`'s box text after a short pause (or now, on Enter).
     pub fn schedule_search(
         &mut self,
+        key: ProjectKey,
         immediate: bool,
         window: &mut Window,
         cx: &mut Context<TarmacAppView>,
     ) {
-        self.search_seq += 1;
-        let seq = self.search_seq;
+        let entry = self.search_seq.entry(key.clone()).or_insert(0);
+        *entry += 1;
+        let seq = *entry;
         cx.spawn_in(window, async move |this, cx| {
             if !immediate {
                 cx.background_executor().timer(SEARCH_DEBOUNCE).await;
             }
             let _ = this.update(cx, |this, cx| {
-                if this.files_ui.search_seq != seq {
+                if this.files_ui.search_seq.get(&key) != Some(&seq) {
                     return;
                 }
+                this.state.files.showing = Some(key);
                 this.files_run_search(None, None, cx);
             });
         })
         .detach();
     }
 
-    /// The search box's text.
-    pub fn search_query(&self, cx: &gpui::App) -> String {
-        self.search_input
-            .as_ref()
+    /// The search box's text for `key`.
+    pub fn search_query_for(&self, key: &ProjectKey, cx: &gpui::App) -> String {
+        self.search_inputs
+            .get(key)
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default()
     }
@@ -499,9 +545,10 @@ impl FilesUi {
         });
     }
 
-    /// Opens quick open on the showing project.
+    /// Opens quick open on `key`.
     pub fn open_palette(
         &mut self,
+        key: ProjectKey,
         browser: &FileBrowser,
         window: &mut Window,
         cx: &mut Context<TarmacAppView>,
@@ -509,19 +556,25 @@ impl FilesUi {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("按文件名查找，字符可以不连续"));
         input.update(cx, |input, cx| input.focus(window, cx));
+        let sub_key = key.clone();
         cx.subscribe_in(
             &input,
             window,
-            |this, _, event: &InputEvent, _, cx| match event {
+            move |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => {
+                    this.state.files.showing = Some(sub_key.clone());
                     this.files_rank_palette(cx);
                 }
-                InputEvent::PressEnter { .. } => this.files_palette_open_selected(cx),
+                InputEvent::PressEnter { .. } => {
+                    this.state.files.showing = Some(sub_key.clone());
+                    this.files_palette_open_selected(cx);
+                }
                 _ => {}
             },
         )
         .detach();
         self.palette = Some(Palette {
+            key,
             input,
             results: Vec::new(),
             selected: 0,
@@ -535,9 +588,7 @@ impl FilesUi {
         let Some(palette) = &mut self.palette else {
             return;
         };
-        let Some(key) = browser.showing.as_ref() else {
-            return;
-        };
+        let key = &palette.key;
         let query = palette.input.read(cx).value().to_string();
         let paths = match browser.index.get(key) {
             Some(IndexState::Ready { paths, .. }) => paths.clone(),
@@ -549,9 +600,9 @@ impl FilesUi {
         palette.ranked_against = std::sync::Arc::as_ptr(&paths) as usize;
     }
 
-    /// The palette was ranked against an older file list than the one at hand.
-    pub fn palette_stale(&self, browser: &FileBrowser) -> bool {
-        let (Some(palette), Some(key)) = (&self.palette, browser.showing.as_ref()) else {
+    /// The palette for `key` was ranked against an older file list than the one at hand.
+    pub fn palette_stale_for(&self, key: &ProjectKey, browser: &FileBrowser) -> bool {
+        let Some(palette) = self.palette.as_ref().filter(|p| &p.key == key) else {
             return false;
         };
         match browser.index.get(key) {

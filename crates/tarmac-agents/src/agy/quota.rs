@@ -4,9 +4,11 @@
 //! `reset_time` / `reset_in_seconds`, the active `model` and the account `email`.
 
 use serde_json::{Map, Value};
-use tarmac_proto::{RateLimits, RateWindow};
+use tarmac_proto::{ContextUsage, RateLimits, RateWindow};
 
-use crate::Payload;
+use crate::{
+    Payload, SessionMetadata, context_from_counts, parse_reasoning_effort, split_model_and_effort,
+};
 
 /// The largest time a JavaScript `Date` holds, in milliseconds.
 const MAX_DATE_MS: f64 = 8.64e15;
@@ -277,5 +279,67 @@ pub(super) fn snapshot_limits(payload: &Payload, observed_at_ms: u64) -> Option<
         observed_at,
         source: None,
         windows,
+    })
+}
+
+fn non_empty_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn safe_u64(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    if let Some(n) = value.as_u64() {
+        return (n as f64 <= SAFE_INTEGER).then_some(n);
+    }
+    let f = value.as_f64()?;
+    (f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= SAFE_INTEGER).then_some(f as u64)
+}
+
+fn parse_context_window(payload: &Payload) -> Option<ContextUsage> {
+    let window = payload.get("context_window").and_then(Value::as_object)?;
+    let limit = safe_u64(window.get("context_window_size"))
+        .or_else(|| safe_u64(window.get("limit_tokens")))
+        .filter(|&limit| limit > 0);
+    let pct = window
+        .get("used_percentage")
+        .or_else(|| window.get("used_percent"))
+        .and_then(Value::as_f64)
+        .filter(|pct| pct.is_finite() && (0.0..=100.0).contains(pct));
+    let used = safe_u64(window.get("used_tokens")).or_else(|| match (limit, pct) {
+        (Some(limit), Some(pct)) => Some(((pct / 100.0) * limit as f64).round() as u64),
+        _ => None,
+    })?;
+    Some(context_from_counts(used, limit, pct))
+}
+
+/// Extracts model name, reasoning effort and optional context window from an Antigravity
+/// statusLine snapshot (for example `{"model": {"id": "Gemini 4 Neon (High)"}}`).
+pub(super) fn snapshot_meta(payload: &Payload) -> Option<SessionMetadata> {
+    let raw_model = payload
+        .get("model")
+        .and_then(Value::as_object)
+        .and_then(|model| {
+            non_empty_str(model, "id").or_else(|| non_empty_str(model, "display_name"))
+        })
+        .or_else(|| non_empty_str(payload, "model"));
+    let (model, mut effort) = raw_model
+        .map(split_model_and_effort)
+        .unwrap_or((None, None));
+    if effort.is_none() {
+        for key in ["reasoning_effort", "reasoningEffort", "effort"] {
+            if let Some(parsed) = non_empty_str(payload, key).and_then(parse_reasoning_effort) {
+                effort = Some(parsed);
+                break;
+            }
+        }
+    }
+    let context = parse_context_window(payload);
+    (model.is_some() || effort.is_some() || context.is_some()).then_some(SessionMetadata {
+        model,
+        reasoning_effort: effort,
+        context,
     })
 }

@@ -17,6 +17,19 @@
   - 只在有存活的 Kimi 前台会话时请求，同一 Kimi 数据目录最多每 2 分钟一次，超时 8 秒；结果由该数据目录下的会话共享，超过 15 分钟未刷新成功即不显示。
   - 字段按 Kimi 2.6 客户端的 `parseQuotaUsages` 解析：`usages.limit_5h`、`limit_7d`、`limit_month_total` 的 `used_ratio` 与 `reset_time`，分别显示为 5h、7d、月；比例截到 0–100%，缺少比例或复位时间的窗口不显示，不按窗口长度推算。加油包余额与当月 Code 分项不展示。
 
+### 当前 Context、模型与推理级别采集
+
+各家适配器在既有精确会话关联的基础上，容错提取当前会话的上下文窗口用量（`TokenUsage.context`）、模型名（`AgentView.model`）与推理级别（`AgentView.reasoningEffort`，归一为 `low`／`medium`／`high`／`xhigh`）。字段缺失或无法唯一关联会话时保持 `None`，界面降级展示（虚线圆环／仅显模型名／隐藏胶囊），绝不推测数据或硬编码未知上限：
+
+| Agent | 当前 Context 用量 | 上下文窗口上限 | 模型名 | 推理级别 |
+| --- | --- | --- | --- | --- |
+| Claude Code | `statusLine` 的 `context_window` 优先，其次最新有效主对话 `assistant.message.usage` 的输入＋缓存创建＋缓存读取 | `statusLine` 的 `context_window.context_window_size`（或 `used_percentage`） | `statusLine` 的 `model.display_name`／`model.id`，其次 transcript 的 `message.model` | 从快照／事件中可识别的 effort 字段解析；缺失时仅显模型名 |
+| Codex | 已绑定 rollout 最新 `token_count.info.last_token_usage` 的输入上下文计数 | rollout `token_count.info.model_context_window` | 已绑定 rollout 的 `turn_context`／`thread_settings_applied` 或启动参数 `--model` | rollout `turn_context` 内的推理级别字段；共享后台歧义时全部隐藏 |
+| Antigravity (`agy`) | 已关联 `transcript_full.jsonl` 最新 `MODEL/PLANNER_RESPONSE` 的 `input_tokens + cache_read_tokens` | `statusLine` 若提供则采用，否则 `limitTokens: None`（仅显数值） | `statusLine` 的 `model.id` 或 transcript 的 `model`（剥离括号／级别后缀后规范展示） | 同模型字段自带的括号或后缀（如 `(High)`、`-medium`） |
+| Kimi | 已关联 `wire.jsonl` 最新 `usage.record` 的 `inputOther + inputCacheRead + inputCacheCreation` | 现有 wire 格式无上限字段，`limitTokens: None`（虚线环仅显数值） | `wire.jsonl` 的 `usage.record.model` | 现有 wire 格式无独立字段，降级为仅显模型名 |
+
+- 上述字段只经内存态 `SessionInfo` 上报给桌面端展示，不改变 `usage.sqlite3` 累计 token 统计口径。
+
 ## Codex 共享后台的 rollout 关联
 
 本机 Codex 0.169.0 实测：TUI 默认连接共享 `codex app-server` ，对话与 hooks 都在后台进程执行，后台没有 Tarmac 环境变量，hooks 静默返回；TUI 进程也不持有 rollout 文件句柄。此问题为上游已知问题（openai/codex #48500、#60625），同类项目的通行做法是 `--no-daemon` 。在上游提供客户端身份前，App 参照 TUI 读取 rollout，并收紧关联条件；`--no-daemon` 的会话仍走 hooks 与文件句柄的精确路径，不受影响。

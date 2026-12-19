@@ -17,12 +17,14 @@ use tarmac_agents::http::HttpClient;
 use tarmac_agents::kimi::{KimiQuota, kimi_home};
 use tarmac_agents::state::{IdleClock, StateTracker, is_subagent_event};
 use tarmac_agents::usage::UsageReader;
-use tarmac_agents::{AgentEnv, Classifier, UsageContext, agent, identify};
+use tarmac_agents::{
+    AgentEnv, Classifier, SessionMetadata, UsageContext, agent, context_from_counts, identify,
+};
 use tarmac_proto::{
-    Activity, CreateOptions, FOREGROUND_REJECTED, Foreground, HOOK_BYTES, HistoryView,
-    HookEnvelope, HookHealth, Provider, RateLimits, RemoteCreated, RemoteKey, RemoteScreen,
-    RemoteSession, SESSION_BUSY, STALE_SESSION, ServerEvent, SessionInfo, SessionRestore,
-    ShellTakeover, TokenUsage, valid_size,
+    Activity, ContextUsage, CreateOptions, FOREGROUND_REJECTED, Foreground, HOOK_BYTES,
+    HistoryView, HookEnvelope, HookHealth, Provider, RateLimits, RemoteCreated, RemoteKey,
+    RemoteScreen, RemoteSession, SESSION_BUSY, STALE_SESSION, ServerEvent, SessionInfo,
+    SessionRestore, ShellTakeover, TokenUsage, valid_size,
 };
 use tarmac_sys::env::home_dir;
 use tarmac_sys::process::{
@@ -215,6 +217,9 @@ struct SessionMeta {
     status_limits: Option<(String, PathBuf, RateLimits)>,
     agy_status_limits: Option<(String, RateLimits)>,
     agy_account: Option<String>,
+    status_line_meta: Option<(Provider, String, SessionMetadata)>,
+    reader_meta: SessionMetadata,
+    process_model: Option<String>,
     hook_transcript: Option<HookTranscript>,
     usage_conversation: Option<(Provider, String)>,
     next_usage_poll: u64,
@@ -312,6 +317,9 @@ impl SessionContext {
                 status_limits: None,
                 agy_status_limits: None,
                 agy_account: None,
+                status_line_meta: None,
+                reader_meta: SessionMetadata::default(),
+                process_model: None,
                 hook_transcript: None,
                 usage_conversation: None,
                 next_usage_poll: 0,
@@ -502,6 +510,9 @@ impl SessionContext {
                 status_limits: None,
                 agy_status_limits: None,
                 agy_account: None,
+                status_line_meta: None,
+                reader_meta: SessionMetadata::default(),
+                process_model: None,
                 hook_transcript: None,
                 usage_conversation: None,
                 next_usage_poll: 0,
@@ -1299,7 +1310,7 @@ impl SessionContext {
         };
         let fg_cwd = cwd.clone();
         let foreground = if alive {
-            tokio::task::spawn_blocking(move || compute_foreground(pid, &fg_cwd))
+            tokio::task::spawn_blocking(move || compute_foreground(pid, &fg_cwd).map(|(fg, _)| fg))
                 .await
                 .ok()
                 .flatten()
@@ -1383,9 +1394,10 @@ impl SessionContext {
             (meta.info.pid, meta.info.cwd.clone())
         };
         self.drain_terminal().await?;
-        let found = tokio::task::spawn_blocking(move || compute_foreground(pid, &cwd))
-            .await
-            .map_err(|e| e.to_string())?;
+        let found =
+            tokio::task::spawn_blocking(move || compute_foreground(pid, &cwd).map(|(fg, _)| fg))
+                .await
+                .map_err(|e| e.to_string())?;
         if found.as_ref().map(|fg| fg.pid) != Some(expect_pid) {
             return Err(FOREGROUND_REJECTED.to_owned());
         }
@@ -1534,6 +1546,16 @@ impl SessionContext {
                 meta.info.usage_error = None;
                 meta.hook_usage.reset();
                 meta.status_limits = None;
+                meta.reader_meta = SessionMetadata::default();
+                if let Some((_, sl_sid, _)) = &meta.status_line_meta
+                    && meta
+                        .info
+                        .agent
+                        .as_ref()
+                        .is_some_and(|a| !sl_sid.is_empty() && a.agent_session_id != *sl_sid)
+                {
+                    meta.status_line_meta = None;
+                }
                 if let Some((agy_sid, _)) = &meta.agy_status_limits
                     && meta
                         .info
@@ -1544,6 +1566,7 @@ impl SessionContext {
                     meta.agy_status_limits = None;
                 }
             }
+            apply_agent_meta(&mut meta);
             let payload_sid = event.payload.get("session_id").and_then(Value::as_str);
             if !accepted.duplicate
                 && !is_subagent_event(&event.payload)
@@ -1669,6 +1692,7 @@ impl SessionContext {
             }
             let agy_adapter = agent(Provider::Agy);
             let limits = agy_adapter.status_line_limits(&event.payload, at);
+            let sl_meta = agy_adapter.status_line_meta(&event.payload);
             let account = {
                 let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
                 let ctx = UsageContext {
@@ -1708,6 +1732,9 @@ impl SessionContext {
                         meta.agy_status_limits = Some((id.to_owned(), lim));
                     }
                 }
+                if let Some(sl_meta) = sl_meta {
+                    meta.status_line_meta = Some((Provider::Agy, id.to_owned(), sl_meta));
+                }
                 if !id.is_empty() && meta.hook_transcript.is_none() {
                     if meta
                         .usage_conversation
@@ -1718,6 +1745,7 @@ impl SessionContext {
                     }
                     meta.usage_conversation = Some((Provider::Agy, id.to_owned()));
                 }
+                apply_agent_meta(&mut meta);
                 meta.next_usage_poll = 0;
             }
             self.refresh_usage(false).await;
@@ -1743,7 +1771,9 @@ impl SessionContext {
                 return Err("statusLine does not match current conversation".to_owned());
             }
         }
-        let limits = agent(Provider::Claude).status_line_limits(&event.payload, at);
+        let claude_adapter = agent(Provider::Claude);
+        let limits = claude_adapter.status_line_limits(&event.payload, at);
+        let sl_meta = claude_adapter.status_line_meta(&event.payload);
         let reset_reader = {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let changed = meta
@@ -1753,6 +1783,8 @@ impl SessionContext {
             if changed {
                 services.usage_collector.leave(&self.instance_id);
                 meta.status_limits = None;
+                meta.status_line_meta = None;
+                meta.reader_meta = SessionMetadata::default();
                 meta.info.usage = None;
             }
             if let Some(lim) = limits {
@@ -1763,6 +1795,9 @@ impl SessionContext {
                     meta.status_limits = Some((id.to_owned(), PathBuf::from(file), lim));
                 }
             }
+            if let Some(sl_meta) = sl_meta {
+                meta.status_line_meta = Some((Provider::Claude, id.to_owned(), sl_meta));
+            }
             meta.hook_transcript = Some(HookTranscript {
                 provider: Provider::Claude,
                 agent_run_id: current.pid.to_string(),
@@ -1770,6 +1805,7 @@ impl SessionContext {
                 file: PathBuf::from(file),
             });
             meta.usage_conversation = Some((Provider::Claude, id.to_owned()));
+            apply_agent_meta(&mut meta);
             meta.next_usage_poll = 0;
             changed
         };
@@ -1814,7 +1850,7 @@ impl SessionContext {
                 return;
             }
         }
-        let Some(found) = found else {
+        let Some((found, found_model)) = found else {
             {
                 let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
                 meta.probe_known = false;
@@ -1874,6 +1910,9 @@ impl SessionContext {
                 meta.status_limits = None;
                 meta.agy_status_limits = None;
                 meta.agy_account = None;
+                meta.status_line_meta = None;
+                meta.reader_meta = SessionMetadata::default();
+                meta.process_model = found_model;
                 meta.codex_run = None;
                 meta.rollout_view = false;
                 if found.provider.is_some() {
@@ -2189,7 +2228,7 @@ impl SessionContext {
                 });
             }
             let Some(mut active) = active_reader else {
-                return (None, Ok(None), None);
+                return (None, Ok(None), None, SessionMetadata::default());
             };
             let res = active.reader.poll();
             let kimi_turn_end = if provider == Provider::Kimi {
@@ -2199,11 +2238,12 @@ impl SessionContext {
             };
             let _ = kimi_turn_end;
             let history = active.reader.history_source();
-            (Some(active), res, history)
+            let reader_meta = active.reader.session_meta();
+            (Some(active), res, history, reader_meta)
         })
         .await;
 
-        let Ok((mut active_opt, poll_res, history)) = poll_outcome else {
+        let Ok((mut active_opt, poll_res, history, reader_meta)) = poll_outcome else {
             return;
         };
 
@@ -2297,6 +2337,7 @@ impl SessionContext {
                     meta.info.usage_error = None;
                     meta.usage_logged_reason = None;
                     meta.usage_retry_at = 0;
+                    meta.reader_meta = reader_meta;
                     if let Some(mut u) = usage {
                         if u.provider == Provider::Kimi {
                             let mut env = meta.launch_env.clone();
@@ -2311,6 +2352,7 @@ impl SessionContext {
                     } else {
                         meta.info.usage = None;
                     }
+                    apply_agent_meta(&mut meta);
                 }
                 if let Some((prov, sid)) = conflict_conv
                     && !services.allow_usage(&self.session_id, prov, &sid)
@@ -2555,10 +2597,13 @@ impl SessionContext {
             },
             turn_id: activity.turn_id,
             pending_tools: Vec::new(),
+            model: None,
+            reasoning_effort: None,
         };
         {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta.info.agent = Some(view);
+            apply_agent_meta(&mut meta);
             meta.rollout_view = true;
             meta.selected_history = Some(SelectedHistory {
                 provider: Provider::Codex,
@@ -2682,7 +2727,67 @@ fn bounded_history(mut full: HistoryView) -> HistoryView {
     full
 }
 
-fn compute_foreground(root_pid: u32, fallback_cwd: &str) -> Option<Foreground> {
+fn merge_context(
+    primary: Option<&ContextUsage>,
+    fallback: Option<&ContextUsage>,
+) -> Option<ContextUsage> {
+    match (primary, fallback) {
+        (Some(p), Some(f)) => {
+            let limit = p.limit_tokens.or(f.limit_tokens);
+            Some(context_from_counts(p.used_tokens, limit, p.used_percent))
+        }
+        (Some(p), None) => Some(p.clone()),
+        (None, Some(f)) => Some(f.clone()),
+        (None, None) => None,
+    }
+}
+
+fn apply_agent_meta(meta: &mut SessionMeta) {
+    let sl_match = |provider: Provider, sid: &str| {
+        meta.status_line_meta
+            .as_ref()
+            .filter(|(p, sl_sid, _)| *p == provider && (sl_sid.is_empty() || sl_sid == sid))
+            .map(|(_, _, m)| m)
+    };
+
+    let reader_model = meta.reader_meta.model.clone();
+    let reader_effort = meta.reader_meta.reasoning_effort;
+    let reader_context = meta.reader_meta.context.clone();
+    let process_model = meta.process_model.clone();
+
+    if let Some(usage) = meta.info.usage.as_ref() {
+        let sl_ctx = sl_match(usage.provider, &usage.agent_session_id)
+            .and_then(|sl| sl.context.as_ref())
+            .cloned();
+        let fallback_ctx = usage.context.as_ref().or(reader_context.as_ref()).cloned();
+        let merged_ctx = merge_context(sl_ctx.as_ref(), fallback_ctx.as_ref());
+        if let Some(usage_mut) = meta.info.usage.as_mut() {
+            usage_mut.context = merged_ctx;
+        }
+    }
+
+    if let Some(agent_view) = meta.info.agent.as_ref() {
+        let provider = agent_view.provider;
+        let sid = agent_view.agent_session_id.clone();
+        let sl = sl_match(provider, &sid).cloned();
+        let (model, effort) = match provider {
+            Provider::Claude | Provider::Agy => (
+                sl.as_ref().and_then(|m| m.model.clone()).or(reader_model),
+                sl.as_ref()
+                    .and_then(|m| m.reasoning_effort)
+                    .or(reader_effort),
+            ),
+            Provider::Codex => (reader_model.or(process_model), reader_effort),
+            Provider::Kimi => (reader_model, reader_effort),
+        };
+        if let Some(agent_mut) = meta.info.agent.as_mut() {
+            agent_mut.model = model;
+            agent_mut.reasoning_effort = effort;
+        }
+    }
+}
+
+fn compute_foreground(root_pid: u32, fallback_cwd: &str) -> Option<(Foreground, Option<String>)> {
     let sys_fg = sys_foreground(root_pid, &Classifier)?;
     Some(describe_foreground(sys_fg, fallback_cwd))
 }
@@ -2691,21 +2796,31 @@ fn compute_foreground_with_table(
     table: &ProcessTable,
     root_pid: u32,
     fallback_cwd: &str,
-) -> Option<Foreground> {
+) -> Option<(Foreground, Option<String>)> {
     let sys_fg = foreground_with_table(table, root_pid, &Classifier)?;
     Some(describe_foreground(sys_fg, fallback_cwd))
 }
 
-fn describe_foreground(sys_fg: tarmac_sys::process::Foreground, fallback_cwd: &str) -> Foreground {
+fn describe_foreground(
+    sys_fg: tarmac_sys::process::Foreground,
+    fallback_cwd: &str,
+) -> (Foreground, Option<String>) {
     let id = identify(&sys_fg.process);
     let mut profile = id.as_ref().and_then(|i| i.profile.clone());
-    // An unwrapped native Codex child inherits `-p`/`--profile` from its npm launcher parent.
+    let mut process_model = id
+        .as_ref()
+        .and_then(|i| agent(i.provider).process_model(&sys_fg.process));
+    // An unwrapped native Codex child inherits `-p`/`--profile` and `--model` from its npm launcher parent.
     if id.as_ref().map(|i| i.provider) == Some(Provider::Codex)
-        && profile.is_none()
         && let Some(parent) = sys_fg.tree.iter().find(|p| p.pid == sys_fg.process.ppid)
         && agent(Provider::Codex).unwraps_to(parent, &sys_fg.process)
     {
-        profile = identify(parent).and_then(|p| p.profile);
+        if profile.is_none() {
+            profile = identify(parent).and_then(|p| p.profile);
+        }
+        if process_model.is_none() {
+            process_model = agent(Provider::Codex).process_model(parent);
+        }
     }
     let name = match &id {
         Some(i) => match i.provider {
@@ -2722,13 +2837,16 @@ fn describe_foreground(sys_fg: tarmac_sys::process::Foreground, fallback_cwd: &s
             .unwrap_or(&sys_fg.process.command)
             .to_owned(),
     };
-    Foreground {
-        pid: sys_fg.process.pid,
-        name,
-        cwd: sys_fg.cwd.unwrap_or_else(|| fallback_cwd.to_owned()),
-        provider: id.map(|i| i.provider),
-        profile,
-    }
+    (
+        Foreground {
+            pid: sys_fg.process.pid,
+            name,
+            cwd: sys_fg.cwd.unwrap_or_else(|| fallback_cwd.to_owned()),
+            provider: id.map(|i| i.provider),
+            profile,
+        },
+        process_model,
+    )
 }
 
 fn is_failure_marker_name(name: &str) -> bool {

@@ -728,6 +728,7 @@ impl Daemon {
                 serde_json::to_value(DesktopRegistered {
                     desktops,
                     usage_stats_version: Some(tarmac_proto::USAGE_STATS_VERSION),
+                    git_history_version: Some(tarmac_proto::GIT_HISTORY_VERSION),
                 })
                 .map_err(|e| e.to_string())
             }
@@ -963,6 +964,8 @@ impl Daemon {
             | Request::FsWatch { .. }
             | Request::GitStatus { .. }
             | Request::GitDiff { .. }
+            | Request::GitLog { .. }
+            | Request::GitShow { .. }
             | Request::FsSearch { .. }
             | Request::FsSearchCancel { .. }
             | Request::FsIndex { .. } => Err("file request reached the session handler".to_owned()),

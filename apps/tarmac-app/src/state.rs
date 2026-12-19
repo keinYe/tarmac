@@ -17,6 +17,7 @@ use crate::cards::shell_rc::ShellRcCardState;
 use crate::files::FileBrowser;
 use crate::remote::config::{HostStore, LOCAL_HOST, split_id};
 use crate::remote::hosts::{HostState, HostView};
+use crate::theme::{ThemeMode, ThemePalette};
 
 /// Stops auto-retrying a session after this many consecutive stream or connection faults so one bad
 /// session cannot keep the App reconnecting indefinitely.
@@ -40,6 +41,21 @@ pub enum ExitPrompt {
     None,
     ConfirmSessions,
     DaemonUnavailable(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitlebarPopover {
+    Context,
+    Tokens,
+    Quota,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InspectorTab {
+    #[default]
+    History,
+    Diagnostics,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +136,7 @@ impl SessionPaneState {
 pub struct UiState {
     pub selected_session_id: Option<String>,
     pub notifications_muted: bool,
+    pub theme_mode: ThemeMode,
     pub extra: Map<String, Value>,
 }
 
@@ -161,10 +178,15 @@ impl UiStateStore {
             .remove("notificationsMuted")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let theme_mode = obj
+            .remove("themeMode")
+            .and_then(|v| v.as_str().and_then(ThemeMode::parse))
+            .unwrap_or(ThemeMode::Dark);
         obj.remove("v");
         Ok(UiState {
             selected_session_id,
             notifications_muted,
+            theme_mode,
             extra: obj,
         })
     }
@@ -192,6 +214,10 @@ impl UiStateStore {
         } else {
             obj.remove("notificationsMuted");
         }
+        obj.insert(
+            "themeMode".to_owned(),
+            Value::String(state.theme_mode.as_str().to_owned()),
+        );
         let body =
             serde_json::to_string_pretty(&obj).map_err(|e| format!("序列化界面状态失败：{e}"))?;
         let tmp = parent.join(format!("{UI_STATE_FILE}.{}.tmp", std::process::id()));
@@ -229,15 +255,21 @@ pub struct AppState {
     pub host_store: HostStore,
     pub hosts: Vec<HostView>,
     pub remote_recent_projects: HashMap<String, Vec<String>>,
+    /// Most-recently-used `(host_id, path)` pairs across local and remote hosts for unified history.
+    pub recent_order: Vec<(String, String)>,
     pub remote_branches: HashMap<(String, String), String>,
     pub remote_system: HashMap<String, (Option<SystemSample>, Option<SystemSample>)>,
     pub local_usage_supported: bool,
+    pub local_git_history_supported: bool,
     pub host_dialog: Option<HostDialogState>,
     pub push_prompt: Option<PushPromptState>,
     pub remove_host_prompt: Option<RemoveHostPromptState>,
     pub hovered_brand: bool,
+    pub open_popover: Option<TitlebarPopover>,
+    pub inspector_tab: InspectorTab,
     pub right_panel_open: bool,
     pub notifications_muted: bool,
+    pub theme_mode: ThemeMode,
     pub toast_notice: Option<(String, Instant)>,
     pub exit_prompt: ExitPrompt,
     pub last_error: Option<String>,
@@ -272,6 +304,7 @@ impl AppState {
         let ui_store = UiStateStore::for_data_dir(data_dir);
         let mut selected_session_id = None;
         let mut notifications_muted = false;
+        let mut theme_mode = ThemeMode::Dark;
         let mut last_error = None;
         let mut ui_extra = Map::new();
         let mut ui_store_unreadable = false;
@@ -279,6 +312,7 @@ impl AppState {
             Ok(loaded) => {
                 selected_session_id = loaded.selected_session_id;
                 notifications_muted = loaded.notifications_muted;
+                theme_mode = loaded.theme_mode;
                 ui_extra = loaded.extra;
             }
             Err(err) => {
@@ -314,15 +348,20 @@ impl AppState {
             host_store,
             hosts,
             remote_recent_projects: HashMap::new(),
+            recent_order: Vec::new(),
             remote_branches: HashMap::new(),
             remote_system: HashMap::new(),
             local_usage_supported: false,
+            local_git_history_supported: false,
             host_dialog: None,
             push_prompt: None,
             remove_host_prompt: None,
             hovered_brand: false,
+            open_popover: None,
+            inspector_tab: InspectorTab::History,
             right_panel_open: false,
             notifications_muted,
+            theme_mode,
             toast_notice: None,
             exit_prompt: ExitPrompt::None,
             last_error,
@@ -427,6 +466,40 @@ impl AppState {
         self.save_ui_state();
     }
 
+    pub fn palette(&self) -> ThemePalette {
+        ThemePalette::for_mode(self.theme_mode)
+    }
+
+    pub fn toggle_theme_mode(&mut self) {
+        self.theme_mode = self.theme_mode.toggle();
+        self.save_ui_state();
+    }
+
+    pub fn toggle_popover(&mut self, popover: TitlebarPopover) {
+        self.open_popover = if self.open_popover == Some(popover) {
+            None
+        } else {
+            Some(popover)
+        };
+    }
+
+    pub fn close_popover(&mut self) {
+        self.open_popover = None;
+    }
+
+    pub fn record_recent_touch(&mut self, host_id: &str, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        self.recent_order
+            .retain(|(h, p)| !(h == host_id && p == path));
+        self.recent_order
+            .insert(0, (host_id.to_owned(), path.to_owned()));
+        if self.recent_order.len() > 64 {
+            self.recent_order.truncate(64);
+        }
+    }
+
     pub fn toggle_notifications_muted(&mut self) {
         self.notifications_muted = !self.notifications_muted;
         self.save_ui_state();
@@ -445,6 +518,7 @@ impl AppState {
         let _ = self.ui_store.save(&UiState {
             selected_session_id: self.selected_session_id.clone(),
             notifications_muted: self.notifications_muted,
+            theme_mode: self.theme_mode,
             extra: self.ui_extra.clone(),
         });
     }
@@ -480,13 +554,21 @@ mod tests {
             .save(&UiState {
                 selected_session_id: Some("sess-1".to_owned()),
                 notifications_muted: true,
+                theme_mode: ThemeMode::Light,
                 extra,
             })
             .unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded.selected_session_id.as_deref(), Some("sess-1"));
         assert!(loaded.notifications_muted);
+        assert_eq!(loaded.theme_mode, ThemeMode::Light);
         assert_eq!(loaded.extra.get("customFlag"), Some(&Value::Bool(true)));
+
+        // Legacy or invalid themeMode falls back safely to Dark without failing load.
+        fs::write(store.path(), r#"{"v":1,"themeMode":"unknown","keep":1}"#).unwrap();
+        let fallback = store.load().unwrap();
+        assert_eq!(fallback.theme_mode, ThemeMode::Dark);
+        assert_eq!(fallback.extra.get("keep"), Some(&Value::from(1)));
 
         // Corrupt JSON must error without overwriting the file.
         fs::write(store.path(), "{broken").unwrap();

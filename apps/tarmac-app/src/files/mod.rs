@@ -12,6 +12,7 @@ pub mod preview;
 pub mod search;
 pub mod ui;
 pub mod view;
+pub mod window;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -438,8 +439,11 @@ const SAVED_EXPANDED: usize = 200;
 #[derive(Debug, Default)]
 pub struct FileBrowser {
     pub projects: HashMap<ProjectKey, ProjectView>,
-    /// The project whose files fill the center column.
+    /// The most recently focused project file browser (used by single-target actions).
     pub showing: Option<ProjectKey>,
+    /// Projects currently displayed in independent file windows (may hold multiple projects
+    /// concurrently side by side).
+    pub open_windows: HashSet<ProjectKey>,
     /// The session last used in each project; "back to terminal" returns there.
     pub last_session: HashMap<ProjectKey, String>,
     next_ticket: u64,
@@ -488,8 +492,48 @@ impl FileBrowser {
         self.showing.as_ref().and_then(|key| self.projects.get(key))
     }
 
+    pub fn project_view(&self, key: &ProjectKey) -> Option<&ProjectView> {
+        self.projects.get(key)
+    }
+
     pub fn is_open(&self, key: &ProjectKey) -> bool {
         self.projects.contains_key(key)
+    }
+
+    /// Whether `key` is actively displayed (either as `showing` or in an independent file window).
+    pub fn is_visible(&self, key: &ProjectKey) -> bool {
+        self.showing.as_ref() == Some(key) || self.open_windows.contains(key)
+    }
+
+    /// All currently visible projects (deduplicated, deterministic order).
+    fn visible_keys(&self) -> Vec<ProjectKey> {
+        let mut set: BTreeSet<ProjectKey> = self.open_windows.iter().cloned().collect();
+        if let Some(key) = &self.showing {
+            set.insert(key.clone());
+        }
+        set.into_iter().collect()
+    }
+
+    /// Opens (or activates) a project's independent file window without hiding other open windows.
+    pub fn open_window(&mut self, key: ProjectKey, session_id: Option<String>) {
+        if let Some(session) = session_id {
+            self.last_session.insert(key.clone(), session);
+        }
+        let fresh_project = !self.projects.contains_key(&key);
+        let newly_opened = self.open_windows.insert(key.clone());
+        self.projects
+            .entry(key.clone())
+            .or_insert_with(|| ProjectView::new(key.clone()));
+        self.showing = Some(key.clone());
+        self.dirty = true;
+        if fresh_project {
+            self.refresh_project(&key);
+            self.request_watch(&key);
+        } else if newly_opened {
+            self.sync_watch(&key, true);
+        } else if self.projects[&key].info.is_none() {
+            self.refresh_project(&key);
+        }
     }
 
     pub fn drain_outbox(&mut self) -> Vec<Outgoing> {
@@ -507,7 +551,8 @@ impl FileBrowser {
         });
     }
 
-    /// Opens (or shows again) a project's file browser.
+    /// Opens (or shows again) a project's file browser in single-view mode (covered by unit tests).
+    #[cfg(test)]
     pub fn open_project(&mut self, key: ProjectKey, session_id: Option<String>) {
         if let Some(session) = session_id {
             self.last_session.insert(key.clone(), session);
@@ -564,8 +609,16 @@ impl FileBrowser {
     }
 
     pub fn close_project(&mut self, key: &ProjectKey) {
+        let was_window = self.open_windows.remove(key);
         if self.showing.as_ref() == Some(key) {
             self.hide();
+            self.showing = self.open_windows.iter().next().cloned();
+        } else if was_window {
+            self.pending
+                .retain(|_, (request, _)| request.key() != key || !request.is_view_read());
+            self.outbox
+                .retain(|out| self.pending.contains_key(&out.ticket));
+            self.sync_watch(key, false);
         }
         self.assets.retain(|(project, _), _| project != key);
         self.disk_copies.retain(|(project, _), _| project != key);
@@ -597,7 +650,7 @@ impl FileBrowser {
     }
 
     fn request_list(&mut self, key: &ProjectKey, dir: &str) {
-        if self.showing.as_ref() != Some(key) {
+        if !self.is_visible(key) {
             return;
         }
         if let Some(project) = self.projects.get_mut(key) {
@@ -617,7 +670,7 @@ impl FileBrowser {
     }
 
     fn request_git(&mut self, key: &ProjectKey) {
-        if self.showing.as_ref() != Some(key) {
+        if !self.is_visible(key) {
             return;
         }
         self.git_requested.insert(key.clone(), Instant::now());
@@ -631,7 +684,7 @@ impl FileBrowser {
     }
 
     fn request_watch(&mut self, key: &ProjectKey) {
-        if self.showing.as_ref() == Some(key) {
+        if self.is_visible(key) {
             self.sync_watch(key, false);
         }
     }
@@ -655,10 +708,13 @@ impl FileBrowser {
         } else {
             FS_COALESCE_LOCAL_MS
         };
-        let paths = self
-            .showing_view()
-            .filter(|project| &project.key == key)
-            .map_or_else(Vec::new, ProjectView::watch_paths);
+        let paths = if self.is_visible(key) {
+            self.projects
+                .get(key)
+                .map_or_else(Vec::new, ProjectView::watch_paths)
+        } else {
+            Vec::new()
+        };
         self.send(
             key,
             Pending::Watch(key.clone(), refresh_after),
@@ -866,10 +922,7 @@ impl FileBrowser {
         if let Pending::Watch(_, refresh_after) = &pending {
             if let Some(refresh_next) = self.watch_updates.remove(&key) {
                 self.sync_watch(&key, *refresh_after || refresh_next);
-            } else if *refresh_after
-                && self.showing.as_ref() == Some(&key)
-                && !self.is_offline(&key.host)
-            {
+            } else if *refresh_after && self.is_visible(&key) && !self.is_offline(&key.host) {
                 self.refresh_project(&key);
             }
             return;
@@ -1552,7 +1605,7 @@ impl FileBrowser {
     /// A `fs-changed` event: refresh affected listings, Git status and open files.
     pub fn on_changed(&mut self, host: &str, root: &str, paths: &[String], git: bool) {
         let key = ProjectKey::new(host, root);
-        if self.showing.as_ref() != Some(&key) {
+        if !self.is_visible(&key) {
             return;
         }
         let Some(project) = self.projects.get(&key) else {
@@ -1692,8 +1745,12 @@ impl FileBrowser {
             Ok(_) => {
                 self.request_list(key, ops::parent(path));
                 self.request_git(key);
-                if kind == CreateKind::File && self.showing.as_ref() == Some(key) {
+                if kind == CreateKind::File && self.is_visible(key) {
+                    let prev = self.showing.replace(key.clone());
                     self.open_file(path);
+                    if prev.as_ref() != Some(key) && prev.is_some() {
+                        self.showing = prev;
+                    }
                 }
             }
             Err(error) => self
@@ -1797,6 +1854,7 @@ impl FileBrowser {
     }
 
     /// Reads the showing project's file list for quick open unless a fresh one is at hand.
+    #[cfg(test)]
     pub fn want_index(&mut self) {
         if let Some(key) = self.showing.clone() {
             self.want_index_for(&key);
@@ -1968,30 +2026,29 @@ impl FileBrowser {
         });
     }
 
-    /// Periodic work: refreshes the showing project's Git status when it is due and no
+    /// Periodic work: refreshes every visible project's Git status when it is due and no
     /// refresh is still waiting for its answer.
     pub fn tick(&mut self, now: Instant) {
-        let Some(key) = self.showing.clone() else {
-            return;
-        };
-        if !self.projects.contains_key(&key) {
-            return;
-        }
-        let interval = if key.is_remote() {
-            GIT_REFRESH_REMOTE
-        } else {
-            GIT_REFRESH_LOCAL
-        };
-        let due = self
-            .git_requested
-            .get(&key)
-            .is_none_or(|sent| now.duration_since(*sent) >= interval);
-        let waiting = self
-            .pending
-            .values()
-            .any(|(pending, _)| *pending == Pending::GitStatus(key.clone()));
-        if due && !waiting {
-            self.request_git(&key);
+        for key in self.visible_keys() {
+            if !self.projects.contains_key(&key) {
+                continue;
+            }
+            let interval = if key.is_remote() {
+                GIT_REFRESH_REMOTE
+            } else {
+                GIT_REFRESH_LOCAL
+            };
+            let due = self
+                .git_requested
+                .get(&key)
+                .is_none_or(|sent| now.duration_since(*sent) >= interval);
+            let waiting = self
+                .pending
+                .values()
+                .any(|(pending, _)| *pending == Pending::GitStatus(key.clone()));
+            if due && !waiting {
+                self.request_git(&key);
+            }
         }
     }
 
@@ -2025,10 +2082,15 @@ impl FileBrowser {
             .retain(|out| self.pending.contains_key(&out.ticket));
     }
 
-    /// Resubscribes and refreshes the visible project after its host reconnects.
+    /// Resubscribes and refreshes every visible project after its host reconnects.
     pub fn host_connected(&mut self, host: &str) {
         self.offline.remove(host);
-        if let Some(key) = self.showing.clone().filter(|key| key.host == host) {
+        let keys: Vec<ProjectKey> = self
+            .visible_keys()
+            .into_iter()
+            .filter(|key| key.host == host)
+            .collect();
+        for key in keys {
             self.sync_watch(&key, true);
         }
     }
@@ -2065,15 +2127,12 @@ impl FileBrowser {
                 object
             })
             .collect();
-        let mut out = json!({ "projects": projects });
-        if let Some(showing) = &self.showing {
-            out["showing"] = json!({ "host": showing.host, "root": showing.root });
-        }
-        out
+        json!({ "projects": projects })
     }
 
-    /// Restores projects saved by [`FileBrowser::to_json`]; requests go out when the host is
-    /// connected (`host_connected`). Bad entries are skipped.
+    /// Restores projects saved by [`FileBrowser::to_json`]. No file window is open after a
+    /// restart, so nothing is visible and no request goes out until one opens (`open_window`).
+    /// Bad entries are skipped.
     pub fn from_json(value: &Value) -> FileBrowser {
         let mut browser = FileBrowser::default();
         let projects = value
@@ -2144,10 +2203,6 @@ impl FileBrowser {
             }
             browser.projects.insert(key, project);
         }
-        browser.showing = value.get("showing").and_then(|s| {
-            let key = ProjectKey::new(s.get("host")?.as_str()?, s.get("root")?.as_str()?);
-            browser.projects.contains_key(&key).then_some(key)
-        });
         browser
     }
 

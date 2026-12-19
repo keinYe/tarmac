@@ -48,6 +48,63 @@ pub struct HookEnvelope {
     pub payload: Map<String, Value>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+}
+
+impl ReasoningEffort {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+            ReasoningEffort::XHigh => "xhigh",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            ReasoningEffort::Low => "L",
+            ReasoningEffort::Medium => "M",
+            ReasoningEffort::High => "H",
+            ReasoningEffort::XHigh => "XH",
+        }
+    }
+
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            ReasoningEffort::Low => "Low",
+            ReasoningEffort::Medium => "Medium",
+            ReasoningEffort::High => "High",
+            ReasoningEffort::XHigh => "XHigh",
+        }
+    }
+
+    pub const fn level(self) -> u8 {
+        match self {
+            ReasoningEffort::Low => 1,
+            ReasoningEffort::Medium => 2,
+            ReasoningEffort::High => 3,
+            ReasoningEffort::XHigh => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentView {
@@ -60,6 +117,10 @@ pub struct AgentView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     pub pending_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +229,8 @@ pub struct TokenUsage {
     pub scope: Option<UsageScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limits: Option<RateLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
 }
 
 /// The launched shell replaced itself (a startup file runs `exec tmux`).
@@ -344,6 +407,8 @@ pub struct DesktopRegistered {
     pub desktops: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_stats_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_history_version: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -490,6 +555,7 @@ pub struct UsageDayPage {
 }
 
 pub const USAGE_STATS_VERSION: u32 = 1;
+pub const GIT_HISTORY_VERSION: u32 = 1;
 pub const USAGE_BAD_REQUEST: &str = "USAGE_BAD_REQUEST";
 pub const USAGE_STORE_UNAVAILABLE: &str = "USAGE_STORE_UNAVAILABLE";
 
@@ -710,6 +776,20 @@ pub enum Request {
         root: String,
         path: String,
     },
+    /// Read-only commit history in topological order (spec section 14.3).
+    GitLog {
+        root: String,
+        all_branches: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// Read-only commit metadata and per-file unified diff (spec section 14.3).
+    GitShow {
+        root: String,
+        hash: String,
+    },
     /// Hits arrive as `fs-search-hits` events, then `fs-search-done`.
     FsSearch {
         root: String,
@@ -742,6 +822,8 @@ impl Request {
                 | Request::FsWatch { .. }
                 | Request::GitStatus { .. }
                 | Request::GitDiff { .. }
+                | Request::GitLog { .. }
+                | Request::GitShow { .. }
                 | Request::FsSearch { .. }
                 | Request::FsSearchCancel { .. }
                 | Request::FsIndex { .. }
@@ -749,7 +831,7 @@ impl Request {
     }
 
     /// Every request `type`; any other value is [`crate::DecodeError::UnknownType`].
-    pub const TYPES: [&'static str; 40] = [
+    pub const TYPES: [&'static str; 42] = [
         "auth",
         "list",
         "desktop-register",
@@ -787,6 +869,8 @@ impl Request {
         "fs-watch",
         "git-status",
         "git-diff",
+        "git-log",
+        "git-show",
         "fs-search",
         "fs-search-cancel",
         "fs-index",

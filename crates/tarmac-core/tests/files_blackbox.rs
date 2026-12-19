@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tarmac_proto::{
-    AsyncClient, ClientError, CreateKind, DeleteMode, DirListing, EntryKind, FileChunk, FileIndex,
-    FileStat, FileWritten, GitDiffResult, GitFileStatus, GitStatusResult, ProjectInfo, Request,
-    ServerEvent, result_as,
+    AsyncClient, ClientError, CreateKind, DeleteMode, DesktopRegistered, DirListing, EntryKind,
+    FileChunk, FileIndex, FileStat, FileWritten, GIT_HISTORY_VERSION, GitCommitFileStatus,
+    GitDiffResult, GitFileStatus, GitLogResult, GitShowResult, GitStatusResult, ProjectInfo,
+    Request, ServerEvent, result_as,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -966,4 +967,100 @@ async fn bench_file_service_latency() {
         index.paths.len(),
         total,
     );
+}
+
+#[tokio::test]
+async fn git_history_capability_log_show_and_root_boundary() {
+    let f = fixture().await;
+    let registered: DesktopRegistered = result_as(
+        call(&f.client, Request::DesktopRegister { app_id: None })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(registered.git_history_version, Some(GIT_HISTORY_VERSION));
+
+    git(&f.project, &["init", "-b", "main", "-q"]);
+    git(&f.project, &["config", "user.email", "me@example.com"]);
+    git(&f.project, &["config", "user.name", "Me"]);
+    fs::write(f.project.join("src/a.rs"), "fn a() {}\n").unwrap();
+    git(&f.project, &["add", "."]);
+    git(&f.project, &["commit", "-q", "-m", "init: base"]);
+
+    git(&f.project, &["checkout", "-q", "-b", "feat/x"]);
+    fs::write(f.project.join("src/b.rs"), "fn b() {}\n").unwrap();
+    git(&f.project, &["add", "."]);
+    git(&f.project, &["commit", "-q", "-m", "feat: add b"]);
+
+    git(&f.project, &["checkout", "-q", "main"]);
+    fs::write(f.project.join("src/a.rs"), "fn a() { 1 }\n").unwrap();
+    git(&f.project, &["add", "."]);
+    git(&f.project, &["commit", "-q", "-m", "fix: update a"]);
+
+    let log: GitLogResult = result_as(
+        call(
+            &f.client,
+            Request::GitLog {
+                root: f.root.clone(),
+                all_branches: true,
+                limit: Some(10),
+                after: None,
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(log.available);
+    assert_eq!(log.branch.as_deref(), Some("main"));
+    assert_eq!(log.commits.len(), 3);
+    let feat_commit = log
+        .commits
+        .iter()
+        .find(|c| c.subject == "feat: add b")
+        .unwrap();
+    assert!(!feat_commit.on_current);
+
+    let shown: GitShowResult = result_as(
+        call(
+            &f.client,
+            Request::GitShow {
+                root: f.root.clone(),
+                hash: feat_commit.hash.clone(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(shown.subject, "feat: add b");
+    assert_eq!(shown.files.len(), 1);
+    assert_eq!(shown.files[0].path, "src/b.rs");
+    assert_eq!(shown.files[0].status, GitCommitFileStatus::A);
+    assert!(shown.files[0].diff.contains("+fn b() {}"));
+
+    // Invalid hash and outside root are rejected cleanly without disconnecting.
+    let bad_hash = call(
+        &f.client,
+        Request::GitShow {
+            root: f.root.clone(),
+            hash: "--all".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&bad_hash), "bad-path");
+
+    let outside = call(
+        &f.client,
+        Request::GitLog {
+            root: f.daemon.work_dir.display().to_string(),
+            all_branches: true,
+            limit: None,
+            after: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&outside), "not-project");
 }

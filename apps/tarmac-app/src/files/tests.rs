@@ -378,7 +378,16 @@ fn saved_state_round_trips_and_ignores_bad_entries() {
     assert_eq!(project.active, Some(1));
     assert!(project.expanded.contains("src"));
     assert_eq!(project.side_view, SideView::Changes);
-    assert_eq!(restored.showing, Some(key.clone()));
+    assert_eq!(
+        restored.showing, None,
+        "no file window is open after a restart"
+    );
+    assert!(
+        !extra["fileBrowser"]
+            .as_object()
+            .unwrap()
+            .contains_key("showing")
+    );
     assert_eq!(restored.last_session[&key], "s9");
 
     let odd = json!({"projects": [{"host": 1}, {"root": "/x"}, {"host": "local", "root": "/y", "active": 7, "tabs": [{"mode": "edit"}]}], "showing": {"host": "local", "root": "/zzz"}});
@@ -900,7 +909,11 @@ fn restored_tabs_of_deleted_files_are_dropped_but_open_ones_are_kept() {
         "showing": {"host": "local", "root": "/p"}});
     let mut browser = FileBrowser::from_json(&saved);
     let key = local("/p");
+    // Older files still carry `showing`; without an open window nothing is watched or polled.
     browser.host_connected(LOCAL_HOST);
+    browser.tick(Instant::now() + GIT_REFRESH_LOCAL);
+    assert!(browser.drain_outbox().is_empty());
+    browser.open_window(key.clone(), None);
     let mut queued = Vec::new();
     answer(
         &mut browser,
@@ -1388,4 +1401,61 @@ fn a_disconnected_host_keeps_edits_refuses_saves_and_checks_the_base_on_reconnec
         Err(FileError::new("changed", "changed")),
     );
     assert!(matches!(out.request, Request::FsWrite { base_version: Some(ref v), .. } if v == "v1"));
+}
+
+#[test]
+fn independent_file_windows_stay_watched_concurrently_and_closing_one_unwatches_only_that_project()
+{
+    let mut browser = FileBrowser::default();
+    let key_a = ProjectKey::new(LOCAL_HOST, "/home/me/app-a");
+    let key_b = ProjectKey::new(LOCAL_HOST, "/home/me/app-b");
+
+    browser.open_window(key_a.clone(), Some("s1".to_owned()));
+    let mut queued = Vec::new();
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::FsWatch { root, paths, .. } if root == "/home/me/app-a" && !paths.is_empty()),
+        Ok(Value::Null),
+    );
+    browser.drain_outbox();
+
+    // Opening window B must NOT unwatch window A.
+    browser.open_window(key_b.clone(), Some("s2".to_owned()));
+    let out = browser.drain_outbox();
+    assert!(
+        !out.iter().any(|o| matches!(
+            &o.request,
+            Request::FsWatch { root, paths, .. } if root == "/home/me/app-a" && paths.is_empty()
+        )),
+        "opening window B must keep window A watched"
+    );
+    assert!(browser.is_visible(&key_a));
+    assert!(browser.is_visible(&key_b));
+
+    // Answer B's watch so its watch queue is clear.
+    for o in out {
+        if matches!(o.request, Request::FsWatch { .. }) {
+            browser.on_result(o.ticket, Ok(Value::Null));
+        }
+    }
+
+    // fs-changed events reach window A even when window B is most recently focused.
+    browser.on_changed(LOCAL_HOST, "/home/me/app-a", &["src".to_owned()], true);
+    let refreshed = browser.drain_outbox();
+    assert!(refreshed.iter().any(|o| matches!(
+        &o.request,
+        Request::GitStatus { root } if root == "/home/me/app-a"
+    )));
+
+    // Closing window A unwatches only A; window B remains open and visible.
+    browser.close_project(&key_a);
+    let closed_out = browser.drain_outbox();
+    assert!(closed_out.iter().any(|o| matches!(
+        &o.request,
+        Request::FsWatch { root, paths, .. } if root == "/home/me/app-a" && paths.is_empty()
+    )));
+    assert!(!browser.is_visible(&key_a));
+    assert!(browser.is_visible(&key_b));
+    assert_eq!(browser.showing, Some(key_b));
 }

@@ -764,7 +764,7 @@ fn unique_responses_are_summed_streamed_usage_is_replaced_and_sidechains_are_exc
         serde_json::to_value(&usage).unwrap(),
         json!({"provider": "claude", "agentRunId": "42", "agentSessionId": "s",
             "inputTokens": 420, "outputTokens": 20, "cacheReadTokens": 80, "cacheWriteTokens": 40,
-            "totalTokens": 440})
+            "totalTokens": 440, "context": {"usedTokens": 260}})
     );
     assert_eq!(
         total(&mut reader),
@@ -1401,4 +1401,130 @@ fn times_format_and_parse_like_javascript_dates() {
     for ms in [0, 1_763_191_260_123, 4_102_444_800_000] {
         assert_eq!(parse_time(&format_time(ms)), Some(ms));
     }
+}
+
+#[test]
+fn claude_status_line_and_transcript_extract_context_model_and_effort() {
+    use tarmac_proto::{ContextUsage, ReasoningEffort};
+
+    let fixture: Payload = serde_json::from_str(include_str!("fixtures/statusline.json")).unwrap();
+    let meta = Claude.status_line_meta(&fixture).unwrap();
+    assert_eq!(meta.model.as_deref(), Some("Example"));
+    assert_eq!(meta.reasoning_effort, None);
+    assert_eq!(meta.context, None);
+
+    let full: Payload = serde_json::from_value(json!({
+        "session_id": "s1",
+        "model": { "id": "claude-opus-4", "display_name": "Claude Opus 4" },
+        "reasoning_effort": "high",
+        "context_window": {
+            "context_window_size": 200_000,
+            "used_percentage": 64.0,
+            "current_usage": {
+                "input_tokens": 80_000,
+                "cache_creation_input_tokens": 8_000,
+                "cache_read_input_tokens": 40_000
+            }
+        }
+    }))
+    .unwrap();
+    let meta = Claude.status_line_meta(&full).unwrap();
+    assert_eq!(meta.model.as_deref(), Some("Claude Opus 4"));
+    assert_eq!(meta.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(
+        meta.context,
+        Some(ContextUsage {
+            used_tokens: 128_000,
+            limit_tokens: Some(200_000),
+            used_percent: Some(64.0),
+        })
+    );
+
+    // Percent-only context_window computes used_tokens from window size; invalid fields yield None.
+    let pct_only: Payload = serde_json::from_value(json!({
+        "context_window": { "context_window_size": 200_000, "used_percentage": 25.0 }
+    }))
+    .unwrap();
+    assert_eq!(
+        Claude.status_line_meta(&pct_only).unwrap().context,
+        Some(ContextUsage {
+            used_tokens: 50_000,
+            limit_tokens: Some(200_000),
+            used_percent: Some(25.0),
+        })
+    );
+    let empty: Payload = serde_json::from_value(json!({"session_id": "s1"})).unwrap();
+    assert_eq!(Claude.status_line_meta(&empty), None);
+
+    // Sample transcript fixture extracts latest assistant input context (3,010) and optional model.
+    let dir = temp_dir();
+    let file = transcript(dir.path(), include_str!("fixtures/transcript.jsonl"));
+    let mut r = reader(&file, None);
+    let usage = r.poll().unwrap().unwrap();
+    assert_eq!(
+        usage.context,
+        Some(ContextUsage {
+            used_tokens: 3010,
+            limit_tokens: None,
+            used_percent: None,
+        })
+    );
+    assert_eq!(r.session_meta().model, None);
+    let with_model = transcript(
+        dir.path(),
+        &jsonl(&[json!({
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "id": "m1",
+                "model": "claude-sonnet-4-5",
+                "effort": "medium",
+                "usage": {"input_tokens": 100, "cache_read_input_tokens": 500, "output_tokens": 20}
+            }
+        })]),
+    );
+    let mut r2 = reader(&with_model, Some("s"));
+    let u2 = r2.poll().unwrap().unwrap();
+    assert_eq!(u2.context.as_ref().map(|c| c.used_tokens), Some(600));
+    assert_eq!(
+        r2.session_meta().model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(
+        r2.session_meta().reasoning_effort,
+        Some(ReasoningEffort::Medium)
+    );
+
+    // An API error row (`<synthetic>`, zero usage) keeps the last real model and context.
+    let with_error = transcript(
+        dir.path(),
+        &jsonl(&[
+            json!({
+                "type": "assistant",
+                "sessionId": "s",
+                "message": {
+                    "id": "m1",
+                    "model": "claude-sonnet-4-5",
+                    "usage": {"input_tokens": 100, "cache_read_input_tokens": 500, "output_tokens": 20}
+                }
+            }),
+            json!({
+                "type": "assistant",
+                "sessionId": "s",
+                "isApiErrorMessage": true,
+                "message": {
+                    "id": "m2",
+                    "model": "<synthetic>",
+                    "usage": {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+                }
+            }),
+        ]),
+    );
+    let mut r3 = reader(&with_error, Some("s"));
+    let u3 = r3.poll().unwrap().unwrap();
+    assert_eq!(u3.context.as_ref().map(|c| c.used_tokens), Some(600));
+    assert_eq!(
+        r3.session_meta().model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
 }

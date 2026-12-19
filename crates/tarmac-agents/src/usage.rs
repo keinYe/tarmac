@@ -54,6 +54,11 @@ pub trait UsageReader: Send {
     fn turn_end(&self, _turn: u64) -> Option<TurnEnd> {
         None
     }
+
+    /// Optional live model, reasoning effort and context window metadata from the record.
+    fn session_meta(&self) -> crate::SessionMetadata {
+        crate::SessionMetadata::default()
+    }
 }
 
 /// A non-negative count that fits a JavaScript safe integer, as v3 required.

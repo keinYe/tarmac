@@ -95,6 +95,7 @@ fn usage(input: u64, output: u64, cache_read: u64, total: u64) -> TokenUsage {
         total_tokens: total,
         scope: None,
         rate_limits: None,
+        context: None,
     }
 }
 
@@ -423,4 +424,116 @@ fn codex_per_attempt_hooks_count_only_delivered_events_without_double_counting_c
     assert_eq!(reader.view().map(|u| u.total_tokens), Some(240));
     reader.reset();
     assert_eq!(reader.view(), None);
+}
+
+#[test]
+fn codex_rollout_extracts_model_reasoning_effort_and_context_window_with_graceful_fallback() {
+    use tarmac_proto::{ContextUsage, ReasoningEffort};
+    use tarmac_sys::process::ProcessEntry;
+
+    let t = Fixture::new(&jsonl(&[
+        session("s"),
+        json!({
+            "timestamp": "2026-11-15T01:00:01.000Z",
+            "type": "turn_context",
+            "payload": {
+                "cwd": "/project",
+                "model": "gpt-5.3-codex",
+                "effort": "xhigh",
+                "model_context_window": 256_000
+            }
+        }),
+        json!({
+            "timestamp": "2026-11-15T01:00:09.000Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 500_000,
+                        "cached_input_tokens": 300_000,
+                        "output_tokens": 12_000,
+                        "total_tokens": 512_000
+                    },
+                    "last_token_usage": {
+                        "input_tokens": 128_000,
+                        "cached_input_tokens": 90_000,
+                        "output_tokens": 1_200
+                    },
+                    "model_context_window": 256_000
+                }
+            }
+        }),
+    ]));
+    let mut reader = t.reader(Some("s"));
+    let polled = reader.poll().unwrap().unwrap();
+    assert_eq!(
+        polled.context,
+        Some(ContextUsage {
+            used_tokens: 128_000,
+            limit_tokens: Some(256_000),
+            used_percent: Some(50.0),
+        })
+    );
+    let meta = reader.session_meta();
+    assert_eq!(meta.model.as_deref(), Some("gpt-5.3-codex"));
+    assert_eq!(meta.reasoning_effort, Some(ReasoningEffort::XHigh));
+    assert_eq!(meta.context, polled.context);
+
+    // Unknown effort degrades to None while keeping model and context.
+    t.append(&jsonl(&[json!({
+        "type": "event_msg",
+        "payload": {
+            "type": "thread_settings_applied",
+            "model": "gpt-5.3-codex-mini",
+            "reasoning_effort": "unknown-tier"
+        }
+    })]));
+    let _ = reader.poll().unwrap();
+    assert_eq!(
+        reader.session_meta().model.as_deref(),
+        Some("gpt-5.3-codex-mini")
+    );
+    assert_eq!(
+        reader.session_meta().reasoning_effort,
+        Some(ReasoningEffort::XHigh)
+    );
+
+    // CLI `--model` flag extraction.
+    let proc_flag = ProcessEntry {
+        pid: 10,
+        ppid: 1,
+        pgid: 10,
+        tpgid: 10,
+        state: 'S',
+        command: "codex".into(),
+        executable: None,
+        argv: Some(vec![
+            "codex".into(),
+            "-p".into(),
+            "work".into(),
+            "--model".into(),
+            "gpt-5.3-codex".into(),
+        ]),
+        started_at: None,
+    };
+    assert_eq!(
+        Codex.process_model(&proc_flag).as_deref(),
+        Some("gpt-5.3-codex")
+    );
+    let proc_eq = ProcessEntry {
+        argv: Some(vec!["codex".into(), "--model=o4-mini".into()]),
+        ..proc_flag.clone()
+    };
+    assert_eq!(Codex.process_model(&proc_eq).as_deref(), Some("o4-mini"));
+    let proc_none = ProcessEntry {
+        argv: Some(vec![
+            "codex".into(),
+            "--".into(),
+            "--model".into(),
+            "ignored".into(),
+        ]),
+        ..proc_flag
+    };
+    assert_eq!(Codex.process_model(&proc_none), None);
 }
