@@ -3090,7 +3090,7 @@ impl Render for TarmacAppView {
 
 /// Editing, previews and unsaved changes in the file browser (spec sections 15.3 to 15.6).
 impl TarmacAppView {
-    fn toast(&mut self, message: impl Into<String>) {
+    pub(crate) fn toast(&mut self, message: impl Into<String>) {
         self.state.toast_notice = Some((message.into(), Instant::now() + Duration::from_secs(4)));
     }
 
@@ -3450,6 +3450,16 @@ impl TarmacAppView {
             return None;
         }
         Some((Self::project_of(session), clean.to_owned()))
+    }
+
+    /// Whether an agent is in the foreground of a session, not its shell or another program.
+    pub fn session_runs_agent(&self, session_id: &str) -> bool {
+        self.state
+            .sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .and_then(|s| s.foreground.as_ref())
+            .is_some_and(|fg| fg.provider.is_some())
     }
 
     /// Whether a path shown in a session's terminal is a file of its project; `None` while

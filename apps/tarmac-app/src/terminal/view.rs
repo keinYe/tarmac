@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use gpui::{
-    App, Bounds, ClipboardEntry, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable,
-    Font, FontFallbacks, FontStyle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Action, App, Bounds, ClipboardEntry, ClipboardItem, Context, ExternalPaths, FocusHandle,
+    Focusable, Font, FontFallbacks, FontStyle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, Styled, Task,
     UTF16Selection, WeakEntity, Window, div, font, point, prelude::FluentBuilder, px, size,
 };
+use tarmac_term::SCROLLBACK;
 use tarmac_term::alacritty_terminal::grid::Scroll;
 use tarmac_term::alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use tarmac_term::alacritty_terminal::selection::{Selection, SelectionType};
@@ -88,6 +89,9 @@ pub struct TerminalPaneView {
     pub(crate) origin: Point<Pixels>,
     pub(crate) cursor_cell: (usize, usize),
     selecting: bool,
+    /// A left press in an agent that tracks the mouse, until the pointer moves or the button is
+    /// released: a click goes to the agent, a drag selects text (spec 10.6).
+    pending_press: Option<MouseDownEvent>,
     /// The button whose press went to a mouse-tracking program, so its drag and release follow.
     reported_button: Option<u8>,
     scroll_remainder: f32,
@@ -106,6 +110,19 @@ pub struct TerminalPaneView {
     app: Option<WeakEntity<TarmacAppView>>,
     pub(crate) theme_mode: ThemeMode,
 }
+
+/// "Copy" in the terminal menu, with the text selected when the menu opened: output that arrives
+/// while it is open may clear the selection.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, Action)]
+#[action(namespace = tarmac_terminal, no_json)]
+struct CopyText {
+    text: String,
+}
+
+/// "Copy all" in the terminal menu: the scrollback and the screen.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, Action)]
+#[action(namespace = tarmac_terminal, no_json)]
+struct CopyAll;
 
 /// A project path shown in the terminal: viewport row, columns `start..end`, and where to go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +168,7 @@ impl TerminalPaneView {
             origin: point(px(0.0), px(0.0)),
             cursor_cell: (0, 0),
             selecting: false,
+            pending_press: None,
             reported_button: None,
             scroll_remainder: 0.0,
             pending_uploads: 0,
@@ -277,32 +295,65 @@ impl TerminalPaneView {
         });
     }
 
-    /// Right-click: "open in file browser" when the pointer is on a project path.
+    fn selected_text(&self) -> Option<String> {
+        let text = self.stream.terminal().term().selection_to_string()?;
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn copy_all(&mut self, _: &CopyAll, _window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.stream.terminal().screen_text(SCROLLBACK, true);
+        let text = screen.text.trim_end_matches('\n');
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        if let Some(app) = self.app.as_ref().and_then(|app| app.upgrade()) {
+            let lines = text.lines().count();
+            app.update(cx, |app, cx| {
+                app.toast(format!("已复制终端全部内容，共 {lines} 行"));
+                cx.notify();
+            });
+        }
+    }
+
+    /// Right-click: copy, and "open in file browser" when the pointer is on a project path.
     fn on_right_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The menu dispatches its actions to the focused element.
+        window.focus(&self.focus, cx);
+        let mut menu = gpui_component::native_menu::NativeMenu::new();
         let cell = self.viewport_cell(event.position);
-        let Some(link) = self.link_at(cell.row, cell.col, cx) else {
-            return;
-        };
-        let shown = match link.line {
-            Some(line) => format!("{}:{line}", link.path),
-            None => link.path.clone(),
-        };
-        gpui_component::native_menu::NativeMenu::new()
-            .menu(
-                format!("在文件浏览中打开 {shown}"),
-                Box::new(crate::files::ui::OpenTerminalPath {
-                    session: self.session_id.clone(),
-                    path: link.path,
-                    line: link.line.unwrap_or(0),
-                    column: link.column.unwrap_or(0),
-                }),
-            )
-            .show(event.position, window, cx);
+        if let Some(link) = self.link_at(cell.row, cell.col, cx) {
+            let shown = match link.line {
+                Some(line) => format!("{}:{line}", link.path),
+                None => link.path.clone(),
+            };
+            menu = menu
+                .menu(
+                    format!("在文件浏览中打开 {shown}"),
+                    Box::new(crate::files::ui::OpenTerminalPath {
+                        session: self.session_id.clone(),
+                        path: link.path,
+                        line: link.line.unwrap_or(0),
+                        column: link.column.unwrap_or(0),
+                    }),
+                )
+                .separator();
+        }
+        let selected = self.selected_text();
+        menu.menu_with_disabled(
+            "复制",
+            selected.is_none(),
+            Box::new(CopyText {
+                text: selected.unwrap_or_default(),
+            }),
+        )
+        .menu("复制全部内容", Box::new(CopyAll))
+        .show(event.position, window, cx);
         cx.stop_propagation();
     }
 
@@ -663,7 +714,7 @@ impl TerminalPaneView {
                 cx.stop_propagation();
             }
             KeyAction::Copy => {
-                if let Some(text) = self.stream.terminal().term().selection_to_string() {
+                if let Some(text) = self.selected_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
                 cx.stop_propagation();
@@ -723,9 +774,25 @@ impl TerminalPaneView {
                 return;
             }
         }
+        if self.mouse_tracking(event.modifiers.shift).is_some() && self.runs_agent(cx) {
+            self.pending_press = Some(event.clone());
+            return;
+        }
         if self.press_to_pty(event, cx) {
             return;
         }
+        self.start_selection(event);
+        cx.notify();
+    }
+
+    fn runs_agent(&self, cx: &App) -> bool {
+        self.app
+            .as_ref()
+            .and_then(|app| app.upgrade())
+            .is_some_and(|app| app.read(cx).session_runs_agent(&self.session_id))
+    }
+
+    fn start_selection(&mut self, event: &MouseDownEvent) {
         let (point, side) = self.grid_point(event.position);
         let ty = match event.click_count {
             2 => SelectionType::Semantic,
@@ -734,7 +801,6 @@ impl TerminalPaneView {
         };
         self.stream.terminal_mut().term_mut().selection = Some(Selection::new(ty, point, side));
         self.selecting = true;
-        cx.notify();
     }
 
     fn on_middle_mouse_down(
@@ -771,7 +837,15 @@ impl TerminalPaneView {
         else {
             return false;
         };
+        // Moving the pointer is not input: the text selected with Shift stays, to be copied.
+        let selection = match event {
+            PtyMouse::Motion => self.stream.terminal().term().selection.clone(),
+            _ => None,
+        };
         self.send_input(&bytes, cx);
+        if selection.is_some() {
+            self.stream.terminal_mut().term_mut().selection = selection;
+        }
         true
     }
 
@@ -803,6 +877,16 @@ impl TerminalPaneView {
             self.ctrl = event.modifiers.control;
             self.refresh_link(cx);
         }
+        if let Some(press) = self.pending_press.take()
+            && event.dragging()
+        {
+            let start = self.viewport_cell(press.position);
+            if (start.row, start.col) == (cell.row, cell.col) {
+                self.pending_press = Some(press);
+            } else {
+                self.start_selection(&press);
+            }
+        }
         if let Some(button) = self.reported_button {
             if moved {
                 let mode = self.stream.terminal().term_mode();
@@ -828,6 +912,11 @@ impl TerminalPaneView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left
+            && let Some(press) = self.pending_press.take()
+        {
+            self.press_to_pty(&press, cx);
+        }
         if let Some(button) = button_code(event.button)
             && self.reported_button == Some(button)
         {
@@ -935,6 +1024,10 @@ impl Render for TerminalPaneView {
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(|_, copy: &CopyText, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.text.clone()));
+            }))
+            .on_action(cx.listener(Self::copy_all))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
