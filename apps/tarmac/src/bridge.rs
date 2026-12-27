@@ -111,7 +111,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    rt.block_on(async move {
+    let result = rt.block_on(async move {
         let mut daemon_state = "running";
         let stream = match connect(&endpoint).await {
             Ok(s) => s,
@@ -202,5 +202,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let _ = from_socket.await;
         to_socket.abort();
         Ok(())
-    })
+    });
+    // Aborting `to_socket` does not end a read of stdin already waiting on its own thread, and
+    // dropping the runtime would wait for it: the bridge would outlive the daemon until the next
+    // byte arrived from the App.
+    rt.shutdown_background();
+    result
 }

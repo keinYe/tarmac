@@ -229,6 +229,49 @@ fn bridge_starts_detached_daemon_strips_env_and_proxies_protocol_v4() {
 }
 
 #[test]
+fn bridge_exits_when_the_daemon_goes_away_while_its_input_stays_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let data_dir = temp.path().join("data");
+    let data_str = data_dir.to_string_lossy().into_owned();
+    let mut child = Command::new(bin())
+        .args(["bridge", "--data-dir", &data_str])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Held open to the end, as `ssh` does while the App keeps its side of the connection.
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut header = String::new();
+    reader.read_line(&mut header).unwrap();
+    assert!(header.contains("tarmacBridge"), "{header}");
+
+    writeln!(
+        stdin,
+        r#"{{"v":{PROTOCOL_VERSION},"id":"bye","type":"shutdown"}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(stdin);
+    let status = status.expect("bridge still runs after its daemon exited");
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
 fn config_and_shell_rc_plan_install_uninstall_roundtrip() {
     let temp = tempfile::tempdir().unwrap();
     let claude_dir = temp.path().join("claude");
