@@ -140,10 +140,16 @@ try {
     ...isoEnv,
     ELECTRON_RUN_AS_NODE: '1',
   };
-  const emptyListRaw = execFileSync(
-    shimBin,
-    ['/legacy/install/resources/app/dist/cli.cjs', 'ctl', 'list', '--data-dir', dataDir],
-    { env: shimEnv, encoding: 'utf8' },
+  // The daemon binds its socket before it is ready, so the first calls may be refused.
+  const emptyListRaw = await waitFor(
+    () =>
+      execFileSync(
+        shimBin,
+        ['/legacy/install/resources/app/dist/cli.cjs', 'ctl', 'list', '--data-dir', dataDir],
+        { env: shimEnv, encoding: 'utf8' },
+      ),
+    5000,
+    'smoke daemon to answer ctl list',
   );
   const emptyList = JSON.parse(emptyListRaw);
   assert.equal(emptyList.ok, true);
