@@ -7,7 +7,7 @@
 <p align="center">在一个窗口里同时运行、切换和看管本机与远程主机上多个 AI coding agent 的桌面终端。</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.1-blue" alt="version 0.4.1">
+  <img src="https://img.shields.io/badge/version-0.4.2-blue" alt="version 0.4.2">
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey" alt="platform Linux | Windows | macOS">
   <img src="https://img.shields.io/badge/status-preview-orange" alt="status preview">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license MIT">
@@ -64,7 +64,7 @@ Shell 和其他命令行程序也可以在 Tarmac 中运行，只是不显示 ag
 
 ## 安装
 
-当前版本为 `0.4.1`，基于 Rust 和 GPUI。推荐直接下载 [Releases](https://github.com/keinYe/tarmac/releases) 中已发布的安装包，也可以按以下步骤从源码构建。CI 构建的 Windows 与 macOS 安装包已内置同版本 `tarmac-linux-x64`，添加远程主机时可直接一键推送；Release 中也单独提供 `tarmac-linux-x64` 可执行文件用于 Linux x64 远程主机。
+当前版本为 `0.4.2`，基于 Rust 和 GPUI。推荐直接下载 [Releases](https://github.com/keinYe/tarmac/releases) 中已发布的安装包，也可以按以下步骤从源码构建。CI 构建的 Windows 与 macOS 安装包已内置同版本 `tarmac-linux-x64`，添加远程主机时可直接一键推送；Release 中也单独提供 `tarmac-linux-x64` 可执行文件用于 Linux x64 远程主机。
 
 从 `0.2.0` 升级前，先保存旧版会话中的工作并退出旧版。Rust 版沿用项目和会话记录，安装目录变更时可通过接入卡片更新 hooks。 [升级与卸载](docs/tarmac-guide.md#安装与升级)
 
@@ -81,7 +81,7 @@ cargo build --locked --release -p tarmac -p tarmac-app
 node scripts/package-rust.mjs --platform linux
 ```
 
-从仓库根目录运行 `sudo apt install ./dist/package/Tarmac-0.4.1-linux-x64.deb`，再从应用菜单打开 Tarmac。也可以解压同目录下的 `.tar.gz` 后运行包内的 `tarmac-app`。
+从仓库根目录运行 `sudo apt install ./dist/package/Tarmac-0.4.2-linux-x64.deb`，再从应用菜单打开 Tarmac。也可以解压同目录下的 `.tar.gz` 后运行包内的 `tarmac-app`。
 
 #### Windows 11 x64
 
@@ -116,7 +116,7 @@ cargo build --locked --release -p tarmac -p tarmac-app --features runtime-shader
 node scripts/package-rust.mjs --platform macos --arch x64 --linux-tarmac /path/to/tarmac-linux-x64
 ```
 
-只使用本机会话时可以省略 `--linux-tarmac`。打包后在 `dist/package/` 下生成 `Tarmac-0.4.1-darwin-x64.dmg` 与 `.tar.gz`，将 `Tarmac.app` 拖入 `/Applications` 即可运行（Apple Silicon 将 `x86_64-apple-darwin`／`x64` 替换为 `aarch64-apple-darwin`／`arm64`）。
+只使用本机会话时可以省略 `--linux-tarmac`。打包后在 `dist/package/` 下生成 `Tarmac-0.4.2-darwin-x64.dmg` 与 `.tar.gz`，将 `Tarmac.app` 拖入 `/Applications` 即可运行（Apple Silicon 将 `x86_64-apple-darwin`／`x64` 替换为 `aarch64-apple-darwin`／`arm64`）。
 
 ## 快速开始
 
