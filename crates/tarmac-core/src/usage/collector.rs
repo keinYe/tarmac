@@ -21,6 +21,8 @@ use super::{CollectionState, UsageStats, UsageStatus};
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const BACKFILL_INTERVAL: Duration = Duration::from_millis(10);
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+/// Rereading a failing log means reading all of it, so its retries grow apart up to this.
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const COMMANDS_PER_PASS: usize = 128;
 
@@ -107,6 +109,7 @@ struct Worker {
     hook_error: Option<String>,
     hook_at: Instant,
     has_gaps: bool,
+    details: DetailBackfill,
     stop_at: Option<Instant>,
 }
 
@@ -130,6 +133,7 @@ impl Worker {
             hook_error: None,
             hook_at: now,
             has_gaps: false,
+            details: DetailBackfill::default(),
             stop_at: None,
         }
     }
@@ -151,11 +155,8 @@ impl Worker {
                 // Stop follows all accepted commands. The sending side has closed.
                 std::thread::sleep(BACKFILL_INTERVAL);
             } else {
-                let backfilling = self.store.is_some()
-                    && self
-                        .jobs
-                        .values()
-                        .any(|job| !job.caught_up && job.error.is_none());
+                let backfilling =
+                    self.store.is_some() && (self.collecting() || self.details.is_due());
                 let interval = if backfilling {
                     BACKFILL_INTERVAL
                 } else {
@@ -227,6 +228,11 @@ impl Worker {
                 Ok((store, pending, has_gaps))
             }) {
                 Ok((store, pending, has_gaps)) => {
+                    // Failing to list what to reread must not make the statistics unavailable.
+                    match store.detail_sources() {
+                        Ok(sources) => self.details.sources = sources,
+                        Err(error) => self.log.write(&format!("用量模型信息补录：{error}")),
+                    }
                     self.store = Some(store);
                     self.has_gaps = has_gaps;
                     self.store_error = None;
@@ -280,6 +286,23 @@ impl Worker {
                 }
             }
         });
+        if self.stop_at.is_none()
+            && !self.collecting()
+            && self.details.is_due()
+            && let Some(store) = &mut self.store
+            && let Err(error) = self.details.advance(store)
+            && self.details.reported.as_ref() != Some(&error)
+        {
+            self.log.write(&format!("用量模型信息补录：{error}"));
+            self.details.reported = Some(error);
+        }
+    }
+
+    /// Whether a source still has unread records and is not waiting for a retry.
+    fn collecting(&self) -> bool {
+        self.jobs
+            .values()
+            .any(|job| !job.caught_up && job.error.is_none())
     }
 
     fn publish_status(&self) {
@@ -322,6 +345,60 @@ impl Worker {
     }
 }
 
+/// Rereads the logs of conversations collected before details were stored, one poll at a time.
+/// It only fills in stored records, so regular collection neither waits for it nor reports it.
+#[derive(Default)]
+struct DetailBackfill {
+    sources: Vec<HistorySource>,
+    reader: Option<HistoryReader>,
+    retry_at: Option<Instant>,
+    reported: Option<String>,
+}
+
+impl DetailBackfill {
+    fn is_due(&self) -> bool {
+        !self.sources.is_empty() && self.retry_at.is_none_or(|at| at <= Instant::now())
+    }
+
+    fn advance(&mut self, store: &mut UsageStore) -> Result<(), String> {
+        let Some(source) = self.sources.last() else {
+            return Ok(());
+        };
+        let polled = match &mut self.reader {
+            Some(reader) => reader.poll(0, None),
+            None => source
+                .open(None)
+                .and_then(|reader| self.reader.insert(reader).poll(0, None)),
+        };
+        let (records, finished) = match polled {
+            Ok(batch) => (batch.records, batch.caught_up),
+            Err(UsageError::Io(error)) if error.kind() != io::ErrorKind::NotFound => {
+                // Perhaps readable later: keep it marked for the next daemon start.
+                self.next_source();
+                return Err(source_error(UsageError::Io(error)));
+            }
+            // The log is gone or cannot be verified, so its records keep an unknown model.
+            Err(_) => (Vec::new(), true),
+        };
+        if let Err(error) = store.put_details(&source.conversation, &records, finished) {
+            // The reader has moved past these records. Reread the log from the start.
+            self.reader = None;
+            self.retry_at = Some(Instant::now() + RETRY_INTERVAL);
+            return Err(error);
+        }
+        self.retry_at = None;
+        if finished {
+            self.next_source();
+        }
+        Ok(())
+    }
+
+    fn next_source(&mut self) {
+        self.sources.pop();
+        self.reader = None;
+    }
+}
+
 struct SourceJob {
     source: HistorySource,
     visits: HashMap<String, (HistorySource, PathBuf)>,
@@ -330,7 +407,9 @@ struct SourceJob {
     checkpoint: Option<HistoryCheckpoint>,
     batch: Option<HistoryBatch>,
     caught_up: bool,
+    /// Kept until the log has been read to its end again.
     error: Option<String>,
+    failures: u32,
     due: Instant,
 }
 
@@ -345,6 +424,7 @@ impl SourceJob {
             batch: None,
             caught_up: false,
             error: None,
+            failures: 0,
             due: Instant::now(),
         }
     }
@@ -386,6 +466,7 @@ impl SourceJob {
             self.reader = None;
         }
         self.caught_up = false;
+        self.failures = 0;
         self.due = Instant::now();
     }
 
@@ -451,7 +532,10 @@ impl SourceJob {
             self.checkpoint = batch.checkpoint;
         }
         self.caught_up = batch.caught_up;
-        self.error = None;
+        if self.caught_up {
+            self.error = None;
+            self.failures = 0;
+        }
         self.due = Instant::now()
             + if self.caught_up {
                 POLL_INTERVAL
@@ -463,13 +547,34 @@ impl SourceJob {
 
     fn fail(&mut self, error: String) {
         self.error = Some(error);
-        self.due = Instant::now() + RETRY_INTERVAL;
+        self.due = Instant::now() + retry_after(self.failures);
+        self.failures = self.failures.saturating_add(1);
     }
+}
+
+fn retry_after(failures: u32) -> Duration {
+    RETRY_INTERVAL
+        .saturating_mul(2u32.saturating_pow(failures))
+        .min(MAX_RETRY_INTERVAL)
 }
 
 fn source_error(error: UsageError) -> String {
     match error {
         UsageError::Io(err) => format!("无法读取用量来源 ({:?})", err.kind()),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_of_a_failing_log_grow_apart_up_to_a_limit() {
+        let waits: Vec<u64> = [0, 1, 2, 8, 9, 40, u32::MAX]
+            .into_iter()
+            .map(|failures| retry_after(failures).as_secs())
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 256, 300, 300, 300]);
     }
 }

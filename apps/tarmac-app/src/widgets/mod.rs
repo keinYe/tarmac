@@ -3,6 +3,7 @@
 
 pub mod bars;
 pub mod chrome;
+pub mod diff;
 pub mod ring;
 
 use gpui::Hsla;

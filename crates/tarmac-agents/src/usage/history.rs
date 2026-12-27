@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tarmac_proto::Provider;
 
-use super::{JsonlTail, UsageError, add};
+use super::{JsonlTail, Piece, UsageError, add};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageCounts {
@@ -34,6 +34,33 @@ impl UsageCounts {
         (delta.cache_read + delta.cache_write <= delta.input).then_some(delta)
     }
 }
+
+/// What prices a request besides its token counts. Anything the source does not state is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageDetails {
+    pub model: Option<String>,
+    /// The part of `cache_write` kept for one hour (Claude only).
+    pub cache_write_1h: u64,
+    pub fast: bool,
+}
+
+impl UsageDetails {
+    pub(crate) fn of_model(raw: Option<&str>) -> Self {
+        Self {
+            model: raw
+                .map(str::trim)
+                .filter(|model| {
+                    !model.is_empty()
+                        && model.len() <= MODEL_BYTES
+                        && !model.contains(char::is_control)
+                })
+                .map(str::to_owned),
+            ..Self::default()
+        }
+    }
+}
+
+const MODEL_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConversationKey {
@@ -77,6 +104,7 @@ pub struct UsageRecord {
     pub counts: UsageCounts,
     pub time: RecordTime,
     pub project_path: Option<String>,
+    pub details: UsageDetails,
 }
 
 impl UsageRecord {
@@ -169,6 +197,8 @@ struct Scan {
     live_start: u64,
     end: u64,
     hash: Sha256,
+    /// `hash` with the read part of a skipped line, which `end` does not cover yet.
+    skipped: Option<Sha256>,
     replay: Option<HistoryCheckpoint>,
     prefix_changed: bool,
     has_gap: bool,
@@ -208,11 +238,15 @@ impl HistoryReader {
                     };
                 }
             },
-            |start, bytes| {
+            |piece| {
                 let mut state = state.borrow_mut();
                 if state.failure.is_some() {
                     return;
                 }
+                let (start, bytes) = match piece {
+                    Piece::Line { start, bytes } => (start, bytes),
+                    Piece::Skipped { bytes, end } => return state.skip(bytes, end),
+                };
                 match state.line(
                     conversation,
                     start,
@@ -226,6 +260,7 @@ impl HistoryReader {
                         state.has_gap = true;
                         state.claude_project = None;
                         state.codex.project = None;
+                        state.codex.model = None;
                         state.codex.uncertain_interval = true;
                     }
                     Err(LineError::Unverified(error)) => state.failure = Some(error.to_owned()),
@@ -292,6 +327,36 @@ enum LineError {
 }
 
 impl Scan {
+    /// Moves behind a complete line that `hash` covers.
+    fn advance(&mut self, end: u64) {
+        self.end = end;
+        if let Some(prior) = &self.replay
+            && end >= prior.end
+        {
+            let hash: [u8; 32] = self.hash.clone().finalize().into();
+            if end == prior.end && hash == prior.prefix_hash {
+                self.replay = None;
+            } else {
+                self.prefix_changed = true;
+            }
+        }
+    }
+
+    /// Part of an over-long line: verified like any other, but not parsed.
+    fn skip(&mut self, bytes: &[u8], end: Option<u64>) {
+        if self.prefix_changed {
+            return;
+        }
+        let mut hash = self.skipped.take().unwrap_or_else(|| self.hash.clone());
+        hash.update(bytes);
+        if let Some(end) = end {
+            self.hash = hash;
+            self.advance(end);
+        } else {
+            self.skipped = Some(hash);
+        }
+    }
+
     fn line(
         &mut self,
         conversation: &ConversationKey,
@@ -306,19 +371,9 @@ impl Scan {
         }
         self.hash.update(bytes);
         self.hash.update(b"\n");
-        self.end = start + bytes.len() as u64 + 1;
         let rechecking = self.replay.is_some();
-        if let Some(prior) = &self.replay
-            && self.end >= prior.end
-        {
-            let hash: [u8; 32] = self.hash.clone().finalize().into();
-            if self.end != prior.end || hash != prior.prefix_hash {
-                self.prefix_changed = true;
-                return Ok(());
-            }
-            self.replay = None;
-        }
-        if bytes.is_empty() {
+        self.advance(start + bytes.len() as u64 + 1);
+        if self.prefix_changed || bytes.is_empty() {
             return Ok(());
         }
         let Value::Object(row) = serde_json::from_slice(bytes).map_err(|_| LineError::Damaged)?
@@ -326,7 +381,10 @@ impl Scan {
             return Err(LineError::Damaged);
         };
         let from_append = start >= self.initial_end.unwrap_or_default();
-        let raw_time = event_time(row.get("timestamp"));
+        let raw_time = match conversation.provider {
+            Provider::Kimi => epoch_ms(row.get("time")),
+            _ => event_time(row.get("timestamp")),
+        };
         let time = raw_time.map_or_else(
             || {
                 if from_append {
@@ -370,25 +428,47 @@ impl Scan {
                     .map(|(session, id, counts)| {
                         debug_assert_eq!(session, conversation.native_id);
                         let project = project.or_else(|| self.claude_project.clone());
-                        (RecordKey::Message(id.to_owned()), counts, time, project)
+                        let details = crate::claude::usage_details(&row, counts);
+                        (
+                            RecordKey::Message(id.to_owned()),
+                            counts,
+                            time,
+                            project,
+                            details,
+                        )
                     })
             }
             Provider::Agy => crate::agy::planner_usage(&row)
                 .map_err(|_| LineError::Damaged)?
-                .map(|(step, counts)| (RecordKey::Step(step), counts, time, project)),
+                .map(|(step, counts)| {
+                    let model = row.get("model").and_then(Value::as_str);
+                    let model = model.and_then(|raw| crate::split_model_and_effort(raw).0);
+                    let details = UsageDetails::of_model(model.as_deref());
+                    (RecordKey::Step(step), counts, time, project, details)
+                }),
             Provider::Kimi => crate::kimi::wire_usage(&row)
                 .map_err(|_| LineError::Damaged)?
-                .map(|counts| (RecordKey::StreamOffset(start), counts, time, project)),
+                .map(|counts| {
+                    let details = UsageDetails::of_model(row.get("model").and_then(Value::as_str));
+                    (
+                        RecordKey::StreamOffset(start),
+                        counts,
+                        time,
+                        project,
+                        details,
+                    )
+                }),
             Provider::Codex => self
                 .codex
                 .record(&row, conversation, start, time, project)?,
         };
-        if !rechecking && let Some((key, counts, time, project_path)) = row {
+        if !rechecking && let Some((key, counts, time, project_path, details)) = row {
             records.push(UsageRecord {
                 key,
                 counts,
                 time,
                 project_path,
+                details,
             });
         }
         Ok(())
@@ -402,6 +482,13 @@ fn event_time(value: Option<&Value>) -> Option<i64> {
         .flatten()
 }
 
+/// Epoch milliseconds. A value in any other unit falls outside this range (2001 to 2286).
+fn epoch_ms(value: Option<&Value>) -> Option<i64> {
+    value?
+        .as_i64()
+        .filter(|at| (1_000_000_000_000..10_000_000_000_000).contains(at))
+}
+
 pub(crate) fn absolute_project(value: Option<&Value>) -> Option<String> {
     project_path(Path::new(value?.as_str()?))
 }
@@ -411,13 +498,20 @@ pub(crate) fn project_path(path: &Path) -> Option<String> {
     (path.is_absolute() && !text.contains('\0')).then(|| text.to_owned())
 }
 
-type ParsedRecord = (RecordKey, UsageCounts, RecordTime, Option<String>);
+type ParsedRecord = (
+    RecordKey,
+    UsageCounts,
+    RecordTime,
+    Option<String>,
+    UsageDetails,
+);
 
 #[derive(Default)]
 struct CodexScan {
     metadata_seen: bool,
     first_project: Option<String>,
     project: Option<String>,
+    model: Option<String>,
     original_start: Option<i64>,
     high_water: Option<UsageCounts>,
     uncertain_interval: bool,
@@ -449,10 +543,13 @@ impl CodexScan {
                 .flatten();
             self.first_project = absolute_project(get("cwd"));
             self.project = None;
+            self.model = None;
             return Ok(None);
         }
         if kind == Some("turn_context") {
-            self.project = absolute_project(payload.and_then(|payload| payload.get("cwd")));
+            let get = |key| payload.and_then(|payload| payload.get(key));
+            self.project = absolute_project(get("cwd"));
+            self.model = UsageDetails::of_model(get("model").and_then(Value::as_str)).model;
         }
         if kind == Some("event_msg")
             && matches!(
@@ -481,6 +578,8 @@ impl CodexScan {
         }
         let counts = crate::codex::rollout_usage_counts(usage).map_err(|_| LineError::Damaged)?;
         let mut project = self.project.clone().or(project);
+        // An interval that may span unseen requests names no single model, as with its project.
+        let mut model = self.model.clone();
         let event = match time {
             RecordTime::Event(at) => Some(at),
             _ => None,
@@ -498,6 +597,7 @@ impl CodexScan {
             self.high_water = Some(counts);
             let time = if std::mem::take(&mut self.uncertain_interval) {
                 project = None;
+                model = None;
                 RecordTime::Unknown
             } else if !in_order {
                 RecordTime::Unknown
@@ -520,6 +620,7 @@ impl CodexScan {
                 (counts, time)
             } else {
                 project = None;
+                model = None;
                 (counts, RecordTime::Unknown)
             }
         };
@@ -531,6 +632,10 @@ impl CodexScan {
             counts,
             time,
             project,
+            UsageDetails {
+                model,
+                ..UsageDetails::default()
+            },
         )))
     }
 }

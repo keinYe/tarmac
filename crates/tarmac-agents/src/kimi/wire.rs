@@ -63,22 +63,7 @@ struct State {
     latest_model: Option<String>,
     turn_ends: VecDeque<(u64, TurnEnd)>,
     /// A failure stays until the file is replaced (v3 `failure`).
-    failure: Option<Failure>,
-}
-
-#[derive(Debug, Clone)]
-enum Failure {
-    Invalid(String),
-    LineTooLong,
-}
-
-impl Failure {
-    fn error(&self) -> UsageError {
-        match self {
-            Self::Invalid(message) => UsageError::Invalid(message.clone()),
-            Self::LineTooLong => UsageError::LineTooLong,
-        }
-    }
+    failure: Option<String>,
 }
 
 /// An optional count: absent or `null` is 0, anything else must be a valid count.
@@ -101,7 +86,7 @@ impl State {
             return;
         }
         if let Err(error) = self.parse(line) {
-            self.failure = Some(Failure::Invalid(error.to_string()));
+            self.failure = Some(error.to_string());
         }
     }
 
@@ -273,16 +258,9 @@ impl UsageReader for WireReader {
         if restarted.get() {
             *state = State::default();
         }
-        let polled = match polled {
-            Ok(polled) => polled,
-            Err(UsageError::LineTooLong) => {
-                state.failure = Some(Failure::LineTooLong);
-                return Err(UsageError::LineTooLong);
-            }
-            Err(error) => return Err(error),
-        };
+        let polled = polled?;
         if let Some(failure) = &state.failure {
-            return Err(failure.error());
+            return Err(UsageError::Invalid(failure.clone()));
         }
         let (true, Some(totals)) = (polled.caught_up, state.totals) else {
             return Ok(None);

@@ -36,7 +36,7 @@ App 除了本机 daemon，还能通过 SSH 连接其他机器上的 Tarmac daemo
 - 每台主机一条独立连接，互不影响。Bridge 握手完成后，首个会话列表请求和 daemon 初始化重试共用 15 秒预算，超时显示「读取远程会话列表超时」。读取列表后发 `desktop-register`：本机另一个 App 退出时，daemon 看到还有桌面连接，就只分离而不结束会话。App 退出时远程连接直接关闭，不发 `desktop-exit`，远程会话一律继续运行。
 - 远程连接断开后自动重连，间隔 1、2、4、8、16、30 秒，之后每 30 秒。自动重试期间保留上一轮失败原因，连接恢复后清除。用户「断开连接」后不重连，「立即重连」清零间隔。握手版本不一致时不自动重连，只能手动重试。
 - 会话标识：本机会话 ID 不变；远程会话 ID 在主进程加前缀 `<主机 id>:`，渲染端把它当作不透明字符串。请求按前缀路由并去掉前缀，事件（含 `info.session`）加上前缀；`list`、`create` 带 `host` 字段指定主机。渲染端看到的会话附带 `host`。
-- 项目历史按主机分开存：本机仍是 `projects.json`，远程为 `projects-<主机 id>.json`。远程目录是否存在和 git 分支通过 daemon 新增的只读请求 `workspace` 查询（`{type:'workspace', paths}` → `[{path, exists, branch}]`）。
+- 项目历史按主机分开存：本机仍是 `projects.json`，远程为 `projects-<主机 id>.json`。远程目录是否存在和 git 分支通过 daemon 新增的只读请求 `workspace` 查询（`{type:'workspace', paths}` → `[{path, exists, branch, worktreeOf?}]`，`worktreeOf` 见 [Rust 规格](app-rust-spec.md) 15.10）。
 - Shell 授权卡片、hooks 安装卡片只对本机会话出现；远程主机的 hooks 在那台机器上用 CLI 安装。
 
 ## 界面

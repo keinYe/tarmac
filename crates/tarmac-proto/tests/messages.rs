@@ -59,6 +59,46 @@ fn usage_project_filter_distinguishes_all_unknown_and_invalid() {
 }
 
 #[test]
+fn usage_costs_and_models_are_optional_additions_to_the_summary() {
+    let amounts = json!({
+        "inputTokens": 3, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0,
+        "totalTokens": 4
+    });
+    let mut totals = json!({
+        "usage": amounts, "recordCount": 1, "observedDate": amounts, "partial": amounts
+    });
+    let mut summary = json!({
+        "totals": totals, "days": [totals], "byAgent": [], "byProject": [],
+        "unknownDate": totals, "otherProjects": totals, "collectionState": "ready"
+    });
+    // A daemon without model statistics: the fields are absent, not zero.
+    let legacy: UsageSummaryResult = serde_json::from_value(summary.clone()).unwrap();
+    assert_eq!(legacy.totals.cost, None);
+    assert_eq!(legacy.by_model, None);
+    assert_eq!(legacy.other_models, None);
+    assert_eq!(legacy.prices_as_of, None);
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), summary);
+
+    totals["cost"] = json!({"microUsd": 1500, "pricedTokens": 4});
+    summary["totals"] = totals.clone();
+    summary["byModel"] = json!([
+        {"model": "claude-opus-5-6", "totals": totals}, {"model": null, "totals": totals}
+    ]);
+    summary["otherModels"] = totals;
+    summary["pricesAsOf"] = json!("2026-12-27");
+    let current: UsageSummaryResult = serde_json::from_value(summary.clone()).unwrap();
+    assert_eq!(
+        current.totals.cost,
+        Some(UsageCost {
+            micro_usd: 1500,
+            priced_tokens: 4
+        })
+    );
+    assert_eq!(current.by_model.as_ref().unwrap()[1].model, None);
+    assert_eq!(serde_json::to_value(&current).unwrap(), summary);
+}
+
+#[test]
 fn desktop_registered_advertises_camel_case_capability_and_reads_legacy_shape() {
     let current = serde_json::to_value(DesktopRegistered {
         desktops: 1,
@@ -635,10 +675,11 @@ fn result_values_keep_their_v3_shapes() {
         .unwrap(),
         json!({"desktops": 2})
     );
-    let facts = DirectoryFacts {
+    let mut facts = DirectoryFacts {
         path: "/home/me".to_owned(),
         exists: true,
         branch: "main".to_owned(),
+        worktree_of: None,
     };
     assert_eq!(
         serde_json::to_value(&facts).unwrap(),
@@ -646,7 +687,12 @@ fn result_values_keep_their_v3_shapes() {
     );
     let decoded: Vec<DirectoryFacts> =
         result_as(json!([{"path": "/home/me", "exists": true, "branch": "main"}])).unwrap();
-    assert_eq!(decoded, vec![facts]);
+    assert_eq!(decoded, vec![facts.clone()]);
+    facts.worktree_of = Some("/home/me/ws".to_owned());
+    assert_eq!(
+        serde_json::to_value(&facts).unwrap(),
+        json!({"path": "/home/me", "exists": true, "branch": "main", "worktreeOf": "/home/me/ws"})
+    );
     assert!(matches!(
         result_as::<DesktopRegistered>(json!("x")),
         Err(ClientError::Result(_))

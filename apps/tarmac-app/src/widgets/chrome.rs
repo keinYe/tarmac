@@ -2,8 +2,8 @@
 //! status pills.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Div, Hsla, MouseButton, Stateful, Window, div, point, prelude::*,
-    px,
+    AnyElement, AnyView, App, BoxShadow, Context, Div, Hsla, MouseButton, Render, SharedString,
+    Stateful, Window, div, point, prelude::*, px,
 };
 
 use crate::theme::{ThemePalette, with_alpha};
@@ -131,4 +131,31 @@ where
         );
     }
     container.into_any_element()
+}
+
+struct TextTooltip(SharedString, ThemePalette);
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(7.0))
+            .bg(self.1.popover_bg)
+            .border_1()
+            .border_color(self.1.popover_border)
+            .font_family(crate::theme::FONT_UI)
+            .text_size(px(11.0))
+            .text_color(self.1.text_primary)
+            .child(self.0.clone())
+    }
+}
+
+/// A plain text hint for `.tooltip(..)`.
+pub fn text_tooltip(
+    text: impl Into<SharedString>,
+    palette: &ThemePalette,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let (text, palette) = (text.into(), *palette);
+    move |_, cx| cx.new(|_| TextTooltip(text.clone(), palette)).into()
 }

@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tarmac · Apple 风格 UI 与交互重设计原型 v4</title>
+<title>Tarmac · Apple 风格 UI 与交互重设计原型 v5</title>
 <style>
 /* ==========================================================================
-   Tarmac Apple-Inspired Design System (v4)
+   Tarmac Apple-Inspired Design System (v5)
    - 标题栏：Context 圆环 + Token 分段条 + 配额双圆环 + CPU/内存仪表
    - 终端子栏：当前模型与 4 档推理强度胶囊（缺省优雅降级）
-   - 左栏：多主机会话（项目行悬停提供 Git 历史与文件窗口双入口）+ 统一历史项目
-   - 独立 Git 窗口：左侧 SVG 点线分支提交图，右侧选中提交完整修改内容
+   - 左栏：多主机会话（项目行提供改动数、Git 历史与文件窗口入口）+ 统一历史项目
+   - 独立 Git 窗口：左侧点线提交图与提交内文件列表，右侧统一 / 并排 Diff
    - 独立文件窗口：不嵌入主窗口，专注文件浏览编辑与工作区变更
+   - 用量看板：四项指标 + Token 构成 + 按模型 / 项目 / Agent 排行（v5）
    ========================================================================== */
 :root {
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "MiSans", "PingFang SC", "Ubuntu", system-ui, sans-serif;
@@ -90,6 +91,14 @@
   --heat-2: rgba(48, 209, 88, 0.48);
   --heat-3: rgba(48, 209, 88, 0.72);
   --heat-4: #30d158;
+
+  --diff-add-bg: rgba(48, 209, 88, 0.12);
+  --diff-add-fg: #6ee794;
+  --diff-del-bg: rgba(255, 69, 58, 0.13);
+  --diff-del-fg: #ff8e87;
+  --diff-hunk-bg: rgba(10, 132, 255, 0.11);
+  --diff-hunk-fg: #64b5ff;
+  --diff-blank: rgba(255, 255, 255, 0.025);
 }
 
 /* ---------- Apple Light Theme (macOS Sequoia) ---------- */
@@ -152,6 +161,14 @@
   --heat-2: rgba(40, 205, 65, 0.48);
   --heat-3: rgba(40, 205, 65, 0.74);
   --heat-4: #22b13a;
+
+  --diff-add-bg: rgba(40, 205, 65, 0.12);
+  --diff-add-fg: #166534;
+  --diff-del-bg: rgba(255, 59, 48, 0.12);
+  --diff-del-fg: #991b1b;
+  --diff-hunk-bg: rgba(0, 122, 255, 0.10);
+  --diff-hunk-fg: #1d4ed8;
+  --diff-blank: rgba(0, 0, 0, 0.03);
 }
 
 * { box-sizing: border-box; }
@@ -345,7 +362,7 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 .pop-foot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--text-tertiary); line-height: 1.5; }
 
 /* ==========================================================================
-   Workspace Layout & Sidebar (Clean — No Worktree, Git Entry on Project Row!)
+   Workspace Layout & Sidebar (Change Count + Git / File Entries on Project Row)
    ========================================================================== */
 .workspace { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
 .sidebar { width: 292px; flex: none; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--hairline); user-select: none; }
@@ -373,13 +390,29 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 .project-row:hover { background: var(--fill-hover); }
 .proj-chev { width: 12px; height: 12px; color: var(--text-tertiary); transition: transform 0.16s; flex: none; }
 .project-group.collapsed .proj-chev { transform: rotate(-90deg); }
-.project-group.collapsed > .session-list { display: none; }
+.project-group.collapsed > .session-list,
+.project-group.collapsed > .wt-group { display: none; }
 .proj-folder { width: 15px; height: 15px; color: var(--sys-blue); flex: none; }
 .proj-name { flex: 1; min-width: 0; font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .branch-pill {
-  display: inline-flex; align-items: center; gap: 3px; max-width: 88px; height: 19px; padding: 0 6px;
+  display: block; max-width: 76px; height: 19px; line-height: 19px; padding: 0 6px; flex: none;
   border-radius: 5px; background: var(--pill-bg); color: var(--text-secondary);
   font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.float-titlebar .branch-pill { max-width: 160px; }
+/* Changed files in the work tree; hidden at zero. Opens the file window on its changes view. */
+.chg-pill {
+  min-width: 18px; height: 17px; padding: 0 5px; border-radius: var(--radius-pill); flex: none;
+  display: inline-grid; place-items: center; background: var(--sys-orange-soft); color: var(--sys-orange);
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.chg-pill:hover { background: var(--sys-orange); color: #fff; }
+/* A Git worktree listed under its main project. */
+.wt-group { margin: 3px 0 2px 10px; padding-left: 6px; border-left: 1px solid var(--hairline-strong); }
+.wt-group .session-list { padding-left: 6px; }
+.wt-tag {
+  height: 16px; line-height: 16px; padding: 0 5px; border-radius: 4px; flex: none;
+  background: var(--sys-mint-soft); color: var(--sys-mint); font-size: 9.5px; font-weight: 600;
 }
 .proj-hover-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0.52; transition: opacity 0.14s; flex: none; }
 .project-row:hover .proj-hover-actions,
@@ -398,6 +431,23 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 }
 .session-item:hover { background: var(--fill-hover); }
 .session-item.active { background: var(--sys-blue-soft); border-color: rgba(10, 132, 255, 0.28); }
+.session-item.menu-open { border-color: var(--sys-blue); }
+
+/* Context menu of a session row; same look as the project row's menu in the App. */
+.ctx-menu {
+  position: fixed; z-index: 130; min-width: 184px; padding: 5px; border-radius: 10px;
+  background: var(--popover-bg); backdrop-filter: blur(28px) saturate(190%); -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--popover-border); box-shadow: var(--popover-shadow);
+}
+.ctx-item {
+  width: 100%; padding: 6px 10px; border-radius: 6px; display: flex; align-items: center; gap: 16px;
+  font-size: 12px; text-align: left; white-space: nowrap; color: var(--text-primary);
+}
+.ctx-item:hover:not(:disabled) { background: var(--sys-blue-soft); }
+.ctx-item:disabled { color: var(--text-tertiary); cursor: default; }
+.ctx-item.danger { color: var(--sys-red); }
+.ctx-item small { margin-left: auto; font-size: 10.5px; color: var(--text-tertiary); }
+.ctx-sep { height: 1px; margin: 4px 0; background: var(--hairline); }
 .sess-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent-icon-box { width: 19px; height: 19px; border-radius: 6px; display: grid; place-items: center; flex: none; background: var(--pill-bg); }
 .agent-icon-box svg { width: 12.5px; height: 12.5px; display: block; }
@@ -533,19 +583,21 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 .float-win-title { font-family: var(--font-display); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .float-win-path { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---------- Dedicated Independent Git History Window (NEW in v4) ---------- */
+/* ---------- Dedicated Independent Git History Window ---------- */
 #git-window {
   top: 42px;
   right: 34px;
-  width: min(980px, calc(100% - 68px));
+  width: min(1280px, calc(100% - 68px));
   height: min(670px, calc(100% - 62px));
   z-index: 42;
 }
+#git-window.narrow { width: min(960px, calc(100% - 68px)); }
 .git-body { flex: 1; min-height: 0; display: flex; }
+.git-body.list-closed .git-left { display: none; }
 
-/* Left Column: SVG Dot-Line Graph + Branches + Commit Messages */
+/* Left Column: SVG Dot-Line Graph + Branches + Commit Messages + Files of the Selected Commit */
 .git-left {
-  width: 386px;
+  width: 380px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -638,82 +690,94 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
   font-size: 10.5px; color: var(--text-tertiary); font-family: var(--font-mono);
 }
 
+/* Files of the selected commit, expanded in place; the rail keeps the graph lanes unbroken. */
+.commit-files { display: flex; gap: 6px; padding: 0 10px 0 5px; }
+.commit-files .cf-rail { width: 52px; flex: none; }
+.commit-files .cf-rail svg { width: 52px; height: 100%; display: block; }
+.cf-list { flex: 1; min-width: 0; padding: 3px 0 8px; display: flex; flex-direction: column; gap: 1px; }
+.cf-item {
+  width: 100%; height: 25px; padding: 0 7px; border-radius: 6px; text-align: left;
+  display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary);
+}
+.cf-item:hover { background: var(--fill-hover); color: var(--text-primary); }
+.cf-item.active { background: var(--fill-active); color: var(--text-primary); font-weight: 600; }
+.cf-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-dir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); font-size: 10.5px; font-weight: 400; }
+.cf-more { color: var(--sys-blue); }
+.num-add { color: var(--sys-green); font-family: var(--font-mono); font-size: 10.5px; }
+.num-del { color: var(--sys-red); font-family: var(--font-mono); font-size: 10.5px; }
+
 /* Right Column: Selected Commit Modification Content */
 .git-right {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--terminal-bg);
-  color: #e6ebf2;
+  background: var(--win-bg);
 }
-.commit-hero {
-  flex: none;
-  padding: 14px 18px 12px;
-  background: rgba(255, 255, 255, 0.032);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-}
-.commit-hero-top {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-}
+.commit-hero { flex: none; padding: 11px 16px 10px; background: var(--surface-1); border-bottom: 1px solid var(--hairline); }
+.commit-hero-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .commit-hero h3 {
-  margin: 0; font-family: var(--font-display); font-size: 15px; font-weight: 600; color: #fff; line-height: 1.35;
+  flex: 1; min-width: 0; margin: 0; font-family: var(--font-display); font-size: 14px; font-weight: 600; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.commit-hero-meta {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-  margin-top: 7px; font-size: 11.5px; color: rgba(235, 235, 245, 0.65);
-}
+.commit-hero-meta { display: flex; align-items: center; gap: 10px; flex: none; font-size: 11.5px; color: var(--text-secondary); white-space: nowrap; }
 .commit-hash-pill {
-  padding: 1px 7px; border-radius: 5px; background: rgba(10, 132, 255, 0.16); color: #7ac0ff;
-  font-family: var(--font-mono); font-size: 11px; font-weight: 600; cursor: pointer;
+  padding: 1px 7px; border-radius: 5px; background: var(--sys-blue-soft); color: var(--sys-blue);
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600; cursor: pointer; flex: none;
 }
-.commit-files-strip {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.07);
-}
-.cfile-pill {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px;
-  border-radius: 7px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(235, 235, 245, 0.78); font-family: var(--font-mono); font-size: 11px;
-}
-.cfile-pill:hover { background: rgba(255, 255, 255, 0.11); color: #fff; }
-.cfile-pill.active { background: rgba(10, 132, 255, 0.22); border-color: rgba(10, 132, 255, 0.45); color: #fff; }
+.commit-body { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.commit-body.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.commit-body-toggle { margin-top: 2px; font-size: 11px; color: var(--sys-blue); }
 
-.diffstat-bar { display: inline-flex; width: 54px; height: 5px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.12); gap: 1px; flex: none; }
-.diffstat-add { background: #30d158; height: 100%; }
-.diffstat-del { background: #ff453a; height: 100%; }
+.diffstat-bar { display: inline-flex; width: 54px; height: 5px; border-radius: 99px; overflow: hidden; background: var(--ring-track); gap: 1px; flex: none; }
+.diffstat-add { background: var(--sys-green); height: 100%; }
+.diffstat-del { background: var(--sys-red); height: 100%; }
 
-.git-diff-scroll {
-  flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 20px;
-  display: flex; flex-direction: column; gap: 14px;
+/* Shared by the Git history window and the file window's diff mode. */
+.diff-toolbar {
+  flex: none; min-height: 38px; padding: 0 10px; display: flex; align-items: center; gap: 9px;
+  background: var(--surface-2); border-bottom: 1px solid var(--hairline); font-size: 11.5px; color: var(--text-secondary);
 }
-.diff-file-card {
-  border-radius: 10px; overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(255, 255, 255, 0.02);
-}
+.diff-toolbar .dt-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--text-primary); }
+.diff-toolbar .dt-btn { height: 24px; padding: 0 8px; border-radius: 6px; color: var(--text-secondary); font-size: 11px; white-space: nowrap; flex: none; }
+.diff-toolbar .dt-btn:hover { background: var(--fill-active); color: var(--text-primary); }
+.diff-toolbar .dt-btn.icon { width: 26px; padding: 0; display: grid; place-items: center; }
+.layout-seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--pill-bg); border: 1px solid var(--hairline); flex: none; }
+.layout-seg button { height: 21px; padding: 0 10px; border-radius: 5px; font-size: 11px; font-weight: 500; color: var(--text-secondary); }
+.layout-seg button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.14); }
+.layout-seg button:disabled { color: var(--text-quaternary); cursor: not-allowed; }
+
+.git-diff-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 12px; }
+.git-diff-scroll.single { padding: 0; }
+.git-diff-scroll.single .diff-file-card { border: 0; border-radius: 0; background: none; }
+.diff-file-card { flex: none; border-radius: 10px; overflow: hidden; border: 1px solid var(--hairline); background: var(--surface-1); }
 .diff-file-head {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 7px 12px; background: rgba(255, 255, 255, 0.045);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  font-family: var(--font-mono); font-size: 11.5px; color: rgba(255, 255, 255, 0.88);
+  padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--hairline);
+  font-family: var(--font-mono); font-size: 11.5px;
 }
-.diff-lines { padding: 6px 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.62; }
-.code-line { display: flex; padding: 0 14px 0 0; white-space: pre; }
-.code-line:hover { background: rgba(255,255,255,0.03); }
-.code-line.diff-add { background: rgba(48, 209, 88, 0.13); color: #c7f9d5; }
-.code-line.diff-del { background: rgba(255, 69, 58, 0.14); color: #ffc7c4; }
-.code-line.diff-hunk { background: rgba(10, 132, 255, 0.10); color: #82c4ff; padding-top: 2px; padding-bottom: 2px; }
-.code-ln { width: 42px; flex: none; text-align: right; padding-right: 10px; color: #5c6573; user-select: none; }
-.code-gutter { width: 3px; margin-right: 10px; border-radius: 2px; flex: none; }
-.code-line.diff-add .code-gutter { background: #30d158; }
-.code-line.diff-del .code-gutter { background: #ff453a; }
+.diff-lines, .split-pane { overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; }
+.diff-inner { width: max-content; min-width: 100%; padding: 4px 0; }
+.diff-split { display: grid; grid-template-columns: 1fr 1fr; }
+.split-pane { min-width: 0; }
+.split-pane + .split-pane { border-left: 1px solid var(--hairline-strong); }
+.code-line { display: flex; align-items: center; height: 20px; padding: 0 14px 0 0; white-space: pre; }
+.code-line.diff-add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+.code-line.diff-del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
+.code-line.diff-hunk { background: var(--diff-hunk-bg); color: var(--diff-hunk-fg); }
+.code-line.diff-blank { background: var(--diff-blank); }
+.code-ln { width: 42px; flex: none; text-align: right; padding-right: 10px; color: var(--text-tertiary); user-select: none; font-size: 11px; }
+.code-gutter { align-self: stretch; width: 3px; margin-right: 8px; flex: none; }
+.code-mark { width: 14px; flex: none; user-select: none; }
+.code-line.diff-add .code-gutter { background: var(--sys-green); }
+.code-line.diff-del .code-gutter { background: var(--sys-red); }
 
 /* ---------- Independent File Window (Files + Uncommitted Changes) ---------- */
 #file-window {
   top: 72px;
   left: 110px;
-  width: min(860px, calc(100% - 140px));
+  width: min(900px, calc(100% - 140px));
   height: min(600px, calc(100% - 96px));
   z-index: 38;
 }
@@ -731,8 +795,14 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 .tree-item:hover { background: var(--fill-hover); color: var(--text-primary); }
 .tree-item.active { background: var(--sys-blue-soft); color: var(--sys-blue); font-weight: 500; }
 .git-badge { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
-.git-badge.M { color: var(--sys-orange); } .git-badge.A { color: var(--sys-green); } .git-badge.D { color: var(--sys-red); }
-.file-editor { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--terminal-bg); color: #e6ebf2; }
+.git-badge.M { color: var(--sys-orange); } .git-badge.A, .git-badge.U { color: var(--sys-green); } .git-badge.D { color: var(--sys-red); }
+.tree-item .t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-body.side-closed .file-side { display: none; }
+.side-seg { display: flex; padding: 2px; margin-bottom: 8px; border-radius: 8px; background: var(--pill-bg); border: 1px solid var(--hairline); }
+.side-seg button { flex: 1; height: 23px; border-radius: 6px; font-size: 11.5px; font-weight: 500; color: var(--text-secondary); }
+.side-seg button.active { background: var(--surface-1); color: var(--text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.14); }
+.side-empty { padding: 18px 8px; font-size: 11.5px; color: var(--text-tertiary); text-align: center; }
+.file-editor { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--terminal-bg); color: var(--terminal-fg); }
 .code-area { flex: 1; overflow: auto; padding: 12px 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.65; }
 .file-statusbar { flex: none; height: 28px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; background: var(--surface-1); border-top: 1px solid var(--hairline); font-size: 11.5px; color: var(--text-secondary); }
 
@@ -751,26 +821,56 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 .filter-pill { height: 30px; padding: 0 11px; border-radius: 8px; background: var(--surface-1); border: 1px solid var(--hairline); font-size: 12px; }
 .filter-pill.active { border-color: rgba(10, 132, 255, 0.45); background: var(--sys-blue-soft); color: var(--sys-blue); }
 
-.bento-top { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; }
-.bento-bottom, .spec-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.bento-bottom { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.spec-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .spec-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .apple-card { padding: 18px 20px; border-radius: 14px; background: var(--surface-1); border: 1px solid var(--hairline); box-shadow: var(--specular); }
 .card-eyebrow { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
-.hero-token-row { display: flex; align-items: center; gap: 20px; }
-.hero-number { font-family: var(--font-display); font-size: 32px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
-.hero-delta { display: inline-flex; align-items: center; margin-top: 6px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--sys-green-soft); color: var(--sys-green); font-size: 11.5px; font-weight: 600; }
-.token-mini-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
-.token-mini-cell { padding: 9px 10px; border-radius: 10px; background: var(--fill-hover); border: 1px solid var(--hairline); }
-.token-mini-cell .k { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-secondary); }
-.token-mini-cell .v { margin-top: 4px; font-family: var(--font-mono); font-size: 14px; font-weight: 600; }
-.quota-bento-body { display: flex; align-items: center; gap: 18px; margin-top: 4px; }
-.quota-ring-stats { flex: 1; display: flex; flex-direction: column; gap: 11px; }
-.heatmap-wrap { overflow-x: auto; padding-bottom: 4px; }
-.heatmap-grid { display: grid; grid-template-columns: 28px repeat(52, minmax(11px, 1fr)); gap: 3.5px; align-items: center; }
-.hm-day-label { font-size: 10px; color: var(--text-tertiary); }
+.period-nav { display: inline-flex; align-items: center; gap: 2px; }
+.period-nav button { width: 26px; height: 28px; border-radius: 7px; color: var(--text-secondary); font-size: 15px; }
+.period-nav button:hover:not(:disabled) { background: var(--fill-hover); color: var(--text-primary); }
+.period-nav button:disabled { color: var(--text-quaternary); cursor: default; }
+
+/* Four headline figures; the detail behind them lives in the cards below. */
+.kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.kpi-card { padding: 14px 16px 13px; border-radius: 14px; background: var(--surface-1); border: 1px solid var(--hairline); box-shadow: var(--specular); display: flex; flex-direction: column; min-width: 0; }
+.kpi-label { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+.kpi-value { margin-top: 5px; font-family: var(--font-display); font-size: 29px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; }
+.kpi-value small { font-size: 15px; font-weight: 600; color: var(--text-tertiary); letter-spacing: 0; }
+.kpi-visual { height: 22px; margin-top: 7px; display: flex; align-items: flex-end; gap: 2px; }
+.kpi-visual > i { flex: 1; min-width: 1px; max-width: 14px; border-radius: 2px 2px 0 0; background: var(--sys-blue); opacity: 0.75; }
+.kpi-visual .cap-bar { align-self: center; }
+.kpi-sub { margin-top: 7px; font-size: 11px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mix-legend { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 11px; font-size: 11.5px; color: var(--text-secondary); }
+.mix-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.mix-legend b { font-family: var(--font-mono); font-weight: 600; color: var(--text-primary); }
+.dash-notes { display: flex; flex-direction: column; gap: 3px; font-size: 11px; line-height: 1.55; color: var(--text-tertiary); }
+
+.heatmap-wrap { overflow-x: auto; padding: 0 2px 4px 0; }
+.heatmap-grid { display: grid; gap: 3.5px; align-items: center; }
+.hm-day-label, .hm-month { font-size: 10px; color: var(--text-tertiary); white-space: nowrap; }
+.month-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.month-grid .mg-head { font-size: 10.5px; color: var(--text-tertiary); padding-left: 4px; }
+.mg-cell { height: 46px; padding: 5px 7px; border-radius: 8px; text-align: left; display: flex; flex-direction: column; justify-content: space-between; font-size: 10.5px; color: var(--text-secondary); }
+.mg-cell b { font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: var(--text-primary); }
+.mg-cell.strong, .mg-cell.strong b { color: #06280f; }
+.mg-cell.today { box-shadow: 0 0 0 1.5px var(--sys-blue); }
+.mg-cell.off { opacity: 0.4; cursor: default; }
+.day-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.day-table th { text-align: left; padding: 6px 8px; font-size: 11px; font-weight: 600; color: var(--text-tertiary); border-bottom: 1px solid var(--hairline); }
+.day-table td { padding: 8px; border-bottom: 1px solid var(--hairline); color: var(--text-secondary); }
+.day-table tr:last-child td { border-bottom: 0; }
+.day-table .n { text-align: right; }
+.day-table td.n { font-family: var(--font-mono); color: var(--text-primary); }
+.day-table td.n.none { font-family: var(--font-ui); color: var(--text-tertiary); }
 .hm-cell { aspect-ratio: 1; border-radius: 3px; cursor: pointer; }
 .hm-cell.selected { box-shadow: 0 0 0 1.5px var(--sys-blue); }
-.week-bars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 12px; height: 188px; align-items: end; padding-top: 14px; }
+.week-bars { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; height: 188px; align-items: end; padding-top: 14px; }
+.week-bars.dense { gap: 4px; }
+.week-bars.dense .week-bar-track { border-radius: 5px; padding: 1px; }
+.week-bars.dense .week-bar-fill { border-radius: 4px; }
+.week-bars.dense .week-val { display: none; }
 .week-col { display: flex; flex-direction: column; align-items: center; gap: 7px; height: 100%; justify-content: flex-end; cursor: pointer; }
 .week-bar-track { width: 100%; max-width: 44px; height: 132px; border-radius: 10px; background: var(--fill-hover); display: flex; align-items: flex-end; padding: 3px; }
 .week-bar-fill { width: 100%; border-radius: 7px; background: linear-gradient(180deg, #32d7c8 0%, #0a84ff 100%); }
@@ -783,6 +883,10 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
 .rank-name { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
 .rank-nums { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; }
 .rank-pct { color: var(--text-tertiary); font-size: 11px; min-width: 32px; text-align: right; }
+.rank-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-cost { font-size: 11px; color: var(--text-secondary); }
+.rank-cost.none { color: var(--text-tertiary); font-family: var(--font-ui); }
+.rank-note { margin-top: 12px; padding: 8px 10px; border-radius: 8px; background: var(--sys-orange-soft); color: var(--sys-orange); font-size: 11px; line-height: 1.5; }
 
 .spec-ring-demo { display: flex; align-items: center; justify-content: space-around; padding: 14px 8px; border-radius: 11px; background: var(--fill-hover); border: 1px solid var(--hairline); margin-top: 10px; }
 .ring-demo-item { display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-secondary); }
@@ -802,10 +906,12 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
   font-size: 12px; color: var(--text-primary); z-index: 120; animation: popIn 0.2s var(--ease-spring);
 }
 
-@media (max-width: 1160px) {
-  .bento-top, .bento-bottom, .spec-grid-2, .spec-grid-3 { grid-template-columns: 1fr; }
-  .proto-hint { display: none; }
+@media (max-width: 1240px) {
+  .kpi-row { grid-template-columns: 1fr 1fr; }
+  .bento-bottom, .spec-grid-2, .spec-grid-3 { grid-template-columns: 1fr; }
 }
+@media (max-width: 1560px) { .proto-hint { display: none; } }
+@media (max-width: 1280px) { .proto-right { overflow-x: auto; } .proto-left, .proto-chip { flex: none; } }
 </style>
 </head>
 <body>
@@ -852,15 +958,17 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
      ======================================================================== -->
 <header class="proto-bar">
   <div class="proto-left">
-    <span class="proto-badge">Apple UI 重设计 · v4</span>
+    <span class="proto-badge">Apple UI 重设计 · v5</span>
     <div class="proto-seg" id="main-mode-seg" role="tablist">
       <button class="active" data-mode="terminal">终端工作台</button>
       <button data-mode="dashboard">用量统计</button>
       <button data-mode="spec">设计规范与能力表</button>
     </div>
-    <span class="proto-hint">点左侧项目行上的 Git 图标可打开独立 Git 历史窗口（左点线提交图 + 右修改内容）</span>
+    <span class="proto-hint">v5：项目行橙色数字 → 变更视图；Git 图标 → 并排 Diff；会话行右键 → 菜单</span>
   </div>
   <div class="proto-right">
+    <button class="proto-chip" id="toggle-git-size-btn" title="演示 Diff 区域不足 800 px 时退回统一视图">Git 窗口: 宽</button>
+    <button class="proto-chip" id="toggle-old-host-btn" title="演示远程 daemon 尚未支持按模型统计">旧版远程主机</button>
     <button class="proto-chip" id="toggle-git-win-btn">独立 Git 窗口</button>
     <button class="proto-chip" id="toggle-file-win-btn">独立文件窗口</button>
     <button class="proto-chip" id="toggle-hooks-btn">Hooks 卡片</button>
@@ -1071,7 +1179,7 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
       <!-- Left Sidebar (Git History Icon at Project Row + Unified Recent) -->
       <aside class="sidebar" id="sidebar">
         <div class="side-top">
-          <div class="side-top-title"><span>会话</span><span class="count-badge">5</span></div>
+          <div class="side-top-title"><span>会话</span><span class="count-badge">6</span></div>
           <button class="side-add-btn" id="add-host-btn">+ 远程主机</button>
         </div>
 
@@ -1133,6 +1241,24 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
               </span>
             </div>
             <div class="session-list" id="list-tarmac"></div>
+
+            <!-- A Git worktree of tarmac: recognised read-only and listed under its main project -->
+            <div class="project-group wt-group" data-project="tarmac-fix-scroll">
+              <div class="project-row" ondblclick="openFileWindow('tarmac-fix-scroll')" onclick="toggleGroup(this)" title="/home/me/projects/tarmac-fix-scroll · tarmac 的 Git worktree">
+                <svg class="proj-chev" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.5 6l3.5 4 3.5-4"/></svg>
+                <span class="proj-name">fix/scroll</span>
+                <span class="wt-tag">worktree</span>
+                <span class="proj-hover-actions">
+                  <button class="proj-act-btn git-btn" title="打开独立 Git 历史窗口" onclick="event.stopPropagation();openGitWindow('tarmac-fix-scroll')">
+                    <svg width="13" height="13"><use href="#icon-git"/></svg>
+                  </button>
+                  <button class="proj-act-btn files-btn" title="打开独立文件窗口" onclick="event.stopPropagation();openFileWindow('tarmac-fix-scroll')">
+                    <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg>
+                  </button>
+                </span>
+              </div>
+              <div class="session-list" id="list-tarmac-fix-scroll"></div>
+            </div>
           </div>
 
           <div class="project-group" data-project="api-gateway">
@@ -1231,76 +1357,37 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
                   <button data-period="month">月</button>
                   <button data-period="week">周</button>
                   <button data-period="day">日</button>
+                  <button data-period="d7">近 7 天</button>
+                  <button data-period="d30">近 30 天</button>
                 </div>
+                <span class="period-nav">
+                  <button id="dash-prev" title="上一周期">‹</button>
+                  <button id="dash-next" title="下一周期">›</button>
+                </span>
                 <button class="filter-pill" id="dash-host-filter" onclick="cycleDashFilter('host')">主机：全部</button>
+                <button class="filter-pill" id="dash-project-filter" onclick="cycleDashFilter('project')">项目：全部</button>
                 <button class="filter-pill" id="dash-agent-filter" onclick="cycleDashFilter('agent')">Agent：全部</button>
               </div>
             </div>
 
-            <div class="bento-top">
-              <div class="apple-card">
-                <div class="card-eyebrow"><span>区间总用量与 Token 构成</span><span style="color:var(--sys-green);font-weight:600">缓存命中率 68.4%</span></div>
-                <div class="hero-token-row">
-                  <div class="ring-wrap" style="width:94px;height:94px">
-                    <svg class="ring-svg" width="94" height="94" viewBox="0 0 94 94">
-                      <circle class="ring-track" cx="47" cy="47" r="39" stroke-width="8"/>
-                      <circle class="ring-fill" cx="47" cy="47" r="39" stroke-width="8" stroke="var(--sys-mint)" stroke-dasharray="245.04" stroke-dashoffset="77.4"/>
-                      <circle class="ring-track" cx="47" cy="47" r="28" stroke-width="7"/>
-                      <circle class="ring-fill" cx="47" cy="47" r="28" stroke-width="7" stroke="var(--sys-blue)" stroke-dasharray="175.93" stroke-dashoffset="112.6"/>
-                    </svg>
-                    <div style="position:absolute;text-align:center">
-                      <div style="font-family:var(--font-mono);font-size:15px;font-weight:700">68%</div>
-                      <div style="font-size:9.5px;color:var(--text-tertiary)">缓存命中</div>
-                    </div>
-                  </div>
-                  <div style="flex:1;min-width:0">
-                    <div class="hero-number" id="dash-total-tokens">48.6M</div>
-                    <div class="hero-delta">↑ 较上周期 +14.2% · 跨 2 台主机已就绪</div>
-                    <div class="storage-bar" style="margin-top:12px;margin-bottom:0">
-                      <span style="width:22%;background:var(--sys-blue)"></span>
-                      <span style="width:58%;background:var(--sys-mint)"></span>
-                      <span style="width:11%;background:var(--sys-purple)"></span>
-                      <span style="width:9%;background:var(--sys-orange)"></span>
-                    </div>
-                  </div>
-                </div>
-                <div class="token-mini-grid">
-                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-blue)"></span>输入(含缓存)</div><div class="v" id="dash-m-in">44.2M</div></div>
-                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-mint)"></span>缓存读取</div><div class="v" id="dash-m-cr">28.1M</div></div>
-                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-purple)"></span>缓存写入</div><div class="v" id="dash-m-cw">5.4M</div></div>
-                  <div class="token-mini-cell"><div class="k"><span class="kv-swatch" style="background:var(--sys-orange)"></span>输出</div><div class="v" id="dash-m-out">4.4M</div></div>
-                </div>
-              </div>
+            <div class="kpi-row" id="dash-kpis"></div>
 
-              <div class="apple-card">
-                <div class="card-eyebrow"><span>实时账户配额圆环</span><span style="color:var(--text-tertiary)">Claude Code · 本机</span></div>
-                <div class="quota-bento-body">
-                  <svg class="ring-svg" width="110" height="110" viewBox="0 0 110 110" style="flex:none">
-                    <circle class="ring-track" cx="55" cy="55" r="45" stroke-width="9"/>
-                    <circle class="ring-fill" cx="55" cy="55" r="45" stroke-width="9" stroke="var(--sys-orange)" stroke-dasharray="282.74" stroke-dashoffset="73.5"/>
-                    <circle class="ring-track" cx="55" cy="55" r="32" stroke-width="9"/>
-                    <circle class="ring-fill" cx="55" cy="55" r="32" stroke-width="9" stroke="var(--sys-green)" stroke-dasharray="201.06" stroke-dashoffset="124.7"/>
-                  </svg>
-                  <div class="quota-ring-stats">
-                    <div class="pop-ring-row">
-                      <div class="pop-ring-row-top"><span style="color:var(--text-secondary)">5 小时滚动窗口</span><strong style="color:var(--sys-green)">38%</strong></div>
-                      <div class="cap-bar"><i style="width:38%;background:var(--sys-green)"></i></div>
-                      <span style="font-size:11px;color:var(--text-tertiary)">2h14m 后复位 (16:46)</span>
-                    </div>
-                    <div class="pop-ring-row">
-                      <div class="pop-ring-row-top"><span style="color:var(--text-secondary)">7 天配额窗口</span><strong style="color:var(--sys-orange)">74%</strong></div>
-                      <div class="cap-bar"><i style="width:74%;background:var(--sys-orange)"></i></div>
-                      <span style="font-size:11px;color:var(--text-tertiary)">3d5h 后复位 (12-22)</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+            <div class="apple-card">
+              <div class="card-eyebrow"><span>Token 构成</span><span id="dash-mix-total" style="font-family:var(--font-mono);color:var(--text-tertiary)"></span></div>
+              <div class="storage-bar" id="dash-mix-bar" style="margin:0"></div>
+              <div class="mix-legend" id="dash-mix-legend"></div>
             </div>
 
             <div class="apple-card">
               <div class="card-eyebrow">
-                <span id="dash-chart-title">近一年活跃热力图</span>
-                <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-tertiary)">
+                <span style="display:inline-flex;align-items:center;gap:12px">
+                  <span id="dash-chart-title">近一年活跃热力图</span>
+                  <span class="layout-seg" id="dash-metric-seg">
+                    <button class="active" data-metric="token">Token</button>
+                    <button data-metric="cost">金额</button>
+                  </span>
+                </span>
+                <span id="dash-heat-legend" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-tertiary)">
                   少
                   <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-0);display:inline-block"></i>
                   <i style="width:10px;height:10px;border-radius:2.5px;background:var(--heat-1);display:inline-block"></i>
@@ -1311,22 +1398,27 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
                 </span>
               </div>
               <div class="heatmap-wrap" id="dash-heatmap-box"><div class="heatmap-grid" id="dash-heatmap"></div></div>
+              <div class="month-grid" id="dash-month-box" hidden></div>
               <div class="week-bars" id="dash-week-box" hidden></div>
+              <div id="dash-day-box" hidden></div>
             </div>
 
             <div class="bento-bottom">
-              <div class="apple-card"><div class="card-eyebrow"><span>按项目用量分布</span><span style="color:var(--text-tertiary)">占比进度条</span></div><div class="rank-list" id="dash-rank-projects"></div></div>
-              <div class="apple-card"><div class="card-eyebrow"><span>按 Agent 用量分布</span><span style="color:var(--text-tertiary)">4 家已采集</span></div><div class="rank-list" id="dash-rank-agents"></div></div>
+              <div class="apple-card"><div class="card-eyebrow"><span>按模型</span><span style="color:var(--text-tertiary)">API 等值 · Token · 占比</span></div><div id="dash-rank-models"></div></div>
+              <div class="apple-card"><div class="card-eyebrow"><span>按项目</span><span style="color:var(--text-tertiary)">Token · 占比</span></div><div class="rank-list" id="dash-rank-projects"></div></div>
+              <div class="apple-card"><div class="card-eyebrow"><span>按 Agent</span><span style="color:var(--text-tertiary)">Token · 占比</span></div><div class="rank-list" id="dash-rank-agents"></div></div>
             </div>
+
+            <div class="dash-notes" id="dash-notes"></div>
           </div>
         </div>
 
-        <!-- VIEW 3: Design Spec (v4 — Pure 3-Window Architecture, No Worktree) -->
+        <!-- VIEW 3: Design Spec (v5 — 3-Window Architecture, Read-Only Git) -->
         <div class="spec-pane" id="view-spec" hidden>
           <div class="spec-inner">
             <div class="spec-hero">
-              <h1>Tarmac · Apple 风格 UI 与交互规范（v4 定稿草案）</h1>
-              <p>三窗口职责分离：主窗口专注多 Agent 终端监控、独立文件窗口专注代码浏览编辑、独立 Git 窗口专注「点线分支提交图 + 选中提交修改内容」，全程保持只读 Git 边界、无 Worktree 写操作负担。</p>
+              <h1>Tarmac · Apple 风格 UI 与交互规范（v5 草案）</h1>
+              <p>沿用三窗口职责分离与只读 Git 边界。v5 新增：项目行改动数、worktree 归类显示、会话右键菜单、提交内文件列表、统一 / 并排 Diff，以及按模型统计的用量看板。原型中的用量、单价与金额均为示意数据。</p>
             </div>
 
             <div class="spec-grid-2">
@@ -1393,15 +1485,18 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
               <div class="apple-card">
                 <div class="card-eyebrow"><span>3. 左侧栏入口布局</span></div>
                 <ul class="spec-list">
-                  <li><strong>项目行双入口</strong>：每个项目行右侧提供「Git 历史窗口」与「独立文件窗口」两个极简图标按钮，不引入 Worktree 层级。</li>
+                  <li><strong>项目行入口</strong>：右侧依次为改动文件数、「Git 历史窗口」与「独立文件窗口」。改动数为 0 时不显示，点击后打开文件窗口的「变更」视图。</li>
+                  <li><strong>worktree 归类</strong>：会话目录是 Git worktree 时，排在主项目下并带「worktree」标记；只识别，不创建也不删除。</li>
+                  <li><strong>会话右键菜单</strong>：查看输入记录、打开文件窗口、在此目录新建 Shell、复制会话 ID、关闭会话。右键不切换当前会话；不可用的项置灰，不隐藏。</li>
                   <li><strong>统一历史项目</strong>：底部单一「历史项目」区合并本机与远程主机，项目后用来源胶囊标记。</li>
                 </ul>
               </div>
               <div class="apple-card">
                 <div class="card-eyebrow"><span>4. 独立 Git 历史窗口</span></div>
                 <ul class="spec-list">
-                  <li><strong>左栏提交图</strong>：多泳道 SVG 点线提交轨道（含分叉/合并连线）+ 分支/HEAD/Tag 胶囊 + 提交信息与短 Hash。</li>
-                  <li><strong>右栏修改内容</strong>：选中提交的元数据、<code>+增/-删</code> 比例条、文件过滤芯片与完整只读 Unified Diff。</li>
+                  <li><strong>左栏提交图</strong>：多泳道点线提交轨道 + 分支/HEAD/Tag 胶囊 + 提交信息与短 Hash；整栏可收起。</li>
+                  <li><strong>提交内文件</strong>：选中提交后在其下方展开文件列表，默认 10 个；点文件时右侧只显示该文件，提交图竖线贯穿展开区。</li>
+                  <li><strong>右栏修改内容</strong>：提交说明默认两行，其余高度留给只读 Diff。</li>
                 </ul>
               </div>
               <div class="apple-card">
@@ -1409,6 +1504,34 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
                 <ul class="spec-list">
                   <li><strong>纯只读 Git 扩展</strong>：协议 v5 仅新增只读 <code>git-log</code> / <code>git-show</code>，本机与远程 SSH 共用工作目录边界校验。</li>
                   <li><strong>独立窗口生命周期</strong>：关闭 Git 窗口或文件窗口均不触发 daemon 退出确认。</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="spec-grid-3">
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>6. 统一 / 并排 Diff</span></div>
+                <ul class="spec-list">
+                  <li><strong>两处共用</strong>：Git 历史窗口与文件窗口「差异」使用同一开关，默认统一，记住上次选择。</li>
+                  <li><strong>配对</strong>：连续删除行与随后的新增行按顺序对应，多出的一侧留空；段落标题两栏对齐。</li>
+                  <li><strong>宽度</strong>：Diff 区域不足 800 px 时显示统一视图，「并排」置灰并说明原因，变宽后恢复。</li>
+                  <li><strong>长行</strong>：横向滚动，两栏同步。</li>
+                </ul>
+              </div>
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>7. 用量看板</span></div>
+                <ul class="spec-list">
+                  <li><strong>四项指标</strong>：总 Token、API 等值、活跃天数（日视图为记录数）、缓存命中率。</li>
+                  <li><strong>范围</strong>：年 / 月 / 周 / 日，外加滚动的近 7 天与近 30 天。</li>
+                  <li><strong>不重复</strong>：账户配额只在标题栏常驻，看板内不再显示。</li>
+                </ul>
+              </div>
+              <div class="apple-card">
+                <div class="card-eyebrow"><span>8. API 等值口径</span></div>
+                <ul class="spec-list">
+                  <li><strong>含义</strong>：按公开 API 单价折算，不是订阅账单。</li>
+                  <li><strong>未计入</strong>：未定价与模型未知的 Token 不参与金额，以「覆盖 N% Token」标明。</li>
+                  <li><strong>降级</strong>：旧版主机没有模型数据时明确提示，不按 0 处理。</li>
                 </ul>
               </div>
             </div>
@@ -1493,8 +1616,8 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
       </div>
     </div>
 
-    <div class="git-body">
-      <!-- Left: Dot-line Commit Graph + Branch Badges + Subject -->
+    <div class="git-body" id="gw-body">
+      <!-- Left: Dot-line Commit Graph + Branch Badges + Subject + Files of the Selected Commit -->
       <div class="git-left">
         <div class="git-left-bar">
           <div class="git-filter-seg" id="gw-branch-filter">
@@ -1509,6 +1632,7 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
       <!-- Right: Selected Commit Summary & Full Modified Content -->
       <div class="git-right">
         <div class="commit-hero" id="gw-commit-hero"></div>
+        <div class="diff-toolbar" id="gw-diff-toolbar"></div>
         <div class="git-diff-scroll" id="gw-diff-scroll"></div>
         <div class="file-statusbar">
           <span id="gw-status-left">只读 Git 历史 · 协议 v5</span>
@@ -1550,9 +1674,10 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
       <span style="font-size:11px;color:var(--text-tertiary)">独立文件窗口 · 不遮挡终端</span>
     </div>
 
-    <div class="file-body">
+    <div class="file-body" id="fw-body">
       <div class="file-side" id="fw-side"></div>
       <div class="file-editor">
+        <div class="diff-toolbar" id="fw-toolbar"></div>
         <div class="code-area" id="fw-code-area"></div>
         <div class="file-statusbar">
           <span id="fw-status-left">Rust · UTF-8 · 协议 v5 只限工作目录</span>
@@ -1563,11 +1688,12 @@ button:focus-visible { outline: 2px solid var(--sys-blue); outline-offset: 1px; 
   </section>
 </main>
 
+<div class="ctx-menu" id="session-menu" hidden></div>
 <div class="toast" id="toast" hidden></div>
 
 <script>
 /* ==========================================================================
-   Mock Data (Strictly Neutral — Clean No-Worktree Repo + Rich Git Graph)
+   Mock Data (Strictly Neutral — Rich Git Graph + One Read-Only Worktree)
    ========================================================================== */
 const HOSTS = {
   local:  { name: '本机', isRemote: false, tz: 'UTC+08:00', clock: '14:32', cpu: 34, cores: 12, memUsed: 12.4, memTotal: 32.0, memPct: 39, down: '1.5M', up: '85K' },
@@ -1684,7 +1810,7 @@ const SESSIONS = [
     quotas: [{ period: '5h', pct: 14, reset: '4h05m', resetAt: '今日 18:37' }, { period: '月', pct: 52, reset: '11d6h', resetAt: '12-30 20:30' }],
     quotaSource: '账户配额（来自账户接口）', observedAt: '06:31:50',
     records: [{ day: '今天', time: '06:24', text: '在 build-box 上跑一轮 batch=32 的 KV cache 压测并输出峰值内存。' }],
-    diag: [['主机', 'build-box (10.0.0.24)'], ['状态', '工作中 (SSH bridge 正常)'], ['工作目录', '/srv/work/ml-worker']],
+    diag: [['主机', 'build-box (10.0.0.24)'], ['状态', '工作中 (SSH bridge 正常)'], ['会话 ID', 'km-5b20e7'], ['工作目录', '/srv/work/ml-worker']],
     terminalHtml:
 `<span class="t-blue">✦ Kimi Code</span> <span class="t-muted">· kimi-code/k3 @ build-box · /srv/work/ml-worker (exp/kv)</span>
 
@@ -1696,6 +1822,20 @@ const SESSIONS = [
 <span class="t-blue">❯</span> <span class="t-cursor"></span>`
   }
 ];
+
+SESSIONS.push({
+  ...SESSIONS[0], id: 's6', project: 'tarmac-fix-scroll', branch: 'fix/scroll', cwd: '/home/me/projects/tarmac-fix-scroll',
+  state: 'waiting', stateLabel: '等待输入', preview: '滚轮转发已改好，等你确认是否合回 main',
+  records: [{ day: '今天', time: '13:50', text: '在单独的 worktree 里修滚轮转发，不要影响 main 上的改动。' }],
+  diag: [['状态', '等待输入 (hooks 已验证)'], ['分支', 'fix/scroll'], ['会话 ID', 'cl-2d71c4'], ['工作目录', '/home/me/projects/tarmac-fix-scroll'], ['Hooks', '已安装 · 10 项生效']],
+  terminalHtml:
+`<span class="t-muted">╭─</span> <span class="t-bold">Claude Code</span> <span class="t-muted">· claude-opus-4-6 (High) ·</span> <span class="t-teal">tarmac-fix-scroll (fix/scroll)</span>
+<span class="t-muted">╰─▶</span> 在单独的 worktree 里修滚轮转发
+
+<span class="t-green">✓</span> 滚轮转发已改好，2 个文件有改动，等你确认是否合回 main。
+
+<span class="t-teal">❯</span> <span class="t-cursor"></span>`
+});
 
 const RECENT_PROJECTS = [
   { name: 'inference-bench', path: '/srv/work/inference-bench', hostType: 'remote', hostLabel: 'build-box', online: true },
@@ -1717,6 +1857,7 @@ const GIT_REPOS = {
         refs: [{ txt: 'HEAD → main', cls: 'head' }],
         msg: 'Merge branch \'feat/apple-ui\'：合并标题栏圆环与独立窗口',
         author: 'Alex Chen', time: '18 分钟前', add: 186, del: 42,
+        body: '标题栏的 Context、Token 与账户配额改为圆环和分段条，点击展开明细。\n项目文件与 Git 历史拆成独立窗口，主窗口始终保留终端。\n关闭附属窗口不影响会话，也不触发退出确认。',
         files: [
           {
             path: 'apps/tarmac-app/src/titlebar/model.rs', status: 'M', add: 62, del: 14,
@@ -1737,9 +1878,22 @@ const GIT_REPOS = {
             path: 'apps/tarmac-app/src/titlebar/mod.rs', status: 'M', add: 124, del: 28,
             lines: [
               { ln: '', kind: 'hunk', text: '@@ -214,7 +214,9 @@ pub fn render(...) -> AnyElement {' },
-              { ln: '214', kind: 'del', text: '-    left = left.child(div().child(limits));' },
-              { ln: '215', kind: 'add', text: '+    left = left.child(render_context_ring(&u.context));' },
-              { ln: '216', kind: 'add', text: '+    left = left.child(render_quota_rings(&u.windows));' }
+              { kind: 'ctx', text: '     let mut left = div().flex().flex_row().items_center().gap(px(7.0));' },
+              { kind: 'ctx', text: '     if let Some(u) = usage {' },
+              { kind: 'del', text: '-        let limits = u.windows.iter().map(|w| format!("{} {}% ({})", w.period, w.used_percent, w.reset)).collect::<Vec<_>>().join(" · ");' },
+              { kind: 'del', text: '-        left = left.child(div().child(limits));' },
+              { kind: 'add', text: '+        left = left.child(render_context_ring(&u.context));' },
+              { kind: 'add', text: '+        left = left.child(render_token_segments(&u.totals));' },
+              { kind: 'add', text: '+        left = left.child(render_quota_rings(&u.windows));' },
+              { kind: 'ctx', text: '     }' },
+              { kind: 'ctx', text: '     left' },
+              { kind: 'hunk', text: '@@ -402,6 +405,5 @@ fn kv_row(label: &str, value: String) -> AnyElement {' },
+              { kind: 'ctx', text: '     div()' },
+              { kind: 'ctx', text: '         .flex()' },
+              { kind: 'del', text: '-        .text_size(px(11.0))' },
+              { kind: 'del', text: '-        .text_color(theme::MUTED)' },
+              { kind: 'add', text: '+        .text_color(palette.text_secondary)' },
+              { kind: 'ctx', text: '         .child(value)' }
             ]
           }
         ]
@@ -1831,7 +1985,19 @@ const GIT_REPOS = {
               { ln: '1', kind: 'add', text: '+pub struct AgyStatusLine;' },
               { ln: '2', kind: 'add', text: '+// Plan -> SHA-256 hash check -> backup -> atomic write' }
             ]
-          }
+          },
+          // Enough files to show the "10 first, then all" rule of the in-place file list.
+          ...['agy/mod.rs', 'agy/tests.rs', 'agy/transcript.rs', 'claude/settings.rs', 'claude/tests.rs', 'codex/mod.rs', 'config.rs',
+            'config/tests.rs', 'hook.rs', 'kimi/mod.rs', 'lib.rs', 'state.rs', 'usage.rs'].map((name, i) => ({
+            path: 'crates/tarmac-agents/src/' + name, status: 'M',
+            lines: [
+              { kind: 'hunk', text: `@@ -${20 + i * 7},3 +${20 + i * 7},4 @@` },
+              { kind: 'ctx', text: ' use crate::config::Plan;' },
+              { kind: 'del', text: '-use crate::config::write_settings;' },
+              { kind: 'add', text: '+use crate::config::write_settings_with_backup;' },
+              ...(i % 2 ? [] : [{ kind: 'add', text: '+use crate::status_line::StatusLine;' }])
+            ]
+          }))
         ]
       },
       {
@@ -1857,6 +2023,32 @@ const GIT_REPOS = {
 };
 GIT_REPOS['api-gateway'] = { ...GIT_REPOS.tarmac, name: 'api-gateway', branch: 'feat/limit', root: '/home/me/projects/api-gateway' };
 GIT_REPOS['ml-worker'] = { ...GIT_REPOS.tarmac, name: 'ml-worker', branch: 'exp/kv', root: '/srv/work/ml-worker', hostType: 'remote', hostLabel: 'build-box' };
+GIT_REPOS['tarmac-fix-scroll'] = { ...GIT_REPOS.tarmac, name: 'tarmac-fix-scroll', branch: 'fix/scroll', root: '/home/me/projects/tarmac-fix-scroll' };
+
+/* Line numbers come from the hunk headers and the counts from the lines, like `parse_unified`. */
+function numberDiff(lines) {
+  let o = 0, n = 0, add = 0, del = 0;
+  const out = lines.map((l, i) => {
+    if (l.kind === 'hunk') {
+      const m = /-(\d+)(?:,\d+)? \+(\d+)(?:,\d+)?/.exec(l.text);
+      o = Number(m[1]); n = Number(m[2]);
+      const next = lines.findIndex((x, j) => j > i && x.kind === 'hunk');
+      const body = lines.slice(i + 1, next < 0 ? undefined : next);
+      const count = skip => body.filter(x => x.kind !== skip).length;
+      return { kind: 'hunk', text: l.text.replace(m[0], `-${o},${count('add')} +${n},${count('del')}`) };
+    }
+    const text = l.text.slice(1);
+    if (l.kind === 'add') { add++; return { kind: 'add', text, new: n++ }; }
+    if (l.kind === 'del') { del++; return { kind: 'del', text, old: o++ }; }
+    return { kind: 'ctx', text, old: o++, new: n++ };
+  });
+  return { lines: out, add, del };
+}
+GIT_REPOS.tarmac.commits.forEach(cm => {
+  cm.files.forEach(f => Object.assign(f, numberDiff(f.lines)));
+  cm.add = cm.files.reduce((s, f) => s + f.add, 0);
+  cm.del = cm.files.reduce((s, f) => s + f.del, 0);
+});
 
 const PROJECT_FILES = {
   tarmac: {
@@ -1876,6 +2068,20 @@ const PROJECT_FILES = {
           { ln: 46, code: '    pub used_percent: u64,' },
           { ln: 47, code: '    pub reset: String,' },
           { ln: 48, code: '}' }
+        ],
+        diff: [
+          { kind: 'hunk', text: '@@ -34,9 +34,14 @@ use crate::theme::Tone;' },
+          { kind: 'ctx', text: ' ' },
+          { kind: 'del', text: '-/// Usage shown in the titlebar as plain text.' },
+          { kind: 'del', text: '-pub struct UsageText(pub String);' },
+          { kind: 'add', text: '+/// Context window of the selected session, shown as a ring in the titlebar.' },
+          { kind: 'add', text: '+pub struct ContextWindowView {' },
+          { kind: 'add', text: '+    pub used_tokens: u64,' },
+          { kind: 'add', text: '+    pub limit_tokens: Option<u64>,' },
+          { kind: 'add', text: '+    pub used_percent: Option<u64>,' },
+          { kind: 'add', text: '+}' },
+          { kind: 'ctx', text: ' ' },
+          { kind: 'ctx', text: ' pub struct QuotaWindowView {' }
         ]
       },
       {
@@ -1887,13 +2093,52 @@ const PROJECT_FILES = {
           { ln: 4, code: 'pub const SYS_GREEN: u32 = 0x30d158;' },
           { ln: 5, code: 'pub const SYS_ORANGE: u32 = 0xff9f0a;' },
           { ln: 6, code: 'pub const SYS_RED: u32 = 0xff453a;' }
+        ],
+        diff: [
+          { kind: 'hunk', text: '@@ -1,3 +1,3 @@' },
+          { kind: 'ctx', text: ' //! Apple Sequoia visual tokens.' },
+          { kind: 'del', text: '-pub const TITLEBAR_HEIGHT: f32 = 36.0;' },
+          { kind: 'add', text: '+pub const TITLEBAR_HEIGHT: f32 = 44.0;' },
+          { kind: 'ctx', text: ' pub const SYS_BLUE: u32 = 0x0a84ff;' }
+        ]
+      },
+      {
+        id: 'ring.rs', label: 'src/widgets/ring.rs', badge: 'U', dirty: false, lang: 'Rust',
+        lines: [
+          { ln: 1, code: '//! Progress rings painted with `canvas`.', diff: 'add' },
+          { ln: 2, code: 'pub fn percent_to_sweep_deg(percent: f64) -> f32 {', diff: 'add' },
+          { ln: 3, code: '    (percent.clamp(0.0, 100.0) * 3.6) as f32', diff: 'add' },
+          { ln: 4, code: '}', diff: 'add' }
+        ],
+        diff: [
+          { kind: 'hunk', text: '@@ -0,0 +1,4 @@' },
+          { kind: 'add', text: '+//! Progress rings painted with `canvas`.' },
+          { kind: 'add', text: '+pub fn percent_to_sweep_deg(percent: f64) -> f32 {' },
+          { kind: 'add', text: '+    (percent.clamp(0.0, 100.0) * 3.6) as f32' },
+          { kind: 'add', text: '+}' }
+        ]
+      },
+      {
+        id: 'main.rs', label: 'src/main.rs', badge: '', dirty: false, lang: 'Rust',
+        lines: [
+          { ln: 1, code: 'fn main() {' },
+          { ln: 2, code: '    tarmac_app::run();' },
+          { ln: 3, code: '}' }
         ]
       }
     ]
   }
 };
-PROJECT_FILES['api-gateway'] = { ...PROJECT_FILES.tarmac, name: 'api-gateway', branch: 'feat/limit', root: '/home/me/projects/api-gateway' };
-PROJECT_FILES['ml-worker'] = { ...PROJECT_FILES.tarmac, name: 'ml-worker', branch: 'exp/kv', root: '/srv/work/ml-worker', hostType: 'remote', hostLabel: 'build-box' };
+PROJECT_FILES.tarmac.files.forEach(f => { if (f.diff) f.diff = numberDiff(f.diff); });
+/* The same mock files with only the first `changed` of them modified. */
+function filesWithChanges(changed) {
+  return PROJECT_FILES.tarmac.files.map((f, i) => i < changed ? f
+    : { ...f, badge: '', dirty: false, diff: null, lines: f.lines.map(({ ln, code }) => ({ ln, code })) });
+}
+PROJECT_FILES['api-gateway'] = { ...PROJECT_FILES.tarmac, name: 'api-gateway', branch: 'feat/limit', root: '/home/me/projects/api-gateway', files: filesWithChanges(0) };
+PROJECT_FILES['ml-worker'] = { ...PROJECT_FILES.tarmac, name: 'ml-worker', branch: 'exp/kv', root: '/srv/work/ml-worker', hostType: 'remote', hostLabel: 'build-box', files: filesWithChanges(1) };
+PROJECT_FILES['tarmac-fix-scroll'] = { ...PROJECT_FILES.tarmac, name: 'tarmac-fix-scroll', branch: 'fix/scroll', root: '/home/me/projects/tarmac-fix-scroll', files: filesWithChanges(2) };
+function changedFiles(proj) { return PROJECT_FILES[proj].files.filter(f => f.badge); }
 
 /* ==========================================================================
    State & Helpers
@@ -1905,22 +2150,38 @@ let inspectorTab = 'history';
 let openPopover = null;
 let muted = false;
 let dashPeriod = 'year';
-let dashHostIdx = 0;
-let dashAgentIdx = 0;
+let dashOffset = 0;            // periods back from the current one
+let dashMetric = 'token';      // 'token' | 'cost'
+let dashOldHost = false;       // the remote daemon has no per-model data
+const dashFilter = { host: 0, project: 0, agent: 0 };
 
 let gitWinOpen = false;
 let gitWinProject = 'tarmac';
 let gitScope = 'all';
 let gitSelectedIdx = 0;
 let gitSelectedFileFilter = 'all';
+let gitFilesOpen = true;       // files of the selected commit are expanded
+let gitAllFiles = false;       // past the first COMMIT_FILES_SHOWN
+let gitBodyOpen = false;
 
 let fileWinOpen = false;
 let fileWinProject = 'tarmac';
 let fileWinActiveFile = 'model.rs';
+let fileWinSide = 'files';     // 'files' | 'changes'
+let fileWinMode = 'edit';      // 'edit' | 'diff'
+let fileWinChange = -1;        // change last jumped to in the diff
 let zCounter = 42;
 
-const DASH_HOSTS = ['全部', '本机', 'build-box'];
-const DASH_AGENTS = ['全部', 'Claude Code', 'Codex', 'Kimi', 'Antigravity'];
+/* One preference for both windows, persisted as `diffLayout` in ui-state.json. */
+let diffLayout = 'unified';    // 'unified' | 'split'
+const SPLIT_MIN_WIDTH = 800;
+const COMMIT_FILES_SHOWN = 10;
+
+const DASH_OPTIONS = {
+  host: { label: '主机', items: ['全部', '本机', 'build-box'] },
+  project: { label: '项目', items: ['全部', 'tarmac', 'ml-worker', 'api-gateway', 'cli-toolkit'] },
+  agent: { label: 'Agent', items: ['全部', 'Claude Code', 'Codex', 'Kimi', 'Antigravity'] }
+};
 
 function ctxColor(pct) { return pct == null ? 'var(--text-tertiary)' : pct < 60 ? 'var(--sys-mint)' : pct < 85 ? 'var(--sys-orange)' : 'var(--sys-red)'; }
 function quotaColor(pct) { return pct < 50 ? 'var(--sys-green)' : pct < 80 ? 'var(--sys-orange)' : 'var(--sys-red)'; }
@@ -1940,7 +2201,7 @@ function escapeHtml(str) { return str.replace(/&/g, '&amp;').replace(/</g, '&lt;
    Sidebar Rendering
    ========================================================================== */
 function renderSidebar() {
-  const buckets = { 'ml-worker': [], 'tarmac': [], 'api-gateway': [] };
+  const buckets = { 'ml-worker': [], 'tarmac': [], 'tarmac-fix-scroll': [], 'api-gateway': [] };
   SESSIONS.forEach(s => buckets[s.project].push(s));
 
   Object.entries(buckets).forEach(([proj, list]) => {
@@ -1965,7 +2226,7 @@ function renderSidebar() {
           </div>`;
       }
       return `
-        <button class="session-item ${active}" onclick="selectSession('${s.id}')">
+        <button class="session-item ${active}" data-sid="${s.id}" onclick="selectSession('${s.id}')">
           <div class="sess-top">
             <span class="agent-icon-box" style="color:${brandColor(s.brand)}"><svg><use href="${brandLogoId(s.brand)}"/></svg></span>
             <span class="sess-brand">${s.brandLabel}</span>
@@ -1978,10 +2239,29 @@ function renderSidebar() {
     }).join('');
   });
 
+  document.querySelector('.side-top-title .count-badge').textContent = SESSIONS.length;
+  // A project leaves the list with its last session; a worktree left behind becomes a normal row.
+  const worktree = document.querySelector('.project-group > .wt-group');
+  if (worktree && !buckets[worktree.parentElement.dataset.project].length) {
+    worktree.parentElement.after(worktree);
+    worktree.classList.remove('wt-group');
+  }
   document.querySelectorAll('.project-group').forEach(g => {
+    g.hidden = !buckets[g.dataset.project].length;
     const row = g.querySelector('.project-row');
     row.classList.toggle('has-git', gitWinOpen && g.dataset.project === gitWinProject);
     row.classList.toggle('has-files', fileWinOpen && g.dataset.project === fileWinProject);
+
+    const proj = g.dataset.project, count = changedFiles(proj).length;
+    row.querySelector('.chg-pill')?.remove();
+    if (count > 0) {
+      const pill = document.createElement('button');
+      pill.className = 'chg-pill';
+      pill.textContent = count;
+      pill.title = `${count} 个文件有改动 · 点击查看变更`;
+      pill.addEventListener('click', e => { e.stopPropagation(); openFileWindow(proj, 'changes'); });
+      row.insertBefore(pill, row.querySelector('.proj-hover-actions'));
+    }
   });
 
   document.getElementById('unified-recent-list').innerHTML = RECENT_PROJECTS.map(p => {
@@ -2187,6 +2467,51 @@ function selectSession(id) {
 }
 function toggleGroup(rowEl) { rowEl.parentElement.classList.toggle('collapsed'); }
 
+/* Session context menu: acts on the row under the pointer, which need not be the selected one. */
+let menuSession = null;
+const agentSessionId = s => s.diag.find(([key]) => key === '会话 ID')?.[1];
+const SESSION_ACTIONS = {
+  records: s => {
+    selectSession(s.id);
+    toggleInspector(true);
+    document.querySelector('#insp-seg [data-tab="history"]').click();
+  },
+  files: s => openFileWindow(s.project),
+  shell: s => showToast(`正在 ${PROJECT_FILES[s.project].hostLabel} 的 ${s.cwd} 新建 Shell…`),
+  copyId: s => showToast(`已复制会话 ID：${agentSessionId(s)}`),
+  close: s => {
+    if (SESSIONS.length === 1) return showToast('原型至少保留一个会话');
+    SESSIONS.splice(SESSIONS.indexOf(s), 1);
+    if (s === currentSession) selectSession(SESSIONS[0].id); else renderSidebar();
+    showToast(`已关闭 ${s.brandLabel} 会话`);
+  }
+};
+function openSessionMenu(id, x, y) {
+  closeSessionMenu(); closePopovers();
+  menuSession = SESSIONS.find(s => s.id === id);
+  document.querySelector(`.session-item[data-sid="${id}"]`).classList.add('menu-open');
+  const item = (action, label, cls = '') => `<button class="ctx-item ${cls}" onclick="runSessionAction('${action}')">${label}</button>`;
+  const el = document.getElementById('session-menu');
+  el.innerHTML = item('records', '查看输入记录') + item('files', '打开文件窗口') + item('shell', '在此目录新建 Shell')
+    + '<div class="ctx-sep"></div>'
+    + (agentSessionId(menuSession) ? item('copyId', '复制会话 ID')
+      : `<button class="ctx-item" disabled>复制会话 ID<small>${menuSession.brand === 'shell' ? 'Shell 没有会话 ID' : '尚未取得'}</small></button>`)
+    + '<div class="ctx-sep"></div>' + item('close', '关闭会话', 'danger');
+  el.hidden = false;
+  el.style.left = Math.min(x, innerWidth - el.offsetWidth - 8) + 'px';
+  el.style.top = Math.min(y, innerHeight - el.offsetHeight - 8) + 'px';
+}
+function closeSessionMenu() {
+  menuSession = null;
+  document.getElementById('session-menu').hidden = true;
+  document.querySelector('.session-item.menu-open')?.classList.remove('menu-open');
+}
+function runSessionAction(action) {
+  const s = menuSession;
+  closeSessionMenu();
+  SESSION_ACTIONS[action](s);
+}
+
 /* ==========================================================================
    Independent Git History Window (Dot-Line Graph Left + Full Diff Right)
    ========================================================================== */
@@ -2224,11 +2549,73 @@ function buildGraphSvg(cm, idx, total, singleBranch) {
   return `<svg viewBox="0 0 52 66" preserveAspectRatio="none">${paths}</svg>`;
 }
 
+/* Straight rails beside the expanded file list, for the lanes that leave the commit row above. */
+function buildRailSvg(cm, isLast, singleBranch) {
+  const lanes = singleBranch ? (isLast ? [] : [0]) : (cm.bottomLanes || []);
+  return `<svg viewBox="0 0 52 10" preserveAspectRatio="none">${lanes.map(l =>
+    `<line x1="${laneX(l)}" y1="0" x2="${laneX(l)}" y2="10" stroke="${laneStroke(l)}" stroke-width="2"/>`).join('')}</svg>`;
+}
+
+/* ==========================================================================
+   Unified / Side-by-Side Diff (shared by the Git and file windows)
+   ========================================================================== */
+/* Removed lines pair with the added lines that follow them; the longer side leaves blanks. */
+function splitRows(lines) {
+  const rows = [];
+  let dels = [], adds = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(dels.length, adds.length); i++) rows.push([dels[i] || null, adds[i] || null]);
+    dels = []; adds = [];
+  };
+  lines.forEach(l => {
+    if (l.kind === 'del') { if (adds.length) flush(); dels.push(l); }
+    else if (l.kind === 'add') adds.push(l);
+    else { flush(); rows.push([l, l]); }
+  });
+  flush();
+  return rows;
+}
+function diffLineHtml(l, numbers) {
+  if (!l) return '<div class="code-line diff-blank"></div>';
+  const mark = { add: '+', del: '−', hunk: ' ', ctx: ' ' }[l.kind];
+  const cls = l.kind === 'ctx' ? '' : 'diff-' + l.kind;
+  return `<div class="code-line ${cls}"><span class="code-gutter"></span>${numbers.map(n => `<span class="code-ln">${n ?? ''}</span>`).join('')}<span class="code-mark">${mark}</span><span>${escapeHtml(l.text)}</span></div>`;
+}
+function diffHtml(lines, split) {
+  if (!split) return `<div class="diff-lines"><div class="diff-inner">${lines.map(l => diffLineHtml(l, [l.old, l.new])).join('')}</div></div>`;
+  const rows = splitRows(lines);
+  const pane = side => `<div class="split-pane"><div class="diff-inner">${rows.map(r => diffLineHtml(r[side], [r[side]?.[side ? 'new' : 'old']])).join('')}</div></div>`;
+  return `<div class="diff-split">${pane(0)}${pane(1)}</div>`;
+}
+/* The stored preference stays as it is while the area is too narrow for it. */
+function splitFits(el) { return el.clientWidth >= SPLIT_MIN_WIDTH; }
+function layoutSegHtml(fits) {
+  const split = diffLayout === 'split' && fits;
+  return `<span class="layout-seg">
+    <button class="${split ? '' : 'active'}" onclick="setDiffLayout('unified')">统一</button>
+    <button class="${split ? 'active' : ''}" ${fits ? '' : 'disabled'} title="${fits ? '旧版本在左，新版本在右' : 'Diff 区域不足 800 px，加宽窗口或收起左侧列表后可用'}" onclick="setDiffLayout('split')">并排</button>
+  </span>`;
+}
+function setDiffLayout(layout) {
+  diffLayout = layout;
+  if (gitWinOpen) renderGitWindow();
+  if (fileWinOpen) renderFileWindow();
+}
+document.addEventListener('scroll', e => {
+  if (!e.target.classList?.contains('split-pane')) return;
+  const other = e.target.nextElementSibling || e.target.previousElementSibling;
+  if (other.scrollLeft !== e.target.scrollLeft) other.scrollLeft = e.target.scrollLeft;
+}, true);
+
+function resetGitSelection(idx) {
+  gitSelectedIdx = idx;
+  gitSelectedFileFilter = 'all';
+  gitFilesOpen = true; gitAllFiles = false; gitBodyOpen = false;
+}
 function openGitWindow(projKey) {
   gitWinProject = GIT_REPOS[projKey] ? projKey : 'tarmac';
   gitWinOpen = true;
-  gitSelectedIdx = 0;
-  gitSelectedFileFilter = 'all';
+  resetGitSelection(0);
   document.getElementById('git-window').hidden = false;
   focusWindow('git');
   document.getElementById('toggle-git-win-btn').classList.add('on');
@@ -2243,15 +2630,31 @@ function closeGitWindow() {
 }
 function setGitScope(scope) {
   gitScope = scope;
-  gitSelectedIdx = 0;
-  gitSelectedFileFilter = 'all';
+  resetGitSelection(0);
   document.querySelectorAll('#gw-branch-filter button').forEach(b => b.classList.toggle('active', b.dataset.scope === scope));
   renderGitWindow();
 }
+/* Clicking the selected commit again folds its file list. */
 function selectGitCommit(idx) {
-  gitSelectedIdx = idx;
-  gitSelectedFileFilter = 'all';
+  if (idx === gitSelectedIdx) gitFilesOpen = !gitFilesOpen;
+  else resetGitSelection(idx);
   renderGitWindow();
+}
+function toggleGitList() {
+  document.getElementById('gw-body').classList.toggle('list-closed');
+  renderGitWindow();
+}
+function commitFilesHtml(cm, isLast) {
+  const shown = gitAllFiles ? cm.files : cm.files.slice(0, COMMIT_FILES_SHOWN);
+  const nums = (add, del) => `${add ? `<span class="num-add">+${add}</span>` : ''}${del ? `<span class="num-del">−${del}</span>` : ''}`;
+  return `<div class="commit-files">
+    <div class="cf-rail">${buildRailSvg(cm, isLast, gitScope === 'current')}</div>
+    <div class="cf-list">
+      <button class="cf-item ${gitSelectedFileFilter === 'all' ? 'active' : ''}" onclick="selectGitFileFilter('all')"><span class="cf-name">全部文件</span><span class="cf-dir">${cm.files.length} 个</span>${nums(cm.add, cm.del)}</button>
+      ${shown.map(f => `<button class="cf-item ${gitSelectedFileFilter === f.path ? 'active' : ''}" title="${f.path}" onclick="selectGitFileFilter('${f.path}')"><span class="git-badge ${f.status}" style="margin:0">${f.status}</span><span class="cf-name">${f.path.split('/').pop()}</span><span class="cf-dir">${f.path.split('/').slice(0, -1).join('/')}</span>${nums(f.add, f.del)}</button>`).join('')}
+      ${shown.length < cm.files.length ? `<button class="cf-item cf-more" onclick="gitAllFiles=true;renderGitWindow()">显示全部 ${cm.files.length} 个文件</button>` : ''}
+    </div>
+  </div>`;
 }
 function selectGitFileFilter(path) {
   gitSelectedFileFilter = path;
@@ -2271,7 +2674,7 @@ function renderGitWindow() {
   document.getElementById('gw-commit-count').textContent = `${list.length} 次提交`;
   if (gitSelectedIdx >= list.length) gitSelectedIdx = 0;
 
-  // Render Left Column: Dot-line Graph + Branch Badges + Commit Message
+  // Render Left Column: Dot-line Graph + Branch Badges + Commit Message + Files of the Selected Commit
   document.getElementById('gw-commit-list').innerHTML = list.map((cm, i) => `
     <button class="commit-row ${i === gitSelectedIdx ? 'active' : ''}" onclick="selectGitCommit(${i})">
       <div class="graph-cell">${buildGraphSvg(cm, i, list.length, gitScope === 'current')}</div>
@@ -2281,6 +2684,7 @@ function renderGitWindow() {
         <div class="commit-sub-line"><span>${cm.hash} · ${cm.author}</span><span>${cm.time}</span></div>
       </div>
     </button>
+    ${i === gitSelectedIdx && gitFilesOpen ? commitFilesHtml(cm, i === list.length - 1) : ''}
   `).join('');
 
   // Render Right Column: Selected Commit Details + Modified Files Diff
@@ -2290,46 +2694,38 @@ function renderGitWindow() {
 
   document.getElementById('gw-commit-hero').innerHTML = `
     <div class="commit-hero-top">
-      <h3>${active.msg}</h3>
       <span class="commit-hash-pill" title="点击复制完整 Hash" onclick="showToast('已复制提交 Hash：${active.fullHash.slice(0, 12)}')">${active.hash}</span>
-    </div>
-    <div class="commit-hero-meta">
-      <span>作者：${active.author}</span>
-      <span>时间：${active.time}</span>
-      <span>改动：${active.files.length} 个文件</span>
-      <span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono)">
-        <span style="color:#5bd684">+${active.add}</span>
-        <span style="color:#ff6e67">-${active.del}</span>
+      <h3 title="${active.msg}">${active.msg}</h3>
+      <span class="commit-hero-meta">
+        <span>${active.author} · ${active.time}</span>
+        <span class="num-add">+${active.add}</span><span class="num-del">−${active.del}</span>
         <span class="diffstat-bar"><span class="diffstat-add" style="width:${addW}%"></span><span class="diffstat-del" style="width:${100 - addW}%"></span></span>
       </span>
     </div>
-    <div class="commit-files-strip">
-      <button class="cfile-pill ${gitSelectedFileFilter === 'all' ? 'active' : ''}" onclick="selectGitFileFilter('all')">全部改动 (${active.files.length})</button>
-      ${active.files.map(f => `
-        <button class="cfile-pill ${gitSelectedFileFilter === f.path ? 'active' : ''}" onclick="selectGitFileFilter('${f.path}')">
-          <span class="git-badge ${f.status}" style="margin:0">${f.status}</span>
-          <span>${f.path.split('/').pop()}</span>
-        </button>`).join('')}
-    </div>
+    ${active.body ? `<div class="commit-body ${gitBodyOpen ? '' : 'clamped'}">${escapeHtml(active.body).replace(/\n/g, '<br>')}</div>
+    <button class="commit-body-toggle" onclick="gitBodyOpen=!gitBodyOpen;renderGitWindow()">${gitBodyOpen ? '收起说明' : '展开说明'}</button>` : ''}
   `;
 
-  const visibleFiles = gitSelectedFileFilter === 'all' ? active.files : active.files.filter(f => f.path === gitSelectedFileFilter);
-  document.getElementById('gw-diff-scroll').innerHTML = visibleFiles.map(f => `
+  const scroll = document.getElementById('gw-diff-scroll');
+  const fits = splitFits(scroll), split = diffLayout === 'split' && fits;
+  const single = active.files.find(f => f.path === gitSelectedFileFilter);
+  const listClosed = document.getElementById('gw-body').classList.contains('list-closed');
+  const fileNums = f => `<span class="num-add">+${f.add}</span><span class="num-del">−${f.del}</span>`;
+  const insertBtn = f => `<button class="dt-btn" onclick="showToast('已插入 ${f.path} 到 ${currentSession.brandLabel}')">插入路径</button>`;
+  document.getElementById('gw-diff-toolbar').innerHTML = `
+    <button class="dt-btn icon" title="${listClosed ? '展开' : '收起'}提交列表" onclick="toggleGitList()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+    ${single
+      ? `<span class="git-badge ${single.status}" style="margin:0">${single.status}</span><span class="dt-path" title="${single.path}">${single.path}</span>${fileNums(single)}${insertBtn(single)}`
+      : `<span class="dt-path" style="font-family:var(--font-ui)">全部文件（${active.files.length}）</span>`}
+    ${layoutSegHtml(fits)}`;
+  scroll.classList.toggle('single', !!single);
+  scroll.innerHTML = (single ? [single] : active.files).map(f => `
     <div class="diff-file-card">
-      <div class="diff-file-head">
+      ${single ? '' : `<div class="diff-file-head">
         <span><span class="git-badge ${f.status}" style="margin-right:8px">${f.status}</span>${f.path}</span>
-        <span style="display:inline-flex;align-items:center;gap:8px;font-size:11px">
-          <span style="color:#5bd684">+${f.add}</span>
-          <span style="color:#ff6e67">-${f.del}</span>
-          <button style="color:#7ac0ff;font-size:11px" onclick="showToast('已插入 ${f.path} 到 ${currentSession.brandLabel}')">插入路径</button>
-        </span>
-      </div>
-      <div class="diff-lines">
-        ${f.lines.map(l => `
-          <div class="code-line ${l.kind === 'add' ? 'diff-add' : l.kind === 'del' ? 'diff-del' : l.kind === 'hunk' ? 'diff-hunk' : ''}">
-            <span class="code-ln">${l.ln}</span><span class="code-gutter"></span><span>${escapeHtml(l.text)}</span>
-          </div>`).join('')}
-      </div>
+        <span class="diff-toolbar" style="min-height:0;padding:0;border:0;background:none">${fileNums(f)}${insertBtn(f)}</span>
+      </div>`}
+      ${diffHtml(f.lines, split)}
     </div>
   `).join('');
 
@@ -2347,10 +2743,14 @@ function insertCommitToSession() {
 /* ==========================================================================
    Independent File Window
    ========================================================================== */
-function openFileWindow(projKey) {
+function openFileWindow(projKey, side = 'files') {
   fileWinProject = PROJECT_FILES[projKey] ? projKey : 'tarmac';
   fileWinOpen = true;
   fileWinActiveFile = PROJECT_FILES[fileWinProject].files[0].id;
+  fileWinChange = -1;
+  fileWinSide = side;
+  fileWinMode = side === 'changes' ? 'diff' : 'edit';
+  document.getElementById('fw-body').classList.remove('side-closed');
   document.getElementById('file-window').hidden = false;
   focusWindow('files');
   document.getElementById('toggle-file-win-btn').classList.add('on');
@@ -2373,21 +2773,68 @@ function renderFileWindow() {
   tag.innerHTML = proj.hostType === 'remote' ? `<span class="ht-dot"></span><span>${proj.hostLabel}</span>` : proj.hostLabel;
 
   document.getElementById('fw-tabs').innerHTML = proj.files.map(f => `
-    <button class="file-tab ${f.id === fileWinActiveFile ? 'active' : ''}" onclick="fileWinActiveFile='${f.id}';renderFileWindow()">
+    <button class="file-tab ${f.id === fileWinActiveFile ? 'active' : ''}" onclick="selectFile('${f.id}')">
       <span>${f.id}</span>${f.dirty ? '<span class="dirty"></span>' : ''}
     </button>`).join('');
-  document.getElementById('fw-side').innerHTML = `<div style="font-size:11px;font-weight:600;color:var(--text-tertiary);padding:2px 8px 8px">项目文件</div>` +
-    proj.files.map(f => `
-      <button class="tree-item ${f.id === fileWinActiveFile ? 'active' : ''}" onclick="fileWinActiveFile='${f.id}';renderFileWindow()">
-        <span>📄</span><span>${f.label}</span><span class="git-badge ${f.badge}">${f.badge}</span>
-      </button>`).join('');
+  const changed = changedFiles(fileWinProject);
+  const sideFiles = fileWinSide === 'changes' ? changed : proj.files;
+  document.getElementById('fw-side').innerHTML = `
+    <div class="side-seg">
+      <button class="${fileWinSide === 'files' ? 'active' : ''}" onclick="fileWinSide='files';renderFileWindow()">文件</button>
+      <button class="${fileWinSide === 'changes' ? 'active' : ''}" onclick="fileWinSide='changes';renderFileWindow()">变更${changed.length ? ' ' + changed.length : ''}</button>
+      <button onclick="showToast('搜索视图沿用现有设计')">搜索</button>
+    </div>` +
+    (sideFiles.length ? sideFiles.map(f => `
+      <button class="tree-item ${f.id === fileWinActiveFile ? 'active' : ''}" onclick="selectFile('${f.id}', ${fileWinSide === 'changes'})">
+        <span>📄</span><span class="t-name">${f.label}</span><span class="git-badge ${f.badge}">${f.badge}</span>
+      </button>`).join('') : '<div class="side-empty">没有未提交的改动</div>');
+
   const active = proj.files.find(f => f.id === fileWinActiveFile) || proj.files[0];
-  document.getElementById('fw-code-area').innerHTML = active.lines.map(l => `
+  const area = document.getElementById('fw-code-area');
+  const showDiff = fileWinMode === 'diff' && active.diff;
+  const fits = splitFits(area);
+  document.getElementById('fw-toolbar').innerHTML = `
+    <button class="dt-btn icon" title="收起或展开侧栏" onclick="document.getElementById('fw-body').classList.toggle('side-closed');renderFileWindow()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+    <span class="layout-seg">
+      <button class="${showDiff ? '' : 'active'}" onclick="fileWinMode='edit';renderFileWindow()">编辑</button>
+      ${active.diff ? `<button class="${showDiff ? 'active' : ''}" onclick="fileWinMode='diff';renderFileWindow()">差异</button>` : ''}
+    </span>
+    <span style="flex:1"></span>
+    ${showDiff ? `<span>相对 HEAD</span><span class="num-add">+${active.diff.add}</span><span class="num-del">−${active.diff.del}</span>
+      <button class="dt-btn" onclick="jumpChange(-1)">↑ 上一处</button><button class="dt-btn" onclick="jumpChange(1)">↓ 下一处</button>${layoutSegHtml(fits)}` : ''}`;
+  area.style.padding = showDiff ? '0' : '';
+  area.innerHTML = showDiff ? diffHtml(active.diff.lines, diffLayout === 'split' && fits) : active.lines.map(l => `
     <div class="code-line ${l.diff ? 'diff-' + l.diff : ''}">
-      <span class="code-ln">${l.ln}</span><span class="code-gutter"></span><span>${escapeHtml(l.code)}</span>
+      <span class="code-gutter"></span><span class="code-ln">${l.ln}</span><span>${escapeHtml(l.code)}</span>
     </div>`).join('');
   document.getElementById('fw-status-left').textContent = `${active.lang} · UTF-8 · 协议 v5 只限工作目录`;
   document.getElementById('fw-status-right').textContent = `${proj.hostLabel} · ${active.label}`;
+}
+/* Steps through runs of changed rows; both layouts share the row order of the last pane. */
+function jumpChange(dir) {
+  const rows = [...[...document.querySelectorAll('#fw-code-area .diff-inner')].at(-1).children];
+  const changed = i => rows[i] && /diff-(add|del|blank)/.test(rows[i].className);
+  const starts = rows.map((_, i) => i).filter(i => changed(i) && !changed(i - 1));
+  fileWinChange = Math.min(Math.max(fileWinChange + dir, 0), starts.length - 1);
+  rows[starts[fileWinChange]].scrollIntoView({ block: 'center' });
+  showToast(`第 ${fileWinChange + 1} / ${starts.length} 处改动`);
+}
+/* A file picked in the changes view opens as a diff. */
+function selectFile(id, asDiff = false) {
+  fileWinActiveFile = id;
+  fileWinChange = -1;
+  if (asDiff) fileWinMode = 'diff';
+  renderFileWindow();
+}
+/* Re-render when a resize crosses the side-by-side threshold. */
+function watchDiffWidth(id, render) {
+  const el = document.getElementById(id);
+  let fits = null;
+  new ResizeObserver(() => {
+    if (el.clientWidth === 0 || fits === splitFits(el)) return;
+    fits = splitFits(el);
+    render();
+  }).observe(el);
 }
 function insertFileToSession() {
   const proj = PROJECT_FILES[fileWinProject];
@@ -2436,6 +2883,8 @@ function bindDrag(handleId, winId, focusKey) {
 }
 bindDrag('git-win-drag', 'git-window', 'git');
 bindDrag('file-win-drag', 'file-window', 'files');
+watchDiffWidth('gw-diff-scroll', renderGitWindow);
+watchDiffWidth('fw-code-area', renderFileWindow);
 
 /* ==========================================================================
    Popovers, Modes, Dashboard & Wiring
@@ -2466,72 +2915,196 @@ function setMode(mode) {
   document.getElementById('tb-dash-btn').classList.toggle('active', mode === 'dashboard');
   document.getElementById('tb-dash-label').textContent = mode === 'dashboard' ? '返回' : '统计';
 }
-function renderDashboard() {
-  const periodMeta = {
-    year:  { total: '48.6M', in: '44.2M', cr: '28.1M', cw: '5.4M', out: '4.4M', range: '2025-12-20 至 2026-12-19 · 本地时区 Asia/Shanghai', chart: '近一年活跃热力图' },
-    month: { total: '6.8M',  in: '6.1M',  cr: '4.0M',  cw: '780K', out: '680K', range: '2026-12-01 至 2026-12-31 · 本月统计', chart: '12 月每日用量分布' },
-    week:  { total: '2.4M',  in: '2.2M',  cr: '1.5M',  cw: '260K', out: '210K', range: '2026-12-14 至 2026-12-20 · 本周统计', chart: '本周每日 Token 用量' },
-    day:   { total: '412K',  in: '378K',  cr: '254K',  cw: '44K',  out: '34K',  range: '2026-12-19 · 当日明细', chart: '当日分时段活跃趋势' }
-  }[dashPeriod];
-  document.getElementById('dash-date-range').textContent = periodMeta.range;
-  document.getElementById('dash-total-tokens').textContent = periodMeta.total;
-  document.getElementById('dash-m-in').textContent = periodMeta.in;
-  document.getElementById('dash-m-cr').textContent = periodMeta.cr;
-  document.getElementById('dash-m-cw').textContent = periodMeta.cw;
-  document.getElementById('dash-m-out').textContent = periodMeta.out;
-  document.getElementById('dash-chart-title').textContent = periodMeta.chart;
+/* Every figure on the page is derived from one mock series, so the cards always add up. */
+const DAY_MS = 86400000;
+const DASH_TODAY = Date.UTC(2026, 11, 19);
+const DAILY_K = Array.from({ length: 365 }, (_, i) => {   // thousand tokens; the last item is today
+  const seed = Math.sin((i + 1) * 12.9898) * 43758.5453, frac = seed - Math.floor(seed);
+  const weekend = (new Date(DASH_TODAY - (364 - i) * DAY_MS).getUTCDay() + 6) % 7 >= 5;
+  return i < 364 && frac < (weekend ? 0.45 : 0.2) ? 0 : Math.round((90 + frac * 260) * (0.35 + 0.65 * i / 364));
+});
+const DASH_PROJECTS = [
+  { host: '本机', name: 'tarmac', share: 0.46, color: 'var(--sys-blue)' },
+  { host: 'build-box', name: 'ml-worker', share: 0.29, color: 'var(--sys-mint)' },
+  { host: '本机', name: 'api-gateway', share: 0.18, color: 'var(--sys-indigo)' },
+  { host: '本机', name: 'cli-toolkit', share: 0.07, color: 'var(--sys-purple)' }
+];
+const DASH_AGENTS = [
+  { name: 'Claude Code', logo: '#logo-claude', color: 'var(--brand-claude)' },
+  { name: 'Codex', logo: '#logo-codex', color: 'var(--sys-blue)' },
+  { name: 'Kimi', logo: '#logo-kimi', color: 'var(--brand-kimi)' },
+  { name: 'Antigravity', logo: '#logo-agy', color: 'var(--brand-agy)' }
+];
+const MIX_PARTS = [['新输入', 'var(--sys-blue)'], ['缓存读取', 'var(--sys-mint)'], ['缓存写入', 'var(--sys-purple)'], ['输出', 'var(--sys-orange)']];
+/* `mix` and `price` follow MIX_PARTS. Prices are placeholders in USD per million tokens, not a
+   price list; `null` marks a model without a published price. The same model may run in two agents. */
+const DASH_MODELS = [
+  { name: 'claude-opus-4-6', agent: 'Claude Code', share: 0.34, mix: [0.08, 0.78, 0.09, 0.05], price: [5, 0.5, 10, 25] },
+  { name: 'gpt-5.3-codex', agent: 'Codex', share: 0.26, mix: [0.17, 0.77, 0, 0.06], price: [2, 0.2, 0, 12] },
+  { name: 'kimi-code/k3', agent: 'Kimi', share: 0.15, mix: [0.14, 0.75, 0.05, 0.06], price: null },
+  { name: 'gemini-4-neon', agent: 'Antigravity', share: 0.11, mix: [0.22, 0.72, 0, 0.06], price: [2, 0.2, 0, 12] },
+  { name: 'claude-sonnet-4-6', agent: 'Claude Code', share: 0.08, mix: [0.09, 0.77, 0.08, 0.06], price: [3, 0.3, 6, 15] },
+  { name: 'claude-sonnet-4-6', agent: 'Antigravity', share: 0.03, mix: [0.2, 0.74, 0, 0.06], price: [3, 0.3, 6, 15] },
+  { name: null, agent: 'Claude Code', share: 0.03, mix: [0.1, 0.76, 0.08, 0.06], price: null }
+];
+const sum = list => list.reduce((a, b) => a + b, 0);
+const isoDate = ms => new Date(ms).toISOString().slice(0, 10);
+const weekdayOf = ms => (new Date(ms).getUTCDay() + 6) % 7;   // Monday is 0
+const dailyAt = ms => DAILY_K[364 - (DASH_TODAY - ms) / DAY_MS] ?? null;
+const fmtTokens = k => k >= 1e6 ? (k / 1e6).toFixed(2) + 'B' : k >= 1000 ? (k / 1000).toFixed(1) + 'M' : Math.round(k) ? Math.round(k) + 'K' : '0';
+const fmtCost = v => '$' + v.toFixed(2);
+const fmtPct = v => (v * 100).toFixed(v < 0.1 ? 1 : 0) + '%';
 
-  const hmBox = document.getElementById('dash-heatmap-box'), wkBox = document.getElementById('dash-week-box');
+/* The days of the chosen period; rolling windows end today, the others follow the calendar. */
+function dashDays(offset) {
+  const rolling = { year: 365, d7: 7, d30: 30, day: 1 }[dashPeriod];
+  let from, count;
+  if (rolling) { count = rolling; from = DASH_TODAY - (rolling * (offset + 1) - 1) * DAY_MS; }
+  else if (dashPeriod === 'week') { count = 7; from = DASH_TODAY - (weekdayOf(DASH_TODAY) + 7 * offset) * DAY_MS; }
+  else { from = Date.UTC(2026, 11 - offset, 1); count = new Date(Date.UTC(2026, 12 - offset, 0)).getUTCDate(); }
+  return Array.from({ length: count }, (_, i) => from + i * DAY_MS);
+}
+
+function renderDashboard() {
+  const picked = kind => DASH_OPTIONS[kind].items[dashFilter[kind]];
+  const all = '全部';
+  const projects = DASH_PROJECTS.filter(p => [all, p.host].includes(picked('host')) && [all, p.name].includes(picked('project')));
+  const models = DASH_MODELS.filter(m => [all, m.agent].includes(picked('agent')));
+  const modelShare = sum(models.map(m => m.share));
+  const area = sum(projects.map(p => p.share));
+  // An old daemon still reports tokens; only its models and cost are missing.
+  const known = sum(projects.filter(p => !dashOldHost || p.host === '本机').map(p => p.share));
+
+  const days = dashDays(dashOffset);
+  const raw = sum(days.map(d => dailyAt(d) || 0));
+  const total = raw * area * modelShare;
+  const mix = MIX_PARTS.map((_, i) => raw * area * sum(models.map(m => m.share * m.mix[i])));
+  const modelCost = m => m.price ? raw * known * m.share / 1000 * sum(m.mix.map((x, i) => x * m.price[i])) : 0;
+  const cost = sum(models.map(modelCost));
+  const priced = raw * known * sum(models.filter(m => m.price).map(m => m.share));
+  const noModels = area > 0 && known === 0;
+  const emptyHtml = '<div class="side-empty">当前筛选没有用量记录</div>';
+  // Without model data the chart falls back to tokens instead of drawing a cost of zero.
+  const metric = noModels ? 'token' : dashMetric;
+  const value = d => (dailyAt(d) || 0) * (metric === 'cost' ? (raw ? cost / raw : 0) : area * modelShare);
+  const fmtValue = v => metric === 'cost' ? fmtCost(v) : fmtTokens(v);
+
+  document.getElementById('dash-date-range').textContent =
+    (days.length > 1 ? `${isoDate(days[0])} 至 ${isoDate(days.at(-1))}` : isoDate(days[0])) + ' · 本地时区 Asia/Shanghai';
+  document.getElementById('dash-prev').disabled = dashDays(dashOffset + 1).every(d => dailyAt(d) === null);
+  document.getElementById('dash-next').disabled = dashOffset === 0;
+
+  // Headline figures
+  const elapsed = days.filter(d => dailyAt(d) !== null), active = elapsed.filter(d => dailyAt(d) > 0 && total > 0);
+  const records = Math.round(total / 38).toLocaleString('en-US');
+  const step = Math.ceil(elapsed.length / 31);
+  const spark = Array.from({ length: Math.floor(elapsed.length / step) }, (_, i) => sum(elapsed.slice(i * step, (i + 1) * step).map(d => dailyAt(d) * area)));
+  const hosts = picked('host') === all ? 2 : 1;
+  const inputTotal = mix[0] + mix[1] + mix[2], hit = inputTotal ? mix[1] / inputTotal : 0;
+  const kpi = (label, val, visual, sub) => `<div class="kpi-card"><span class="kpi-label">${label}</span><span class="kpi-value">${val}</span><div class="kpi-visual">${visual}</div><span class="kpi-sub" title="${sub}">${sub}</span></div>`;
+  const bar = (share, color) => `<div class="cap-bar"><i style="width:${(share * 100).toFixed(1)}%;background:${color}"></i></div>`;
+  document.getElementById('dash-kpis').innerHTML = [
+    kpi('总 Token', fmtTokens(total), days.length > 1 ? spark.map(v => `<i style="height:${Math.max(6, v / Math.max(...spark, 1) * 100)}%"></i>`).join('') : '', `${hosts} 台主机已就绪`),
+    noModels
+      ? kpi('API 等值', '—', '', '该主机版本不支持按模型统计')
+      : kpi('API 等值', fmtCost(cost), bar(total ? priced / total : 0, 'var(--sys-indigo)'), `覆盖 ${fmtPct(total ? priced / total : 0)} Token · 非订阅账单`),
+    days.length > 1
+      ? kpi('活跃天数', `${active.length} <small>/ ${elapsed.length}</small>`, bar(active.length / elapsed.length, 'var(--sys-green)'), `${records} 条记录 · 活跃日均 ${fmtTokens(active.length ? total / active.length : 0)}`)
+      : kpi('记录数', records, '', '当日参与统计的用量记录'),
+    kpi('缓存命中率', `${(hit * 100).toFixed(1)}<small> %</small>`, bar(hit, 'var(--sys-mint)'), '缓存读取 / 总输入')
+  ].join('');
+
+  document.getElementById('dash-mix-total').textContent = fmtTokens(total);
+  document.getElementById('dash-mix-bar').innerHTML = MIX_PARTS.map(([, color], i) => `<span style="width:${total ? mix[i] / total * 100 : 0}%;background:${color}"></span>`).join('');
+  document.getElementById('dash-mix-legend').innerHTML = MIX_PARTS.map(([name, color], i) => `<span><i class="kv-swatch" style="background:${color}"></i>${name} <b>${fmtTokens(mix[i])}</b> ${fmtPct(total ? mix[i] / total : 0)}</span>`).join('');
+
+  // Chart
+  const metricName = metric === 'cost' ? ' API 等值' : ' Token';
+  document.querySelectorAll('#dash-metric-seg button').forEach(b => {
+    b.classList.toggle('active', b.dataset.metric === metric);
+    b.disabled = b.dataset.metric === 'cost' && noModels;
+    b.title = b.disabled ? '该主机版本不支持按模型统计' : '';
+  });
+  document.getElementById('dash-chart-title').textContent = { year: '近一年每日', month: '当月每日', week: '本周每日', d7: '近 7 天每日', d30: '近 30 天每日', day: '当日明细' }[dashPeriod] + (dashPeriod === 'day' ? '' : metricName);
+  document.getElementById('dash-metric-seg').hidden = dashPeriod === 'day';
+  document.getElementById('dash-heat-legend').style.visibility = ['year', 'month'].includes(dashPeriod) ? 'visible' : 'hidden';
+  const max = Math.max(...days.map(value), 1e-9);
+  const level = v => v > 0 ? Math.ceil(v / max * 4) : 0;
+  const pickDay = d => `showToast('已选中 ${isoDate(d)}：${fmtValue(value(d))}')`;
+  const boxes = { year: 'dash-heatmap-box', month: 'dash-month-box', day: 'dash-day-box' };
+  ['dash-heatmap-box', 'dash-month-box', 'dash-week-box', 'dash-day-box'].forEach(id => { document.getElementById(id).hidden = id !== (boxes[dashPeriod] || 'dash-week-box'); });
   if (dashPeriod === 'year') {
-    hmBox.hidden = false; wkBox.hidden = true;
+    const first = days[0] - weekdayOf(days[0]) * DAY_MS, cols = Math.ceil((days.at(-1) - first) / DAY_MS / 7 + 1e-9);
     const grid = document.getElementById('dash-heatmap');
-    if (!grid.dataset.built) {
-      const days = ['一', '', '三', '', '五', '', '日'];
-      let html = '';
-      for (let r = 0; r < 7; r++) {
-        html += `<span class="hm-day-label">${days[r]}</span>`;
-        for (let c = 0; c < 52; c++) {
-          const seed = Math.sin(c * 12.9898 + r * 78.233) * 43758.5453;
-          const frac = seed - Math.floor(seed);
-          const lvl = frac < 0.25 ? 0 : frac < 0.5 ? 1 : frac < 0.72 ? 2 : frac < 0.9 ? 3 : 4;
-          const tokens = lvl === 0 ? '0' : `${Math.round(lvl * 110 + frac * 90)}K`;
-          html += `<span class="hm-cell ${c === 51 && r === 5 ? 'selected' : ''}" style="background:var(--heat-${lvl})" title="2026 第 ${c+1} 周 · ${tokens}" onclick="showToast('已选中日期：${tokens} tokens')"></span>`;
-        }
+    grid.style.gridTemplateColumns = `22px repeat(${cols}, minmax(11px, 1fr))`;
+    const firstOfMonth = c => Array.from({ length: 7 }, (_, r) => new Date(first + (c * 7 + r) * DAY_MS)).find(d => d.getUTCDate() === 1);
+    let html = '<span></span>' + Array.from({ length: cols }, (_, c) => `<span class="hm-month" style="width:0">${firstOfMonth(c) ? firstOfMonth(c).getUTCMonth() + 1 + '月' : ''}</span>`).join('');
+    ['一', '', '三', '', '五', '', '日'].forEach((label, r) => {
+      html += `<span class="hm-day-label">${label}</span>`;
+      for (let c = 0; c < cols; c++) {
+        const d = first + (c * 7 + r) * DAY_MS;
+        html += d < days[0] || d > days.at(-1) ? '<span></span>'
+          : `<span class="hm-cell ${d === DASH_TODAY ? 'selected' : ''}" style="background:var(--heat-${level(value(d))})" title="${isoDate(d)} · ${fmtValue(value(d))}" onclick="${pickDay(d)}"></span>`;
       }
-      grid.innerHTML = html; grid.dataset.built = '1';
-    }
+    });
+    grid.innerHTML = html;
+  } else if (dashPeriod === 'month') {
+    document.getElementById('dash-month-box').innerHTML = ['一', '二', '三', '四', '五', '六', '日'].map(d => `<span class="mg-head">周${d}</span>`).join('')
+      + '<span></span>'.repeat(weekdayOf(days[0]))
+      + days.map(d => dailyAt(d) === null
+        ? `<span class="mg-cell off" style="background:var(--heat-0)">${new Date(d).getUTCDate()}</span>`
+        : `<button class="mg-cell ${d === DASH_TODAY ? 'today' : ''} ${level(value(d)) > 2 ? 'strong' : ''}" style="background:var(--heat-${level(value(d))})" onclick="${pickDay(d)}"><span>${new Date(d).getUTCDate()}</span><b>${value(d) ? fmtValue(value(d)) : '–'}</b></button>`).join('');
+  } else if (dashPeriod === 'day') {
+    const rows = projects.flatMap(p => DASH_AGENTS.map(a => {
+      const own = models.filter(m => m.agent === a.name), k = raw * p.share * sum(own.map(m => m.share));
+      const hasModels = !dashOldHost || p.host === '本机';
+      const c = raw * p.share / 1000 * sum(own.filter(m => m.price).map(m => m.share * sum(m.mix.map((x, i) => x * m.price[i]))));
+      return { p, a, k, cost: !hasModels ? '不支持' : own.some(m => m.price) ? fmtCost(c) : '未定价' };
+    })).filter(r => r.k > 0).sort((x, y) => y.k - x.k).slice(0, 8);
+    document.getElementById('dash-day-box').innerHTML = `<table class="day-table"><thead><tr><th>项目</th><th>Agent</th><th class="n">Token</th><th class="n">API 等值</th></tr></thead><tbody>${rows.map(r => `<tr><td>${r.p.host} · ${r.p.name}</td><td>${r.a.name}</td><td class="n">${fmtTokens(r.k)}</td><td class="n ${r.cost[0] === '$' ? '' : 'none'}">${r.cost}</td></tr>`).join('')}</tbody></table>${rows.length ? '' : emptyHtml}`;
   } else {
-    hmBox.hidden = true; wkBox.hidden = false;
-    wkBox.innerHTML = [
-      { lbl: '周一 14', val: '280K', pct: 48 }, { lbl: '周二 15', val: '410K', pct: 70 },
-      { lbl: '周三 16', val: '365K', pct: 62 }, { lbl: '周四 17', val: '590K', pct: 100 },
-      { lbl: '周五 18', val: '340K', pct: 58 }, { lbl: '周六 19', val: '412K', pct: 72, active: true },
-      { lbl: '周日 20', val: '95K', pct: 18 }
-    ].map(b => `<div class="week-col ${b.active ? 'active' : ''}" onclick="showToast('已选中 ${b.lbl}：${b.val}')"><span class="week-val">${b.val}</span><div class="week-bar-track"><div class="week-bar-fill" style="height:${b.pct}%"></div></div><span class="week-lbl">${b.lbl}</span></div>`).join('');
+    const box = document.getElementById('dash-week-box'), dense = days.length > 7;
+    box.classList.toggle('dense', dense);
+    box.innerHTML = days.map((d, i) => {
+      const date = new Date(d), v = value(d), future = dailyAt(d) === null;
+      const label = dense ? (i % 5 === 4 ? `${date.getUTCMonth() + 1}/${date.getUTCDate()}` : '&nbsp;') : `周${'一二三四五六日'[weekdayOf(d)]} ${date.getUTCDate()}`;
+      return `<div class="week-col ${d === DASH_TODAY ? 'active' : ''}" title="${isoDate(d)} · ${future ? '未到' : fmtValue(v)}" onclick="${future ? '' : pickDay(d)}"><span class="week-val">${future ? '–' : fmtValue(v)}</span><div class="week-bar-track"><div class="week-bar-fill" style="height:${(v / max * 100).toFixed(1)}%"></div></div><span class="week-lbl" style="white-space:nowrap">${label}</span></div>`;
+    }).join('');
   }
-  document.getElementById('dash-rank-projects').innerHTML = [
-    { name: '本机 · tarmac', val: '22.4M', pct: 46, color: 'var(--sys-blue)' },
-    { name: 'build-box · ml-worker', val: '14.1M', pct: 29, color: 'var(--sys-mint)' },
-    { name: '本机 · api-gateway', val: '8.7M', pct: 18, color: 'var(--sys-indigo)' },
-    { name: '本机 · cli-toolkit', val: '3.4M', pct: 7, color: 'var(--sys-purple)' }
-  ].map(p => `<div class="rank-item"><div class="rank-row-top"><span class="rank-name">${p.name}</span><span class="rank-nums"><span>${p.val}</span><span class="rank-pct">${p.pct}%</span></span></div><div class="cap-bar"><i style="width:${p.pct}%;background:${p.color}"></i></div></div>`).join('');
-  document.getElementById('dash-rank-agents').innerHTML = [
-    { name: 'Claude Code', logo: '#logo-claude', val: '21.9M', pct: 45, color: 'var(--brand-claude)' },
-    { name: 'Codex', logo: '#logo-codex', val: '12.6M', pct: 26, color: 'var(--sys-blue)' },
-    { name: 'Kimi', logo: '#logo-kimi', val: '8.3M', pct: 17, color: 'var(--brand-kimi)' },
-    { name: 'Antigravity', logo: '#logo-agy', val: '5.8M', pct: 12, color: 'var(--brand-agy)' }
-  ].map(a => `<div class="rank-item"><div class="rank-row-top"><span class="rank-name"><svg width="14" height="14" style="color:${a.color}"><use href="${a.logo}"/></svg>${a.name}</span><span class="rank-nums"><span>${a.val}</span><span class="rank-pct">${a.pct}%</span></span></div><div class="cap-bar"><i style="width:${a.pct}%;background:${a.color}"></i></div></div>`).join('');
+
+  // Rankings
+  const rank = (name, k, share, color, extra = '') => `<div class="rank-item"><div class="rank-row-top"><span class="rank-name">${name}</span><span class="rank-nums">${extra}<span>${fmtTokens(k)}</span><span class="rank-pct">${fmtPct(share)}</span></span></div><div class="cap-bar"><i style="width:${share * 100}%;background:${color}"></i></div></div>`;
+  const byModel = new Map();
+  models.forEach(m => {
+    const row = byModel.get(m.name) || { k: 0, cost: 0, price: m.price };
+    row.k += raw * known * m.share; row.cost += modelCost(m);
+    byModel.set(m.name, row);
+  });
+  const oldHostNote = '<div class="rank-note">build-box 的 Tarmac 版本较旧，它的用量未计入按模型统计和金额。更新该主机后可用。</div>';
+  document.getElementById('dash-rank-models').innerHTML = noModels
+    ? '<div class="rank-note" style="margin-top:0">该主机的 Tarmac 版本不支持按模型统计，更新后可用。Token 总量不受影响。</div>'
+    : !total ? emptyHtml : `<div class="rank-list">${[...byModel].sort((a, b) => (a[0] === null) - (b[0] === null) || b[1].k - a[1].k).map(([name, r]) =>
+        rank(name || '模型未知', r.k, r.k / (raw * known * modelShare || 1), name ? 'var(--sys-indigo)' : 'var(--text-tertiary)',
+          `<span class="rank-cost ${r.price ? '' : 'none'}">${r.price ? fmtCost(r.cost) : name ? '未定价' : '—'}</span>`)).join('')}</div>${area > known ? oldHostNote : ''}`;
+  document.getElementById('dash-rank-projects').innerHTML = projects.map(p => rank(`${p.host} · ${p.name}`, raw * p.share * modelShare, p.share / area, p.color)).join('') || emptyHtml;
+  document.getElementById('dash-rank-agents').innerHTML = !total ? emptyHtml : DASH_AGENTS.map(a => ({ a, s: sum(models.filter(m => m.agent === a.name).map(m => m.share)) })).filter(r => r.s > 0).sort((x, y) => y.s - x.s)
+    .map(({ a, s }) => rank(`<svg width="14" height="14" style="color:${a.color};flex:none"><use href="${a.logo}"/></svg>${a.name}`, raw * area * s, s / modelShare, a.color)).join('');
+
+  const shareOf = test => raw * known * sum(models.filter(test).map(m => m.share));
+  const uncounted = [['未定价', shareOf(m => m.name && !m.price)], ['模型未知', shareOf(m => !m.name)], ['主机不支持', raw * (area - known) * modelShare]].filter(([, k]) => k >= 1);
+  document.getElementById('dash-notes').innerHTML = [
+    'API 等值按公开单价折算，不是订阅账单；不含 Claude 子代理用量，也不含联网搜索等附加费用。单价核对于 2026-12-19。',
+    uncounted.length ? `未计入金额：${uncounted.map(([n, k]) => `${n} ${fmtTokens(k)}`).join(' · ')}` : '',
+    '日期未知：312K（不计入所选区间）'
+  ].filter(Boolean).map(t => `<span>${t}</span>`).join('');
 }
 function cycleDashFilter(kind) {
-  if (kind === 'host') {
-    dashHostIdx = (dashHostIdx + 1) % DASH_HOSTS.length;
-    const btn = document.getElementById('dash-host-filter');
-    btn.textContent = `主机：${DASH_HOSTS[dashHostIdx]}`; btn.classList.toggle('active', dashHostIdx > 0);
-  } else {
-    dashAgentIdx = (dashAgentIdx + 1) % DASH_AGENTS.length;
-    const btn = document.getElementById('dash-agent-filter');
-    btn.textContent = `Agent：${DASH_AGENTS[dashAgentIdx]}`; btn.classList.toggle('active', dashAgentIdx > 0);
-  }
+  const { label, items } = DASH_OPTIONS[kind];
+  dashFilter[kind] = (dashFilter[kind] + 1) % items.length;
+  const btn = document.getElementById(`dash-${kind}-filter`);
+  btn.textContent = `${label}：${items[dashFilter[kind]]}`;
+  btn.classList.toggle('active', dashFilter[kind] > 0);
+  renderDashboard();
 }
 function toggleHooksCard(force) {
   const card = document.getElementById('hooks-card');
@@ -2557,8 +3130,14 @@ document.getElementById('tb-token-btn').addEventListener('click', e => { e.stopP
 document.getElementById('tb-quota-btn').addEventListener('click', e => { e.stopPropagation(); togglePopover('quota'); });
 document.getElementById('tb-sys-btn').addEventListener('click', e => { e.stopPropagation(); togglePopover('sys'); });
 document.addEventListener('click', e => { if (openPopover && !e.target.closest('.popover')) closePopovers(); });
+document.addEventListener('contextmenu', e => {
+  const row = e.target.closest('.session-item');
+  if (row) { e.preventDefault(); openSessionMenu(row.dataset.sid, e.clientX, e.clientY); }
+  else closeSessionMenu();
+});
+document.addEventListener('mousedown', e => { if (!e.target.closest('#session-menu')) closeSessionMenu(); });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closePopovers();
+  if (e.key === 'Escape') { closePopovers(); closeSessionMenu(); }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h') { e.preventDefault(); toggleInspector(); }
 });
 document.querySelectorAll('#main-mode-seg button').forEach(btn => btn.addEventListener('click', () => setMode(btn.dataset.mode)));
@@ -2591,10 +3170,29 @@ document.querySelectorAll('#insp-seg button').forEach(btn => {
 });
 document.querySelectorAll('#dash-period-seg button').forEach(btn => {
   btn.addEventListener('click', () => {
-    dashPeriod = btn.dataset.period;
+    dashPeriod = btn.dataset.period; dashOffset = 0;
     document.querySelectorAll('#dash-period-seg button').forEach(b => b.classList.toggle('active', b === btn));
     renderDashboard();
   });
+});
+document.querySelectorAll('#dash-metric-seg button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    dashMetric = btn.dataset.metric;
+    renderDashboard();
+  });
+});
+document.getElementById('dash-prev').addEventListener('click', () => { dashOffset += 1; renderDashboard(); });
+document.getElementById('dash-next').addEventListener('click', () => { dashOffset -= 1; renderDashboard(); });
+document.getElementById('toggle-old-host-btn').addEventListener('click', e => {
+  dashOldHost = !dashOldHost;
+  e.target.classList.toggle('on', dashOldHost);
+  renderDashboard();
+  if (currentMode !== 'dashboard') setMode('dashboard');
+});
+document.getElementById('toggle-git-size-btn').addEventListener('click', e => {
+  const narrow = document.getElementById('git-window').classList.toggle('narrow');
+  e.target.textContent = narrow ? 'Git 窗口: 窄' : 'Git 窗口: 宽';
+  if (!gitWinOpen) openGitWindow(currentSession.project);
 });
 document.getElementById('toggle-theme-btn').addEventListener('click', () => {
   const root = document.documentElement;

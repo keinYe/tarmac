@@ -19,7 +19,7 @@ use tarmac_proto::{
 };
 
 use super::{config_dir, resolve};
-use crate::usage::history::{HistorySource, UsageCounts};
+use crate::usage::history::{HistorySource, UsageCounts, UsageDetails};
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
 use crate::{
     AgentEnv, Payload, SessionMetadata, UsageContext, context_from_counts, parse_reasoning_effort,
@@ -535,7 +535,7 @@ impl State {
         // say nothing about the conversation's model, effort or context.
         let message = row.get("message").and_then(Value::as_object);
         let synthetic = row.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
-            || message.and_then(|m| non_empty_str(m, "model")) == Some("<synthetic>");
+            || message.and_then(|m| non_empty_str(m, "model")) == Some(SYNTHETIC_MODEL);
         if synthetic {
             return Ok(());
         }
@@ -582,6 +582,8 @@ fn message_counts(usage: &Map<String, Value>) -> Result<UsageCounts, UsageError>
     })
 }
 
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 type TranscriptUsage<'a> = (&'a str, &'a str, UsageCounts);
 
 pub(crate) fn transcript_usage(
@@ -610,6 +612,30 @@ pub(crate) fn transcript_usage(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| UsageError::Invalid("token 记录缺少消息 ID".into()))?;
     Ok(Some((session, id, message_counts(usage)?)))
+}
+
+/// The model, cache lifetime and speed of a row [`transcript_usage`] accepted. `<synthetic>`
+/// rows are API errors written by Claude Code, not a model.
+pub(crate) fn usage_details(row: &Map<String, Value>, counts: UsageCounts) -> UsageDetails {
+    let message = row.get("message");
+    let usage = message.and_then(|message| message.get("usage"));
+    let model = message
+        .and_then(|message| message.get("model"))
+        .and_then(Value::as_str)
+        .filter(|model| *model != SYNTHETIC_MODEL);
+    UsageDetails {
+        cache_write_1h: usage
+            .and_then(|usage| usage.get("cache_creation"))
+            .and_then(|written| written.get("ephemeral_1h_input_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|tokens| *tokens <= counts.cache_write)
+            .unwrap_or(0),
+        fast: usage
+            .and_then(|usage| usage.get("speed"))
+            .and_then(Value::as_str)
+            == Some("fast"),
+        ..UsageDetails::of_model(model)
+    }
 }
 
 impl UsageReader for TranscriptReader {

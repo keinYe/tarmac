@@ -17,13 +17,14 @@ use crate::app::TarmacAppView;
 use crate::files::ProjectKey;
 use crate::remote::config::remote_id;
 use crate::remote::hosts::HostState;
-use crate::state::{ConnectionState, ProjectMenuKind};
+use crate::state::{AppState, ConnectionState, ProjectMenuKind};
 use crate::theme::{self, ThemePalette, with_alpha};
 use crate::widgets::bars::{capsule_bar, effort_color};
+use crate::widgets::chrome::text_tooltip;
 use crate::widgets::context_color;
 use model::{
-    Brand, HostSidebarSection, RestoreDecision, UnifiedRecentProject, host_sections_model,
-    unified_recent_projects,
+    Brand, HostSidebarSection, RestoreDecision, SidebarGroup, UnifiedRecentProject, base_name,
+    host_sections_model, unified_recent_projects,
 };
 
 fn brand_hex(brand: Brand, palette: &ThemePalette) -> (u32, Hsla) {
@@ -133,7 +134,7 @@ pub fn render(
             sec_idx,
             section,
             show_host_headers,
-            &state.files,
+            state,
             git_open,
             &palette,
             cx,
@@ -235,13 +236,590 @@ pub fn render(
         .into_any_element()
 }
 
+/// One project with its sessions, and its linked worktrees below them (section 15.10).
+#[allow(clippy::too_many_arguments)]
+fn render_group(
+    group: SidebarGroup,
+    host_id: &str,
+    next_idx: &mut usize,
+    nested: bool,
+    state: &AppState,
+    git_open: &HashSet<ProjectKey>,
+    palette: &ThemePalette,
+    cx: &mut Context<TarmacAppView>,
+) -> gpui::Div {
+    let host_id = host_id.to_owned();
+    let row_key = *next_idx;
+    *next_idx += 1;
+    let collapse_key = remote_id(&host_id, &group.path);
+    let chev = if group.collapsed { "▸" } else { "▾" };
+    let project = ProjectKey::new(host_id.clone(), group.path.clone());
+    let files_open = state.files.open_windows.contains(&project);
+    let git_win_open = git_open.contains(&project);
+    let hover_group = gpui::SharedString::from(format!("project-row-{row_key}"));
+    let (click_host, click_root) = (host_id.clone(), group.path.clone());
+    let (menu_host, menu_root) = (host_id.clone(), group.path.clone());
+    let (git_host, git_root) = (host_id.clone(), group.path.clone());
+    let (files_host, files_root) = (host_id.clone(), group.path.clone());
+
+    let row_hover = palette.fill_hover;
+    let icon_hover = palette.fill_active;
+    let git_fg = if git_win_open {
+        palette.sys_mint
+    } else {
+        palette.text_secondary
+    };
+    let files_fg = if files_open {
+        palette.sys_blue
+    } else {
+        palette.text_secondary
+    };
+    let icon_hover_fg = palette.text_primary;
+
+    let hint = match &group.worktree_of {
+        Some(main) => format!("{} · {} 的 Git worktree", group.path, base_name(main)),
+        None => group.path.clone(),
+    };
+    let (changes_host, changes_root) = (host_id.clone(), group.path.clone());
+    let (menu_sess_host, menu_sess_root) = (host_id.clone(), group.path.clone());
+
+    let mut group_el = div()
+        .flex()
+        .flex_col()
+        .when(nested, |el| {
+            el.mt(px(3.0))
+                .mb(px(2.0))
+                .ml(px(13.0))
+                .pl(px(3.0))
+                .border_l_1()
+                .border_color(palette.hairline_strong)
+        })
+        .child(
+            div()
+                .id(("group-row", row_key))
+                .group(hover_group.clone())
+                .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(8.0))
+                .py(px(4.5))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(row_hover))
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        this.toggle_group(collapse_key.clone(), cx);
+                        if event.click_count() >= 2 {
+                            this.open_project_files(
+                                click_host.clone(),
+                                click_root.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.open_project_menu(
+                            ProjectMenuKind::Files,
+                            menu_host.clone(),
+                            menu_root.clone(),
+                            event.position,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(11.0))
+                        .text_size(px(10.5))
+                        .text_color(palette.text_tertiary)
+                        .child(chev),
+                )
+                .when(!nested, |el| {
+                    el.child(
+                        svg()
+                            .path(if files_open {
+                                icons::FOLDER_OPEN
+                            } else {
+                                icons::FOLDER
+                            })
+                            .size(px(13.5))
+                            .flex_shrink_0()
+                            .text_color(palette.sys_blue),
+                    )
+                })
+                .child(
+                    div()
+                        .id(("group-name", row_key))
+                        .tooltip(text_tooltip(hint, palette))
+                        .flex_1()
+                        .min_w(px(64.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .text_color(palette.text_primary)
+                        .child(group.name),
+                )
+                .when(!group.branch.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id(("group-branch", row_key))
+                            .tooltip(text_tooltip(group.branch.clone(), palette))
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .min_w_0()
+                            .max_w(px(76.0))
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(5.0))
+                            .bg(palette.pill_bg)
+                            .child(
+                                svg()
+                                    .path(icons::BRANCH)
+                                    .size(px(11.0))
+                                    .flex_shrink_0()
+                                    .text_color(palette.text_tertiary),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(palette.text_secondary)
+                                    .child(group.branch),
+                            ),
+                    )
+                })
+                .when(group.worktree_of.is_some(), |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(palette.sys_mint_soft)
+                            .text_size(px(9.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(palette.sys_mint)
+                            .child("worktree"),
+                    )
+                })
+                .when_some(group.changes, |el, changes| {
+                    let (solid, on_solid) = (palette.sys_orange, theme::color(0xffffff));
+                    el.child(
+                        div()
+                            .id(("group-changes", row_key))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .min_w(px(18.0))
+                            .h(px(17.0))
+                            .px(px(5.0))
+                            .rounded(px(999.0))
+                            .bg(palette.sys_orange_soft)
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(palette.sys_orange)
+                            .hover(move |s| s.bg(solid).text_color(on_solid))
+                            .tooltip(text_tooltip(changes.hint(), palette))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_project_changes(
+                                    changes_host.clone(),
+                                    changes_root.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(changes.label()),
+                    )
+                })
+                // Dual action icons: Git History window + Project Files window
+                .child(
+                    div()
+                        .id(("group-git", row_key))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.0))
+                        .flex_shrink_0()
+                        .rounded(px(6.0))
+                        .when(git_win_open, |el| {
+                            el.bg(palette.sys_mint_soft)
+                                .border_1()
+                                .border_color(with_alpha(palette.sys_mint, 0.34))
+                                .opacity(1.0)
+                        })
+                        .when(!git_win_open, |el| {
+                            el.opacity(0.55)
+                                .group_hover(hover_group.clone(), |s| s.opacity(1.0))
+                                .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_git_history(git_host.clone(), git_root.clone(), window, cx);
+                        }))
+                        .child(svg().path(icons::BRANCH).size(px(13.0)).text_color(git_fg)),
+                )
+                .child(
+                    div()
+                        .id(("group-files", row_key))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.0))
+                        .flex_shrink_0()
+                        .rounded(px(6.0))
+                        .when(files_open, |el| {
+                            el.bg(palette.sys_blue_soft)
+                                .border_1()
+                                .border_color(with_alpha(palette.sys_blue, 0.34))
+                                .opacity(1.0)
+                        })
+                        .when(!files_open, |el| {
+                            el.opacity(0.55)
+                                .group_hover(hover_group, |s| s.opacity(1.0))
+                                .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_project_files(
+                                files_host.clone(),
+                                files_root.clone(),
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            svg()
+                                .path(icons::EXTERNAL_WINDOW)
+                                .size(px(12.5))
+                                .text_color(files_fg),
+                        ),
+                ),
+        );
+
+    if !group.collapsed {
+        let mut rows_col = div()
+            .flex()
+            .flex_col()
+            .ml(px(13.0))
+            .pl(px(9.0))
+            .border_l_1()
+            .border_color(palette.hairline);
+
+        for (s_idx, row) in group.sessions.into_iter().enumerate() {
+            let sid = row.session_id.clone();
+            let sid_close = row.session_id.clone();
+            let iid_close = row.instance_id.clone();
+            let (bhex, bhsla) = if row.unknown_state {
+                (theme::EXITED, palette.text_tertiary)
+            } else {
+                brand_hex(row.brand, palette)
+            };
+            let badge_bg = with_alpha(bhsla, 0.14);
+            let item_id = row_key * 1000 + s_idx;
+            let sess_hover = palette.fill_hover;
+            let menu_kind = ProjectMenuKind::Session {
+                session_id: row.session_id.clone(),
+                instance_id: row.instance_id.clone(),
+            };
+            let menu_open = state
+                .project_menu
+                .as_ref()
+                .is_some_and(|menu| menu.kind == menu_kind);
+            let (menu_host, menu_root) = (menu_sess_host.clone(), menu_sess_root.clone());
+
+            let mut row_el = div()
+                .id(("sess-row", item_id))
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .mt(px(2.0))
+                .px(px(8.0))
+                .py(px(6.5))
+                .rounded(px(10.0))
+                .cursor_pointer()
+                .when(row.active, |el| {
+                    el.bg(palette.sys_blue_soft)
+                        .border_1()
+                        .border_color(with_alpha(palette.sys_blue, 0.28))
+                })
+                .when(!row.active, |el| el.hover(move |s| s.bg(sess_hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_session(sid.clone(), cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.open_project_menu(
+                            menu_kind.clone(),
+                            menu_host.clone(),
+                            menu_root.clone(),
+                            event.position,
+                            cx,
+                        );
+                    }),
+                )
+                // Drawn over the row, so that opening the menu does not move its content.
+                .when(menu_open, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(palette.sys_blue),
+                    )
+                })
+                .when(row.active, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(-10.0))
+                            .top(px(8.0))
+                            .bottom(px(8.0))
+                            .w(px(2.5))
+                            .rounded(px(2.0))
+                            .bg(palette.sys_blue),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(icons::brand_badge(
+                            row.brand,
+                            bhex,
+                            badge_bg,
+                            row.unknown_state,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(12.5))
+                                .text_color(bhsla)
+                                .child(row.name),
+                        )
+                        .when_some(
+                            activity_meta(row.activity, row.unknown_state, palette),
+                            |el, (label, dot_col, hollow)| {
+                                let is_perm = !row.unknown_state
+                                    && row.activity == Some(Activity::Permission);
+                                let dot = if hollow {
+                                    div()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(4.0))
+                                        .border_1()
+                                        .border_color(dot_col)
+                                } else {
+                                    div().w(px(7.0)).h(px(7.0)).rounded(px(4.0)).bg(dot_col)
+                                };
+                                if is_perm {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(999.0))
+                                            .bg(palette.sys_red_soft)
+                                            .child(dot)
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(palette.sys_red)
+                                                    .child(label),
+                                            ),
+                                    )
+                                } else {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(dot)
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(palette.text_secondary)
+                                                    .child(label),
+                                            ),
+                                    )
+                                }
+                            },
+                        )
+                        .when(!row.unknown_state && row.unread > 0, |el| {
+                            el.child(
+                                div()
+                                    .ml_auto()
+                                    .min_w(px(18.0))
+                                    .px(px(5.5))
+                                    .py(px(0.5))
+                                    .rounded(px(999.0))
+                                    .bg(palette.sys_blue)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .font_family(theme::FONT_MONO)
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_size(px(10.0))
+                                    .text_color(theme::color(0xffffff))
+                                    .child(row.unread.to_string()),
+                            )
+                        })
+                        .when(!row.unknown_state, |el| {
+                            el.child(
+                                div()
+                                    .id(("close-sess", item_id))
+                                    .when(row.unread == 0, |el| el.ml_auto())
+                                    .px(px(4.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_tertiary)
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.close_session(
+                                            sid_close.clone(),
+                                            iid_close.clone(),
+                                            cx,
+                                        );
+                                    }))
+                                    .child("×"),
+                            )
+                        }),
+                );
+
+            if !row.preview.is_empty() {
+                row_el = row_el.child(
+                    div()
+                        .ml(px(24.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(11.5))
+                        .text_color(if row.unknown_state {
+                            palette.text_tertiary
+                        } else if row.hint {
+                            palette.sys_red
+                        } else {
+                            palette.text_secondary
+                        })
+                        .child(row.preview),
+                );
+            }
+
+            // Bottom micro-bar: Context watermark bar + reasoning effort short badge
+            if !row.unknown_state && (row.context_label.is_some() || row.reasoning_effort.is_some())
+            {
+                let mut micro = div()
+                    .ml(px(24.0))
+                    .pt(px(2.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0));
+                if let Some(lbl) = row.context_label {
+                    let bar_pct = row.context_percent.map(f64::from);
+                    let col = context_color(bar_pct, palette);
+                    micro = micro
+                        .child(div().flex_1().min_w(px(36.0)).child(capsule_bar(
+                            None,
+                            3.5,
+                            bar_pct.unwrap_or(28.0),
+                            col,
+                            palette.ring_track,
+                        )))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(10.0))
+                                .text_color(if row.context_danger {
+                                    palette.sys_red
+                                } else {
+                                    palette.text_tertiary
+                                })
+                                .child(lbl),
+                        );
+                }
+                if let Some(effort) = row.reasoning_effort {
+                    let ecol = effort_color(effort, palette);
+                    micro = micro.child(
+                        div()
+                            .ml_auto()
+                            .px(px(5.0))
+                            .py(px(0.5))
+                            .rounded(px(4.0))
+                            .bg(with_alpha(ecol, 0.16))
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(9.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(ecol)
+                            .child(effort.short_label()),
+                    );
+                }
+                row_el = row_el.child(micro);
+            }
+
+            rows_col = rows_col.child(row_el);
+        }
+        group_el = group_el.child(rows_col);
+        for worktree in group.worktrees {
+            group_el = group_el.child(render_group(
+                worktree, &host_id, next_idx, true, state, git_open, palette, cx,
+            ));
+        }
+    }
+    group_el
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_host_section(
     mut body: gpui::Div,
     sec_idx: usize,
     section: HostSidebarSection,
     show_host_headers: bool,
-    files: &crate::files::FileBrowser,
+    state: &AppState,
     git_open: &HashSet<ProjectKey>,
     palette: &ThemePalette,
     cx: &mut Context<TarmacAppView>,
@@ -416,461 +994,18 @@ fn render_host_section(
             );
         }
     } else {
-        for (g_idx, group) in section.groups.into_iter().enumerate() {
-            let collapse_key = remote_id(&host_id, &group.path);
-            let chev = if group.collapsed { "▸" } else { "▾" };
-            let row_key = sec_idx * 1000 + g_idx;
-            let project = ProjectKey::new(host_id.clone(), group.path.clone());
-            let files_open = files.open_windows.contains(&project);
-            let git_win_open = git_open.contains(&project);
-            let hover_group = gpui::SharedString::from(format!("project-row-{row_key}"));
-            let (click_host, click_root) = (host_id.clone(), group.path.clone());
-            let (menu_host, menu_root) = (host_id.clone(), group.path.clone());
-            let (git_host, git_root) = (host_id.clone(), group.path.clone());
-            let (files_host, files_root) = (host_id.clone(), group.path.clone());
-
-            let row_hover = palette.fill_hover;
-            let icon_hover = palette.fill_active;
-            let git_fg = if git_win_open {
-                palette.sys_mint
-            } else {
-                palette.text_secondary
-            };
-            let files_fg = if files_open {
-                palette.sys_blue
-            } else {
-                palette.text_secondary
-            };
-            let icon_hover_fg = palette.text_primary;
-
-            let mut group_el = div().flex().flex_col().child(
-                div()
-                    .id(("group-row", row_key))
-                    .group(hover_group.clone())
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.0))
-                    .px(px(8.0))
-                    .py(px(4.5))
-                    .rounded(px(8.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(row_hover))
-                    .on_click(
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            this.toggle_group(collapse_key.clone(), cx);
-                            if event.click_count() >= 2 {
-                                this.open_project_files(
-                                    click_host.clone(),
-                                    click_root.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.open_project_menu(
-                                ProjectMenuKind::Files,
-                                menu_host.clone(),
-                                menu_root.clone(),
-                                event.position,
-                                cx,
-                            );
-                        }),
-                    )
-                    .child(
-                        div()
-                            .w(px(11.0))
-                            .text_size(px(10.5))
-                            .text_color(palette.text_tertiary)
-                            .child(chev),
-                    )
-                    .child(
-                        svg()
-                            .path(if files_open {
-                                icons::FOLDER_OPEN
-                            } else {
-                                icons::FOLDER
-                            })
-                            .size(px(13.5))
-                            .flex_shrink_0()
-                            .text_color(palette.sys_blue),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_size(px(12.5))
-                            .text_color(palette.text_primary)
-                            .child(group.name),
-                    )
-                    .when(!group.branch.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(3.0))
-                                .min_w_0()
-                                .max_w(px(92.0))
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(5.0))
-                                .bg(palette.pill_bg)
-                                .child(
-                                    svg()
-                                        .path(icons::BRANCH)
-                                        .size(px(11.0))
-                                        .flex_shrink_0()
-                                        .text_color(palette.text_tertiary),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .font_family(theme::FONT_MONO)
-                                        .text_size(px(10.5))
-                                        .text_color(palette.text_secondary)
-                                        .child(group.branch),
-                                ),
-                        )
-                    })
-                    // Dual action icons: Git History window + Project Files window
-                    .child(
-                        div()
-                            .id(("group-git", row_key))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .flex_shrink_0()
-                            .rounded(px(6.0))
-                            .when(git_win_open, |el| {
-                                el.bg(palette.sys_mint_soft)
-                                    .border_1()
-                                    .border_color(with_alpha(palette.sys_mint, 0.34))
-                                    .opacity(1.0)
-                            })
-                            .when(!git_win_open, |el| {
-                                el.opacity(0.55)
-                                    .group_hover(hover_group.clone(), |s| s.opacity(1.0))
-                                    .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_git_history(
-                                    git_host.clone(),
-                                    git_root.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(svg().path(icons::BRANCH).size(px(13.0)).text_color(git_fg)),
-                    )
-                    .child(
-                        div()
-                            .id(("group-files", row_key))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .flex_shrink_0()
-                            .rounded(px(6.0))
-                            .when(files_open, |el| {
-                                el.bg(palette.sys_blue_soft)
-                                    .border_1()
-                                    .border_color(with_alpha(palette.sys_blue, 0.34))
-                                    .opacity(1.0)
-                            })
-                            .when(!files_open, |el| {
-                                el.opacity(0.55)
-                                    .group_hover(hover_group, |s| s.opacity(1.0))
-                                    .hover(move |s| s.bg(icon_hover).text_color(icon_hover_fg))
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_project_files(
-                                    files_host.clone(),
-                                    files_root.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                svg()
-                                    .path(icons::EXTERNAL_WINDOW)
-                                    .size(px(12.5))
-                                    .text_color(files_fg),
-                            ),
-                    ),
-            );
-
-            if !group.collapsed {
-                let mut rows_col = div()
-                    .flex()
-                    .flex_col()
-                    .ml(px(13.0))
-                    .pl(px(9.0))
-                    .border_l_1()
-                    .border_color(palette.hairline);
-
-                for (s_idx, row) in group.sessions.into_iter().enumerate() {
-                    let sid = row.session_id.clone();
-                    let sid_close = row.session_id.clone();
-                    let iid_close = row.instance_id.clone();
-                    let (bhex, bhsla) = if row.unknown_state {
-                        (theme::EXITED, palette.text_tertiary)
-                    } else {
-                        brand_hex(row.brand, palette)
-                    };
-                    let badge_bg = with_alpha(bhsla, 0.14);
-                    let item_id = sec_idx * 100_000 + g_idx * 1000 + s_idx;
-                    let sess_hover = palette.fill_hover;
-
-                    let mut row_el = div()
-                        .id(("sess-row", item_id))
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .mt(px(2.0))
-                        .px(px(8.0))
-                        .py(px(6.5))
-                        .rounded(px(10.0))
-                        .cursor_pointer()
-                        .when(row.active, |el| {
-                            el.bg(palette.sys_blue_soft)
-                                .border_1()
-                                .border_color(with_alpha(palette.sys_blue, 0.28))
-                        })
-                        .when(!row.active, |el| el.hover(move |s| s.bg(sess_hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_session(sid.clone(), cx);
-                        }))
-                        .when(row.active, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left(px(-10.0))
-                                    .top(px(8.0))
-                                    .bottom(px(8.0))
-                                    .w(px(2.5))
-                                    .rounded(px(2.0))
-                                    .bg(palette.sys_blue),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(icons::brand_badge(
-                                    row.brand,
-                                    bhex,
-                                    badge_bg,
-                                    row.unknown_state,
-                                ))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_size(px(12.5))
-                                        .text_color(bhsla)
-                                        .child(row.name),
-                                )
-                                .when_some(
-                                    activity_meta(row.activity, row.unknown_state, palette),
-                                    |el, (label, dot_col, hollow)| {
-                                        let is_perm = !row.unknown_state
-                                            && row.activity == Some(Activity::Permission);
-                                        let dot = if hollow {
-                                            div()
-                                                .w(px(7.0))
-                                                .h(px(7.0))
-                                                .rounded(px(4.0))
-                                                .border_1()
-                                                .border_color(dot_col)
-                                        } else {
-                                            div().w(px(7.0)).h(px(7.0)).rounded(px(4.0)).bg(dot_col)
-                                        };
-                                        if is_perm {
-                                            el.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(999.0))
-                                                    .bg(palette.sys_red_soft)
-                                                    .child(dot)
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(10.5))
-                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                            .text_color(palette.sys_red)
-                                                            .child(label),
-                                                    ),
-                                            )
-                                        } else {
-                                            el.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .child(dot)
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.0))
-                                                            .text_color(palette.text_secondary)
-                                                            .child(label),
-                                                    ),
-                                            )
-                                        }
-                                    },
-                                )
-                                .when(!row.unknown_state && row.unread > 0, |el| {
-                                    el.child(
-                                        div()
-                                            .ml_auto()
-                                            .min_w(px(18.0))
-                                            .px(px(5.5))
-                                            .py(px(0.5))
-                                            .rounded(px(999.0))
-                                            .bg(palette.sys_blue)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .font_family(theme::FONT_MONO)
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_size(px(10.0))
-                                            .text_color(theme::color(0xffffff))
-                                            .child(row.unread.to_string()),
-                                    )
-                                })
-                                .when(!row.unknown_state, |el| {
-                                    el.child(
-                                        div()
-                                            .id(("close-sess", item_id))
-                                            .when(row.unread == 0, |el| el.ml_auto())
-                                            .px(px(4.0))
-                                            .rounded(px(4.0))
-                                            .text_size(px(11.5))
-                                            .text_color(palette.text_tertiary)
-                                            .cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.close_session(
-                                                    sid_close.clone(),
-                                                    iid_close.clone(),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child("×"),
-                                    )
-                                }),
-                        );
-
-                    if !row.preview.is_empty() {
-                        row_el = row_el.child(
-                            div()
-                                .ml(px(24.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(px(11.5))
-                                .text_color(if row.unknown_state {
-                                    palette.text_tertiary
-                                } else if row.hint {
-                                    palette.sys_red
-                                } else {
-                                    palette.text_secondary
-                                })
-                                .child(row.preview),
-                        );
-                    }
-
-                    // Bottom micro-bar: Context watermark bar + reasoning effort short badge
-                    if !row.unknown_state
-                        && (row.context_label.is_some() || row.reasoning_effort.is_some())
-                    {
-                        let mut micro = div()
-                            .ml(px(24.0))
-                            .pt(px(2.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0));
-                        if let Some(lbl) = row.context_label {
-                            let bar_pct = row.context_percent.map(f64::from);
-                            let col = context_color(bar_pct, palette);
-                            micro = micro
-                                .child(div().flex_1().min_w(px(36.0)).child(capsule_bar(
-                                    None,
-                                    3.5,
-                                    bar_pct.unwrap_or(28.0),
-                                    col,
-                                    palette.ring_track,
-                                )))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .font_family(theme::FONT_MONO)
-                                        .text_size(px(10.0))
-                                        .text_color(if row.context_danger {
-                                            palette.sys_red
-                                        } else {
-                                            palette.text_tertiary
-                                        })
-                                        .child(lbl),
-                                );
-                        }
-                        if let Some(effort) = row.reasoning_effort {
-                            let ecol = effort_color(effort, palette);
-                            micro = micro.child(
-                                div()
-                                    .ml_auto()
-                                    .px(px(5.0))
-                                    .py(px(0.5))
-                                    .rounded(px(4.0))
-                                    .bg(with_alpha(ecol, 0.16))
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(9.5))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(ecol)
-                                    .child(effort.short_label()),
-                            );
-                        }
-                        row_el = row_el.child(micro);
-                    }
-
-                    rows_col = rows_col.child(row_el);
-                }
-                group_el = group_el.child(rows_col);
-            }
-            body = body.child(group_el);
+        let mut group_idx = sec_idx * 1000;
+        for group in section.groups {
+            body = body.child(render_group(
+                group,
+                &host_id,
+                &mut group_idx,
+                false,
+                state,
+                git_open,
+                palette,
+                cx,
+            ));
         }
     }
 

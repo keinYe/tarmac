@@ -3,6 +3,7 @@
 
 mod files;
 pub mod history;
+mod hook_failures;
 pub mod http;
 pub mod log;
 mod peer;

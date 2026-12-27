@@ -13,7 +13,8 @@ use tarmac_proto::{
 
 use super::time::{format_iso, parse_iso};
 use crate::usage::history::{
-    ConversationKey, HistorySource, RecordKey, RecordTime, UsageCounts, UsageRecord, project_path,
+    ConversationKey, HistorySource, RecordKey, RecordTime, UsageCounts, UsageDetails, UsageRecord,
+    project_path,
 };
 use crate::usage::{JsonlTail, UsageError, UsageReader, add, count};
 use crate::{SessionMetadata, context_from_counts, parse_reasoning_effort};
@@ -517,6 +518,7 @@ impl HookUsage {
             counts: counts.normalized(),
             time: RecordTime::Observed(time),
             project_path: project.and_then(project_path),
+            details: UsageDetails::of_model(event.payload.get("model").and_then(Value::as_str)),
         })
     }
 }

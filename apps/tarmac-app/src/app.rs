@@ -21,14 +21,14 @@ use crate::cards::remote::{
 };
 use crate::daemon::{DaemonBridge, DaemonCommand, DaemonUpdate, new_uuid_v4, resolve_data_dir};
 use crate::files::ProjectKey;
-use crate::git_history::model::{GitHistoryStore, GitScope};
+use crate::git_history::model::{GitHistoryStore, GitScope, ProjectGitHistory};
 use crate::notify::{ClickOutcome, NotificationController, resolve_click};
 use crate::remote::bridge::ConnectOptions;
 use crate::remote::config::{
     HostConfig, HostDraft, LOCAL_HOST, is_legacy_electron_command, new_host_id, split_id,
 };
 use crate::remote::hosts::{HostState, HostView, RemoteCommand, RemoteHostManager, RemoteUpdate};
-use crate::sidebar::model::live_dir;
+use crate::sidebar::model::{agent_activity, live_dir, resume_id, turn_ended};
 use crate::sidebar::projects::ProjectStore;
 use crate::state::{
     AppState, ConnectionState, ExitPrompt, InspectorTab, ProjectMenu, ProjectMenuKind,
@@ -195,6 +195,7 @@ impl TarmacAppView {
                 let res = update_main(&this, cx, |view, window, cx| {
                     view.state.files.expire(Instant::now());
                     view.state.files.tick(Instant::now());
+                    view.refresh_changes(window);
                     view.flush_files();
                     if window.is_window_active() {
                         if matches!(view.state.connection, ConnectionState::Connected) {
@@ -602,18 +603,24 @@ impl TarmacAppView {
         cx: &mut Context<Self>,
     ) {
         let supported = self.is_git_history_supported(&key.host);
-        self.git_history.select_commit(key, hash, supported);
+        self.git_history.click_commit(key, hash, supported);
         self.flush_git_history();
         cx.notify();
     }
 
-    pub fn git_history_set_filter(
+    pub fn git_history_update_view(
         &mut self,
         key: &ProjectKey,
-        path: Option<String>,
+        change: impl FnOnce(&mut ProjectGitHistory),
         cx: &mut Context<Self>,
     ) {
-        self.git_history.set_file_filter(key, path);
+        self.git_history.update_view(key, change);
+        cx.notify();
+    }
+
+    /// Picks the diff layout for the Git history and file windows (section 15.11).
+    pub fn set_diff_layout(&mut self, layout: files::diff::DiffLayout, cx: &mut Context<Self>) {
+        self.state.set_diff_layout(layout);
         cx.notify();
     }
 
@@ -1433,6 +1440,7 @@ impl TarmacAppView {
         self.state.remote_recent_projects.remove(host_id);
         self.state.remote_system.remove(host_id);
         self.state.remote_branches.retain(|(h, _), _| h != host_id);
+        self.state.worktrees.retain(|key, _| key.host != host_id);
         self.last_workspace_paths.remove(host_id);
         self.state.remove_sessions_for_host(host_id);
         self.pane_views.retain(|sid, _| split_id(sid).0 != host_id);
@@ -1503,13 +1511,7 @@ impl TarmacAppView {
                 self.apply_server_event(LOCAL_HOST, ev, window, cx);
             }
             DaemonUpdate::WorkspaceFacts(facts) => {
-                for item in facts {
-                    if !item.branch.is_empty() {
-                        self.state.branches.insert(item.path, item.branch);
-                    } else {
-                        self.state.branches.remove(&item.path);
-                    }
-                }
+                self.state.apply_directory_facts(LOCAL_HOST, facts);
             }
             DaemonUpdate::SystemSample(sample) => {
                 self.state.prev_system = self.state.curr_system.take();
@@ -1541,6 +1543,7 @@ impl TarmacAppView {
             }
             DaemonUpdate::FileResult { ticket, result } => {
                 self.state.files.on_result(ticket, result);
+                self.apply_read_branches();
                 self.flush_files();
                 self.sync_closed_file_windows(cx);
                 self.continue_exit_after_saves(cx);
@@ -1654,17 +1657,7 @@ impl TarmacAppView {
                 self.apply_server_event(&host_id, event, window, cx);
             }
             RemoteUpdate::WorkspaceFacts { host_id, facts } => {
-                for item in facts {
-                    if !item.branch.is_empty() {
-                        self.state
-                            .remote_branches
-                            .insert((host_id.clone(), item.path), item.branch);
-                    } else {
-                        self.state
-                            .remote_branches
-                            .remove(&(host_id.clone(), item.path));
-                    }
-                }
+                self.state.apply_directory_facts(&host_id, facts);
             }
             RemoteUpdate::SystemSample { host_id, sample } => {
                 let slot = self.state.remote_system.entry(host_id).or_default();
@@ -1696,6 +1689,7 @@ impl TarmacAppView {
             }
             RemoteUpdate::FileResult { ticket, result } => {
                 self.state.files.on_result(ticket, result);
+                self.apply_read_branches();
                 self.flush_files();
                 self.sync_closed_file_windows(cx);
                 self.continue_exit_after_saves(cx);
@@ -1824,6 +1818,16 @@ impl TarmacAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.session_id == session.session_id)
+            .and_then(agent_activity);
+        if turn_ended(before, agent_activity(&session)) {
+            let project = Self::project_of(&session);
+            self.state.files.changes.refresh(&project);
+        }
         self.state.upsert_session(session.clone());
         if created_here {
             self.select_session(session.session_id.clone(), cx);
@@ -1985,6 +1989,8 @@ impl TarmacAppView {
     ) {
         self.sync_recent_projects(host_id);
         self.sync_workspace_branches(host_id);
+        self.refresh_changes(window);
+        self.flush_files();
         self.reconcile_panes(window, cx);
         self.sync_onboarding_cards();
         self.mark_selected_read();
@@ -2018,6 +2024,43 @@ impl TarmacAppView {
                 }
                 self.state.record_recent_touch(host_id, &dir);
             }
+        }
+    }
+
+    /// Asks for the changed-file counts that are due (spec section 15.10).
+    fn refresh_changes(&mut self, window: &Window) {
+        let live = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.alive)
+            .map(Self::project_of)
+            .filter(|key| !key.root.is_empty())
+            .collect();
+        self.state
+            .files
+            .tick_changes(live, Instant::now(), window.is_visible());
+    }
+
+    /// Shows the branches that came with Git statuses, so that a checkout is noticed.
+    fn apply_read_branches(&mut self) {
+        for (key, branch) in std::mem::take(&mut self.state.files.branches) {
+            match branch {
+                Some(branch) => self.state.set_branch(&key.host, key.root, branch),
+                // Detached: only `workspace` names the commit.
+                None => self.request_workspace(&key.host, vec![key.root]),
+            }
+        }
+    }
+
+    fn request_workspace(&self, host_id: &str, paths: Vec<String>) {
+        if host_id == LOCAL_HOST {
+            self.bridge.send(DaemonCommand::Workspace { paths });
+        } else {
+            self.remote_mgr.send(RemoteCommand::Workspace {
+                host_id: host_id.to_owned(),
+                paths,
+            });
         }
     }
 
@@ -2058,14 +2101,7 @@ impl TarmacAppView {
         if !paths.is_empty() && self.last_workspace_paths.get(host_id) != Some(&paths) {
             self.last_workspace_paths
                 .insert(host_id.to_owned(), paths.clone());
-            if host_id == LOCAL_HOST {
-                self.bridge.send(DaemonCommand::Workspace { paths });
-            } else {
-                self.remote_mgr.send(RemoteCommand::Workspace {
-                    host_id: host_id.to_owned(),
-                    paths,
-                });
-            }
+            self.request_workspace(host_id, paths);
         }
     }
 
@@ -2531,9 +2567,19 @@ impl TarmacAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dashboard.view = view;
+        self.dashboard.refresh_today(jiff::Timestamp::now());
+        self.dashboard.set_view(view);
         self.dashboard.open_filter = None;
         self.refresh_usage_dashboard(cx);
+    }
+
+    pub fn dashboard_set_metric(
+        &mut self,
+        metric: crate::usage_dashboard::ChartMetric,
+        cx: &mut Context<Self>,
+    ) {
+        self.dashboard.metric = metric;
+        cx.notify();
     }
 
     pub fn dashboard_select_date(
@@ -2694,6 +2740,25 @@ impl TarmacAppView {
         cx.notify();
     }
 
+    /// Opens the project's file window on its changes (the sidebar's count).
+    pub fn open_project_changes(
+        &mut self,
+        host_id: String,
+        root: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project_files(host_id, root, window, cx);
+        self.files_set_side_view(files::SideView::Changes, window, cx);
+    }
+
+    /// Switches to the session and shows its input records in the inspector.
+    fn show_session_records(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.state.right_panel_open = true;
+        self.state.inspector_tab = InspectorTab::History;
+        self.select_session(session_id, cx);
+    }
+
     pub fn open_project_menu(
         &mut self,
         kind: ProjectMenuKind,
@@ -2786,6 +2851,63 @@ impl TarmacAppView {
                     }),
                 )
             }
+            ProjectMenuKind::Session {
+                session_id,
+                instance_id,
+            } => {
+                let online = !self.state.is_host_disconnected(&menu.host);
+                let resume_id = self.state.menu_session().map(resume_id)?;
+                let separator = || div().h(px(1.0)).my(px(4.0)).bg(palette.hairline);
+                let (h1, r1) = (menu.host.clone(), menu.root.clone());
+                let sid = session_id.clone();
+                list.child(
+                    item("sm-records", "查看输入记录", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.state.project_menu = None;
+                            this.show_session_records(sid.clone(), cx);
+                        },
+                    )),
+                )
+                .child(item("sm-files", "打开文件窗口", true).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.open_project_files(h1.clone(), r1.clone(), window, cx);
+                    },
+                )))
+                .child(
+                    item("sm-shell", "在此目录新建 Shell", online).when(online, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.project_menu = None;
+                            this.open_shell_in(menu.host.clone(), menu.root.clone(), cx);
+                        }))
+                    }),
+                )
+                .child(separator())
+                .child(match resume_id {
+                    Ok(id) => item("sm-copy", "复制会话 ID", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+                            this.state.project_menu = None;
+                            this.toast(format!("已复制会话 ID：{id}"));
+                            cx.notify();
+                        },
+                    )),
+                    Err(reason) => item("sm-copy", "复制会话 ID", false)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .child(div().text_size(px(10.5)).child(reason)),
+                })
+                .child(separator())
+                .child(item("sm-close", "关闭会话", online).when(online, |el| {
+                    el.text_color(palette.sys_red)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.project_menu = None;
+                            this.close_session(session_id.clone(), instance_id.clone(), cx);
+                        }))
+                }))
+            }
         };
         Some(
             gpui::deferred(
@@ -2848,6 +2970,7 @@ impl Render for TarmacAppView {
             window.focus(&handle, cx);
         }
 
+        self.state.drop_stale_menu();
         let palette = self.state.palette();
         let popover = titlebar::render_popover(&self.state, window, cx);
         let modal = cards::render(&self.state, window, cx);
@@ -3541,8 +3664,8 @@ impl TarmacAppView {
         let current = self.files_ui.diff_hunk.get(&key).copied().unwrap_or(0);
         let next = (current as isize + delta).clamp(0, last) as usize;
         self.files_ui.diff_hunk.insert(key.clone(), next);
-        if let Some(scroll) = self.files_ui.diff_scroll.get(&key) {
-            scroll.scroll_to_item(diff.hunks[next], gpui::ScrollStrategy::Top);
+        if let Some(pane) = self.files_ui.diff_panes.get(&key) {
+            pane.scroll_to_line(0, diff.hunks[next]);
         }
         cx.notify();
     }

@@ -398,6 +398,13 @@ pub struct DirectoryFacts {
     pub exists: bool,
     /// Branch name, `HEAD:<short sha>` when detached, empty when unknown.
     pub branch: String,
+    /// Root of the main work tree when the directory belongs to a linked Git worktree.
+    #[serde(
+        rename = "worktreeOf",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub worktree_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -499,6 +506,13 @@ pub struct UsageSummaryResult {
     pub unknown_date: UsageTotals,
     pub other_projects: UsageTotals,
     pub collection_state: UsageCollectionState,
+    /// Absent, like `other_models` and `prices_as_of`, from a daemon without model statistics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_model: Option<Vec<UsageModelTotal>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_models: Option<UsageTotals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices_as_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,6 +530,17 @@ pub struct UsageTotals {
     pub record_count: u64,
     pub observed_date: UsageAmounts,
     pub partial: UsageAmounts,
+    /// Absent from a daemon without model statistics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<UsageCost>,
+}
+
+/// List-price value of the part of the usage whose model has an official price.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCost {
+    pub micro_usd: u64,
+    pub priced_tokens: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,6 +564,14 @@ pub struct UsageAgentTotal {
 #[serde(rename_all = "camelCase")]
 pub struct UsageProjectTotal {
     pub project_path: Option<String>,
+    pub totals: UsageTotals,
+}
+
+/// `model` is `null` when the source did not name one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelTotal {
+    pub model: Option<String>,
     pub totals: UsageTotals,
 }
 

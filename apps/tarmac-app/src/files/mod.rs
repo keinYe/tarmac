@@ -3,6 +3,7 @@
 //! sends them through the local or remote daemon connection and feeds the results back. Pure
 //! logic with no GPUI types, so it is unit-tested; `view` renders it.
 
+pub mod changes;
 pub mod client;
 pub mod diff;
 pub mod editor;
@@ -26,6 +27,7 @@ use tarmac_proto::{
 };
 
 use crate::remote::config::LOCAL_HOST;
+use changes::ChangeTracker;
 use client::{FileError, FileResult};
 
 /// A project: the host it lives on and its root as the sidebar shows it.
@@ -360,6 +362,8 @@ enum Pending {
     Project(ProjectKey),
     List(ProjectKey, String),
     GitStatus(ProjectKey),
+    /// `git-status` for the sidebar's count; not tied to an open file window.
+    Changes(ProjectKey),
     Watch(ProjectKey, bool),
     Stat(ProjectKey, String),
     Read(ProjectKey, String, u64),
@@ -385,6 +389,7 @@ impl Pending {
             Pending::Project(key)
             | Pending::List(key, _)
             | Pending::GitStatus(key)
+            | Pending::Changes(key)
             | Pending::Watch(key, _)
             | Pending::Stat(key, _)
             | Pending::Read(key, _, _)
@@ -485,6 +490,10 @@ pub struct FileBrowser {
     close_project_after_save: HashSet<ProjectKey>,
     /// Set when something worth saving to `ui-state.json` changed.
     pub dirty: bool,
+    /// Changed-file counts shown in the sidebar (section 15.10).
+    pub changes: ChangeTracker,
+    /// Branches read along with a Git status, `None` when HEAD is detached; drained by the App.
+    pub branches: Vec<(ProjectKey, Option<String>)>,
 }
 
 impl FileBrowser {
@@ -955,6 +964,14 @@ impl FileBrowser {
             self.index.insert(key, state);
             return;
         }
+        if let Pending::Changes(_) = pending {
+            let status = result.and_then(decode::<GitStatusResult>).ok();
+            self.changes.answered(&key, Instant::now(), status.as_ref());
+            if let Some(status) = status.filter(|status| status.available) {
+                self.branches.push((key, status.branch));
+            }
+            return;
+        }
         if !self.projects.contains_key(&key) {
             return;
         }
@@ -971,7 +988,8 @@ impl FileBrowser {
             Pending::Watch(..)
             | Pending::Search(..)
             | Pending::SearchCancel(_)
-            | Pending::Index(_) => {}
+            | Pending::Index(_)
+            | Pending::Changes(_) => {}
             Pending::Diff(_, path) => {
                 let state = match result.and_then(decode::<tarmac_proto::GitDiffResult>) {
                     Ok(found) => DiffState::Ready {
@@ -1034,6 +1052,10 @@ impl FileBrowser {
         let project = self.projects.get_mut(key).expect("checked");
         match result.and_then(decode::<GitStatusResult>) {
             Ok(status) => {
+                self.changes.seen(key, Instant::now(), &status);
+                if status.available {
+                    self.branches.push((key.clone(), status.branch.clone()));
+                }
                 project.git_available = status.available;
                 project.branch = status.branch;
                 project.git = status
@@ -2052,6 +2074,22 @@ impl FileBrowser {
         }
     }
 
+    /// Keeps the sidebar's changed-file counts of the `live` projects up to date.
+    pub fn tick_changes(&mut self, live: BTreeSet<ProjectKey>, now: Instant, main_visible: bool) {
+        self.changes.follow(live);
+        let due = self.changes.due(now, main_visible, |key| {
+            self.offline.contains(&key.host) || self.open_windows.contains(key)
+        });
+        for key in due {
+            let root = key.root.clone();
+            self.send(
+                &key,
+                Pending::Changes(key.clone()),
+                Request::GitStatus { root },
+            );
+        }
+    }
+
     /// Fails requests that waited longer than [`REQUEST_DEADLINE`].
     pub fn expire(&mut self, now: Instant) {
         let late: Vec<u64> = self
@@ -2078,6 +2116,7 @@ impl FileBrowser {
         for ticket in lost {
             self.on_result(ticket, Err(FileError::disconnected()));
         }
+        self.changes.host_disconnected(host);
         self.outbox
             .retain(|out| self.pending.contains_key(&out.ticket));
     }

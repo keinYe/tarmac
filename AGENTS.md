@@ -15,7 +15,7 @@ Tarmac 是面向 AI coding agent 的桌面终端。一个窗口里运行和切�
 
 - 桌面目标平台为 Linux x64（Ubuntu 24.04）、Windows 11 x64 与 Intel macOS（x64）。macOS arm64 只在 CI 中构建、跑单测和打包，尚未在真机验收。远程主机限 Linux x64。
 - Windows 专属行为须在 Windows 真机上验证。平台差异集中在 `crates/tarmac-sys`，业务模块不分别拼接 IPC 路径或 Shell 参数，不增加 `target_os` 分支。
-- 模块边界、协议 v4 和数据兼容规则见 [Rust 规格](docs/app-rust-spec.md)。改动这些契约前先修改规格。
+- 模块边界、协议 v5 和数据兼容规则见 [Rust 规格](docs/app-rust-spec.md)。改动这些契约前先修改规格。
 - 内部标识统一用 tarmac。数据目录名为 `tarmac-app`，PTY 环境变量使用 `TARMAC_*`，hook 与 Shell 启动文件标记为 ` # tarmac-app`。既有 hooks 依赖这些标识。
 - hooks 与 statusLine 调用安装目录中的 `tarmac`。改 CLI 后须重新打包并安装，才会对真实 agent 生效。旧 hooks 的命令垫片及旧数据读取规则见 [Rust 规格](docs/app-rust-spec.md)。
 - App 不读取 agent 凭据、不请求账号接口，唯一例外是 Kimi 额度：只用未过期的 access_token 请求官方 `/usages`，从不刷新 token、不写回凭证文件；边界见 [hooks 与用量](docs/app-hooks-usage.md)。
@@ -26,7 +26,7 @@ Tarmac 是面向 AI coding agent 的桌面终端。一个窗口里运行和切�
 
 ## 核心目录
 
-- `apps/tarmac-app/`：GPUI 桌面端，连接 daemon，经 SSH 管理远程主机。主会话窗口之外，`files/` 与 `git_history/` 是按项目打开的独立窗口，由 `windows.rs` 登记；`widgets/` 是图形化进度组件。
+- `apps/tarmac-app/`：GPUI 桌面端，连接 daemon，经 SSH 管理远程主机。主会话窗口之外，`files/` 与 `git_history/` 是按项目打开的独立窗口，由 `windows.rs` 登记；`widgets/` 是图形化进度组件和两类窗口共用的 Diff 视图。
 - `apps/tarmac/`：单二进制 CLI，提供 daemon、hooks、statusLine、配置、`bridge` 和 `ctl`。
 - `crates/`：共用协议、系统适配、终端模拟、agent 适配和会话核心。具体依赖方向见 [Rust 规格](docs/app-rust-spec.md) 第 1 节。
 - `vendor/`：经 `[patch.crates-io]` 接入的上游补丁。升级时按 [补丁说明](vendor/README.md) 复核。

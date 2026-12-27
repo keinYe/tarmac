@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde_json::{Map, Value};
-use tarmac_proto::{SessionInfo, SystemSample};
+use tarmac_proto::{DirectoryFacts, SessionInfo, SystemSample};
 use tarmac_sys::files::{create_new_private, create_private_dir_all, sync_directory};
 
 use crate::cards::hooks::{HookInstaller, HooksCardState};
 use crate::cards::remote::{HostDialogState, PushPromptState, RemoveHostPromptState};
 use crate::cards::shell_rc::ShellRcCardState;
-use crate::files::FileBrowser;
+use crate::files::{FileBrowser, ProjectKey, diff::DiffLayout};
 use crate::remote::config::{HostStore, LOCAL_HOST, split_id};
 use crate::remote::hosts::{HostState, HostView};
 use crate::theme::{ThemeMode, ThemePalette};
@@ -137,6 +137,7 @@ pub struct UiState {
     pub selected_session_id: Option<String>,
     pub notifications_muted: bool,
     pub theme_mode: ThemeMode,
+    pub diff_layout: DiffLayout,
     pub extra: Map<String, Value>,
 }
 
@@ -182,11 +183,16 @@ impl UiStateStore {
             .remove("themeMode")
             .and_then(|v| v.as_str().and_then(ThemeMode::parse))
             .unwrap_or(ThemeMode::Dark);
+        let diff_layout = obj
+            .remove("diffLayout")
+            .and_then(|v| v.as_str().and_then(DiffLayout::parse))
+            .unwrap_or_default();
         obj.remove("v");
         Ok(UiState {
             selected_session_id,
             notifications_muted,
             theme_mode,
+            diff_layout,
             extra: obj,
         })
     }
@@ -217,6 +223,10 @@ impl UiStateStore {
         obj.insert(
             "themeMode".to_owned(),
             Value::String(state.theme_mode.as_str().to_owned()),
+        );
+        obj.insert(
+            "diffLayout".to_owned(),
+            Value::String(state.diff_layout.as_str().to_owned()),
         );
         let body =
             serde_json::to_string_pretty(&obj).map_err(|e| format!("序列化界面状态失败：{e}"))?;
@@ -258,6 +268,8 @@ pub struct AppState {
     /// Most-recently-used `(host_id, path)` pairs across local and remote hosts for unified history.
     pub recent_order: Vec<(String, String)>,
     pub remote_branches: HashMap<(String, String), String>,
+    /// Main work tree of each project that is a linked Git worktree (section 15.10).
+    pub worktrees: HashMap<ProjectKey, String>,
     pub remote_system: HashMap<String, (Option<SystemSample>, Option<SystemSample>)>,
     pub local_usage_supported: bool,
     pub local_git_history_supported: bool,
@@ -271,6 +283,8 @@ pub struct AppState {
     pub right_panel_open: bool,
     pub notifications_muted: bool,
     pub theme_mode: ThemeMode,
+    /// The diff layout both secondary windows use when they are wide enough (section 15.11).
+    pub diff_layout: DiffLayout,
     pub toast_notice: Option<(String, Instant)>,
     pub exit_prompt: ExitPrompt,
     pub last_error: Option<String>,
@@ -279,7 +293,7 @@ pub struct AppState {
     pub ui_extra: Map<String, Value>,
     /// Project file browsers (spec section 15), restored from `ui-state.json`.
     pub files: FileBrowser,
-    /// Context menu for a project in the sidebar.
+    /// Context menu for a project or session in the sidebar.
     pub project_menu: Option<ProjectMenu>,
     /// `ui-state.json` could not be read at start: it is left untouched (spec section 4.2).
     ui_store_unreadable: bool,
@@ -294,10 +308,15 @@ pub struct ProjectMenu {
     pub y: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectMenuKind {
     Files,
     History,
+    /// One live session of the project (section 10.5).
+    Session {
+        session_id: String,
+        instance_id: String,
+    },
 }
 
 impl AppState {
@@ -306,6 +325,7 @@ impl AppState {
         let mut selected_session_id = None;
         let mut notifications_muted = false;
         let mut theme_mode = ThemeMode::Dark;
+        let mut diff_layout = DiffLayout::default();
         let mut last_error = None;
         let mut ui_extra = Map::new();
         let mut ui_store_unreadable = false;
@@ -314,6 +334,7 @@ impl AppState {
                 selected_session_id = loaded.selected_session_id;
                 notifications_muted = loaded.notifications_muted;
                 theme_mode = loaded.theme_mode;
+                diff_layout = loaded.diff_layout;
                 ui_extra = loaded.extra;
             }
             Err(err) => {
@@ -351,6 +372,7 @@ impl AppState {
             remote_recent_projects: HashMap::new(),
             recent_order: Vec::new(),
             remote_branches: HashMap::new(),
+            worktrees: HashMap::new(),
             remote_system: HashMap::new(),
             local_usage_supported: false,
             local_git_history_supported: false,
@@ -364,6 +386,7 @@ impl AppState {
             right_panel_open: false,
             notifications_muted,
             theme_mode,
+            diff_layout,
             toast_notice: None,
             exit_prompt: ExitPrompt::None,
             last_error,
@@ -417,6 +440,60 @@ impl AppState {
 
     pub fn host_view(&self, host_id: &str) -> Option<&HostView> {
         self.hosts.iter().find(|h| h.config.id == host_id)
+    }
+
+    pub fn set_branch(&mut self, host_id: &str, path: String, branch: String) {
+        match (host_id == LOCAL_HOST, branch.is_empty()) {
+            (true, false) => {
+                self.branches.insert(path, branch);
+            }
+            (true, true) => {
+                self.branches.remove(&path);
+            }
+            (false, false) => {
+                self.remote_branches
+                    .insert((host_id.to_owned(), path), branch);
+            }
+            (false, true) => {
+                self.remote_branches.remove(&(host_id.to_owned(), path));
+            }
+        }
+    }
+
+    pub fn apply_directory_facts(&mut self, host_id: &str, facts: Vec<DirectoryFacts>) {
+        for item in facts {
+            let key = ProjectKey::new(host_id, item.path.clone());
+            match item.worktree_of {
+                Some(main) => self.worktrees.insert(key, main),
+                None => self.worktrees.remove(&key),
+            };
+            self.set_branch(host_id, item.path, item.branch);
+        }
+    }
+
+    /// The session an open session menu acts on, while that very instance is still running.
+    pub fn menu_session(&self) -> Option<&SessionInfo> {
+        let ProjectMenuKind::Session {
+            session_id,
+            instance_id,
+        } = &self.project_menu.as_ref()?.kind
+        else {
+            return None;
+        };
+        self.sessions
+            .iter()
+            .find(|s| s.alive && s.session_id == *session_id && s.instance_id == *instance_id)
+    }
+
+    /// Closes a session menu whose session ended or was replaced (section 10.5).
+    pub fn drop_stale_menu(&mut self) {
+        let for_session = self
+            .project_menu
+            .as_ref()
+            .is_some_and(|menu| matches!(menu.kind, ProjectMenuKind::Session { .. }));
+        if for_session && self.menu_session().is_none() {
+            self.project_menu = None;
+        }
     }
 
     pub fn is_host_disconnected(&self, host_id: &str) -> bool {
@@ -507,6 +584,11 @@ impl AppState {
         self.save_ui_state();
     }
 
+    pub fn set_diff_layout(&mut self, layout: DiffLayout) {
+        self.diff_layout = layout;
+        self.save_ui_state();
+    }
+
     /// Saves the file browsers into `ui-state.json`.
     pub fn save_files_state(&mut self) {
         self.files.save_into(&mut self.ui_extra);
@@ -521,6 +603,7 @@ impl AppState {
             selected_session_id: self.selected_session_id.clone(),
             notifications_muted: self.notifications_muted,
             theme_mode: self.theme_mode,
+            diff_layout: self.diff_layout,
             extra: self.ui_extra.clone(),
         });
     }
@@ -557,6 +640,7 @@ mod tests {
                 selected_session_id: Some("sess-1".to_owned()),
                 notifications_muted: true,
                 theme_mode: ThemeMode::Light,
+                diff_layout: DiffLayout::Split,
                 extra,
             })
             .unwrap();
@@ -564,12 +648,18 @@ mod tests {
         assert_eq!(loaded.selected_session_id.as_deref(), Some("sess-1"));
         assert!(loaded.notifications_muted);
         assert_eq!(loaded.theme_mode, ThemeMode::Light);
+        assert_eq!(loaded.diff_layout, DiffLayout::Split);
         assert_eq!(loaded.extra.get("customFlag"), Some(&Value::Bool(true)));
 
-        // Legacy or invalid themeMode falls back safely to Dark without failing load.
-        fs::write(store.path(), r#"{"v":1,"themeMode":"unknown","keep":1}"#).unwrap();
+        // A legacy or invalid themeMode or diffLayout falls back without failing the load.
+        fs::write(
+            store.path(),
+            r#"{"v":1,"themeMode":"unknown","diffLayout":3,"keep":1}"#,
+        )
+        .unwrap();
         let fallback = store.load().unwrap();
         assert_eq!(fallback.theme_mode, ThemeMode::Dark);
+        assert_eq!(fallback.diff_layout, DiffLayout::Unified);
         assert_eq!(fallback.extra.get("keep"), Some(&Value::from(1)));
 
         // Corrupt JSON must error without overwriting the file.

@@ -73,19 +73,53 @@ fn one_poll_reads_a_bounded_amount_and_catches_up_later() {
 }
 
 #[test]
-fn overlong_lines_relative_paths_and_missing_files_are_errors() {
+fn overlong_lines_are_skipped_wherever_their_newline_falls() {
     let dir = temp_dir();
     let file = dir.path().join("long.jsonl");
-    fs::write(&file, vec![b'x'; LINE_BYTES + 1]).unwrap();
-    let mut tail = JsonlTail::new(&file).unwrap();
-    // The 8 MiB line spans polls; it fails once the pending bytes exceed the limit.
-    let error = loop {
-        match tail.poll(|| {}, |_| {}) {
-            Ok(polled) => assert!(!polled.caught_up, "never completes"),
-            Err(error) => break error,
+    let read_all = |tail: &mut JsonlTail| {
+        let mut seen = Vec::new();
+        loop {
+            let (polled, lines) = lines(tail);
+            seen.extend(lines.into_iter().map(|line| line.len()));
+            if polled.caught_up {
+                break seen;
+            }
         }
     };
-    assert!(matches!(error, UsageError::LineTooLong));
+    // Up to the limit, one more, one that ends in the chunk where it passes the limit, and one
+    // that spans several polls.
+    for (length, kept) in [
+        (LINE_BYTES, true),
+        (LINE_BYTES + 1, false),
+        (LINE_BYTES + CHUNK_BYTES as usize / 2, false),
+        (LINE_BYTES * 2 + 5, false),
+    ] {
+        let mut text = b"ab\n".to_vec();
+        text.resize(text.len() + length, b'x');
+        text.extend_from_slice(b"\ncde\n");
+        fs::write(&file, &text).unwrap();
+        let mut tail = JsonlTail::new(&file).unwrap();
+        let expected = if kept { vec![2, length, 3] } else { vec![2, 3] };
+        assert_eq!(read_all(&mut tail), expected, "{length}");
+    }
+
+    // The line is still growing: nothing is kept in memory, and what follows it arrives.
+    fs::write(&file, vec![b'x'; LINE_BYTES + 1]).unwrap();
+    let mut tail = JsonlTail::new(&file).unwrap();
+    assert!(read_all(&mut tail).is_empty());
+    assert!(tail.pending.is_empty());
+    OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(b"xx\nab\n")
+        .unwrap();
+    assert_eq!(read_all(&mut tail), [2]);
+}
+
+#[test]
+fn relative_paths_and_missing_files_are_errors() {
+    let dir = temp_dir();
     assert!(matches!(
         JsonlTail::new(Path::new("relative.jsonl")),
         Err(UsageError::RelativePath)

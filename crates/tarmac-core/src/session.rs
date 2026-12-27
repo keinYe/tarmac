@@ -261,7 +261,6 @@ struct SessionMeta {
     next_usage_poll: u64,
     usage_retry_at: u64,
     usage_logged_reason: Option<String>,
-    failure_seen: HashSet<String>,
     launch_env: AgentEnv,
     launch_provider: Option<Provider>,
     launch_args: Vec<String>,
@@ -361,7 +360,6 @@ impl SessionContext {
                 next_usage_poll: 0,
                 usage_retry_at: 0,
                 usage_logged_reason: None,
-                failure_seen: HashSet::new(),
                 launch_env,
                 launch_provider: None,
                 launch_args: Vec::new(),
@@ -555,7 +553,6 @@ impl SessionContext {
                 next_usage_poll: 0,
                 usage_retry_at: 0,
                 usage_logged_reason: None,
-                failure_seen: HashSet::new(),
                 launch_env: agent_env,
                 launch_provider: options.provider,
                 launch_args: options.args,
@@ -924,7 +921,6 @@ impl SessionContext {
             meta.launch_env.vars.clear();
             meta.launch_args.clear();
             meta.launch_provider = None;
-            meta.failure_seen.clear();
             meta.pty_alive = false;
             if meta.preserve_restore_on_exit && !meta.explicitly_closed {
                 if let Some(r) = meta.restore_data.as_mut() {
@@ -1912,6 +1908,7 @@ impl SessionContext {
 
         let (
             before_fg,
+            before_hooks,
             before_usage,
             before_history,
             fg_changed,
@@ -1922,6 +1919,7 @@ impl SessionContext {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta.probe_known = true;
             let before_fg = meta.info.foreground.clone();
+            let before_hooks = meta.info.hooks.clone();
             let before_usage = (
                 meta.info.usage.clone(),
                 meta.info.usage_error.clone(),
@@ -1989,6 +1987,7 @@ impl SessionContext {
             }
             (
                 before_fg,
+                before_hooks,
                 before_usage,
                 before_history,
                 fg_changed,
@@ -2032,7 +2031,6 @@ impl SessionContext {
             self.refresh_history();
         }
 
-        self.scan_hook_failures(&services).await;
         self.refresh_usage(true).await;
 
         let changed = {
@@ -2053,7 +2051,7 @@ impl SessionContext {
                         meta.info.history.records.last().map(|r| r.seq),
                         meta.info.history.error.clone(),
                     )
-                || meta.info.hooks.error.is_some()
+                || before_hooks != meta.info.hooks
         };
         if changed {
             services.trigger_persist();
@@ -2062,63 +2060,22 @@ impl SessionContext {
         self.announce_idle();
     }
 
-    async fn scan_hook_failures(&self, services: &DaemonServices) {
-        let dir = services.data_dir.join("hook-failures");
-        let already_seen: HashSet<String> = self
-            .meta
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .failure_seen
-            .clone();
-        let dir_clone = dir.clone();
-        let outcomes = tokio::task::spawn_blocking(move || {
-            let Ok(entries) = fs::read_dir(&dir_clone) else {
-                return Vec::new();
-            };
-            let mut results = Vec::new();
-            for entry in entries.flatten() {
-                let Some(name) = entry.file_name().into_string().ok() else {
-                    continue;
-                };
-                if !is_failure_marker_name(&name) || already_seen.contains(&name) {
-                    continue;
-                }
-                let path = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 1024 {
-                    results.push((name, None));
-                    continue;
-                }
-                let Ok(text) = fs::read_to_string(&path) else {
-                    continue;
-                };
-                let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                results.push((name, Some(parsed)));
-            }
-            results
-        })
-        .await
-        .unwrap_or_default();
-
-        if outcomes.is_empty() {
+    /// A hook command of this session reported that it could not deliver its event.
+    pub(crate) fn hook_failed(&self, reason: &str) {
+        let Some(services) = self.services() else {
             return;
-        }
-        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-        for (name, parsed) in outcomes {
-            meta.failure_seen.insert(name);
-            if let Some(val) = parsed
-                && val.get("instanceId").and_then(Value::as_str) == Some(&self.instance_id)
-                && val.get("sessionId").and_then(Value::as_str) == Some(&self.session_id)
-                && let Some(reason) = val.get("reason").and_then(Value::as_str)
-            {
-                let clipped: String = reason.chars().take(40).collect();
-                meta.info.hooks.error = Some(format!("已知输入采集缺失：{clipped}"));
+        };
+        let clipped: String = reason.chars().take(40).collect();
+        let error = Some(format!("已知输入采集缺失：{clipped}"));
+        {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            if meta.info.hooks.error == error {
+                return;
             }
+            meta.info.hooks.error = error;
         }
+        services.trigger_persist();
+        services.broadcast(self.view());
     }
 
     async fn refresh_usage(self: &Arc<Self>, allow_claude_cli_discovery: bool) {
@@ -2897,14 +2854,6 @@ fn describe_foreground(
         },
         process_model,
     )
-}
-
-fn is_failure_marker_name(name: &str) -> bool {
-    name.len() == 41
-        && name.ends_with(".json")
-        && name[..36]
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
 fn input_contains_enter(bytes: &[u8]) -> bool {

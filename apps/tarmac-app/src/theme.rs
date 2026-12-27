@@ -121,6 +121,8 @@ pub struct ThemePalette {
     pub diff_del_fg: Hsla,
     pub diff_hunk_bg: Hsla,
     pub diff_hunk_fg: Hsla,
+    /// The empty side of a side-by-side row.
+    pub diff_blank: Hsla,
 }
 
 impl ThemePalette {
@@ -189,6 +191,7 @@ impl ThemePalette {
             diff_del_fg: color(0xff8e87),
             diff_hunk_bg: rgba(0x0a84ff, 0.11),
             diff_hunk_fg: color(0x64b5ff),
+            diff_blank: rgba(0xffffff, 0.025),
         }
     }
 
@@ -250,6 +253,7 @@ impl ThemePalette {
             diff_del_fg: color(0x991b1b),
             diff_hunk_bg: rgba(0x007aff, 0.10),
             diff_hunk_fg: color(0x1d4ed8),
+            diff_blank: rgba(0x000000, 0.03),
         }
     }
 }

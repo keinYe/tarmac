@@ -32,7 +32,8 @@ pub const MAIN_WINDOW_SPEC: WindowSizeSpec = WindowSizeSpec {
 };
 
 pub const GIT_WINDOW_SPEC: WindowSizeSpec = WindowSizeSpec {
-    preferred_w: 960.0,
+    // The commit list plus a diff area wide enough for two columns.
+    preferred_w: 1280.0,
     preferred_h: 640.0,
     min_w: 640.0,
     min_h: 420.0,
@@ -418,12 +419,12 @@ mod tests {
 
     #[test]
     fn window_bounds_adapt_to_large_high_dpi_and_small_displays() {
-        // Large 2560x1400 visible display keeps preferred sizes comfortably smaller than main.
+        // A large 2560x1400 visible display keeps the preferred sizes.
         let main = fit_window_to_display((0.0, 0.0), (2560.0, 1400.0), MAIN_WINDOW_SPEC, 0);
         let git = fit_window_to_display((0.0, 0.0), (2560.0, 1400.0), GIT_WINDOW_SPEC, 0);
         let files = fit_window_to_display((0.0, 0.0), (2560.0, 1400.0), FILE_WINDOW_SPEC, 0);
         assert_eq!((main.width, main.height), (1200.0, 760.0));
-        assert_eq!((git.width, git.height), (960.0, 640.0));
+        assert_eq!((git.width, git.height), (1280.0, 640.0));
         assert_eq!((files.width, files.height), (900.0, 620.0));
 
         // 1920x1080 @ 150% DPI scaling -> ~1280x680 visible work area: must shrink below taskbar!

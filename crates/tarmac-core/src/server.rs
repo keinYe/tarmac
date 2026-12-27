@@ -31,6 +31,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
 
 use crate::history::{HistoryStore, SyncMode};
+use crate::hook_failures;
 use crate::http::ReqwestHttpClient;
 use crate::log::DaemonLog;
 use crate::peer::PeerHandle;
@@ -472,12 +473,22 @@ impl Daemon {
                 continue;
             }
             // Share one OS process-table snapshot across every session in this tick.
-            let table = tokio::task::spawn_blocking(ProcessTable::snapshot)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(Arc::new);
+            let failure_dir = self.data_dir.join("hook-failures");
+            let (table, failures) = tokio::task::spawn_blocking(move || {
+                (
+                    ProcessTable::snapshot().ok().map(Arc::new),
+                    hook_failures::take(&failure_dir),
+                )
+            })
+            .await
+            .unwrap_or_default();
             for session in live_sessions {
+                if let Some(failure) = failures.iter().find(|failure| {
+                    failure.session_id == session.session_id
+                        && failure.instance_id == session.instance_id
+                }) {
+                    session.hook_failed(&failure.reason);
+                }
                 session.probe(table.clone()).await;
             }
         }

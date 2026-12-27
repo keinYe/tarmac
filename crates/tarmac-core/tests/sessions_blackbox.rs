@@ -568,6 +568,15 @@ async fn hook_dedup_mark_read_across_restart_preview_cap_failures_and_corrupt_jo
         }
     })
     .await;
+    assert!(!fail_marker.exists(), "a marker is read once");
+
+    // The error stays on the session without rewriting the registry at every probe.
+    let registry = data_dir.join("registry.json");
+    let written = || fs::metadata(&registry).unwrap().modified().unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = written();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(written(), settled);
 
     client
         .request(

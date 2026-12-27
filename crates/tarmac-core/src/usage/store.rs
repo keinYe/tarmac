@@ -5,10 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 use tarmac_agents::usage::history::{
     ConversationKey, HistoryBatch, HistoryCheckpoint, HistorySource, RecordKey, RecordTime,
-    UsageCounts, UsageRecord,
+    UsageCounts, UsageDetails, UsageRecord,
 };
 use tarmac_proto::Provider;
 use tarmac_sys::files;
@@ -17,10 +18,12 @@ use super::{ProjectFilter, StoredUsage, UsageDate, UsageFilter};
 
 pub(super) const FILE_NAME: &str = "usage.sqlite3";
 const APPLICATION_ID: i64 = 0x5441_5255;
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
+/// The version 1 database, kept as it was before its upgrade.
+const BACKUP_NAME: &str = "usage.sqlite3.v1.bak";
 const BUSY_WAIT: Duration = Duration::from_millis(200);
 
-const SCHEMA: &str = "
+const SCHEMA_V1: &str = "
     CREATE TABLE conversations (
         id INTEGER PRIMARY KEY,
         provider TEXT NOT NULL CHECK (provider IN ('claude', 'codex', 'kimi', 'agy')),
@@ -55,6 +58,18 @@ const SCHEMA: &str = "
     CREATE INDEX progress_pending ON progress (conversation_id) WHERE pending = 1;
 ";
 
+/// A new database runs both steps, so it cannot differ from an upgraded one. Conversations
+/// already collected by then have their logs reread for the new columns.
+const UPGRADE_V2: &str = "
+    ALTER TABLE records ADD COLUMN model TEXT;
+    ALTER TABLE records ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0
+        CHECK (cache_write_1h_tokens BETWEEN 0 AND cache_write_tokens);
+    ALTER TABLE records ADD COLUMN fast INTEGER NOT NULL DEFAULT 0 CHECK (fast IN (0, 1));
+    ALTER TABLE progress ADD COLUMN details_pending INTEGER NOT NULL DEFAULT 0
+        CHECK (details_pending IN (0, 1));
+    UPDATE progress SET details_pending = 1;
+";
+
 pub(super) struct UsageStore(Connection);
 
 impl UsageStore {
@@ -68,7 +83,7 @@ impl UsageStore {
             }
             Some(0) => true,
             Some(_) => {
-                validate(&open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)?;
+                known_version(&open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)?;
                 false
             }
             None => {
@@ -92,7 +107,8 @@ impl UsageStore {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(db_error)?;
-                transaction.execute_batch(SCHEMA).map_err(db_error)?;
+                transaction.execute_batch(SCHEMA_V1).map_err(db_error)?;
+                transaction.execute_batch(UPGRADE_V2).map_err(db_error)?;
                 transaction
                     .pragma_update(None, "application_id", APPLICATION_ID)
                     .map_err(db_error)?;
@@ -104,20 +120,21 @@ impl UsageStore {
                     .map_err(file_error)?;
             }
         }
-        validate(&connection)?;
-        let integrity: String = connection
-            .pragma_query_value(None, "quick_check", |row| row.get(0))
-            .map_err(db_error)?;
-        if integrity != "ok" {
-            return Err("用量数据库完整性检查失败".to_owned());
+        let version = known_version(&connection)?;
+        check_integrity(&connection)?;
+        if version < VERSION {
+            back_up(&connection, path)?;
+            upgrade(&mut connection)?;
         }
+        validate(&connection)?;
         // Verify the expected tables/columns even if a foreign database carries our header.
         connection
             .prepare(
                 "SELECT c.id, c.provider, c.source_namespace, c.native_id, c.has_rollout,
                         r.record_key, r.partial, r.timestamp_ms, r.time_kind, r.project_path,
                         r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens,
-                        p.source, p.pending, p.checkpoint
+                        r.model, r.cache_write_1h_tokens, r.fast,
+                        p.source, p.pending, p.checkpoint, p.details_pending
                  FROM conversations c JOIN records r ON r.conversation_id = c.id
                  JOIN progress p ON p.conversation_id = c.id LIMIT 0",
             )
@@ -135,13 +152,22 @@ impl UsageStore {
     }
 
     pub(super) fn pending_sources(&self) -> Result<Vec<HistorySource>, String> {
+        self.sources("p.pending = 1")
+    }
+
+    /// Conversations collected before details were stored and not reread since.
+    pub(super) fn detail_sources(&self) -> Result<Vec<HistorySource>, String> {
+        self.sources("p.details_pending = 1")
+    }
+
+    fn sources(&self, condition: &str) -> Result<Vec<HistorySource>, String> {
         let mut statement = self
             .0
-            .prepare(
+            .prepare(&format!(
                 "SELECT p.source, c.provider, c.source_namespace, c.native_id
                  FROM progress p JOIN conversations c ON c.id = p.conversation_id
-                 WHERE p.pending = 1 ORDER BY p.conversation_id",
-            )
+                 WHERE {condition} ORDER BY p.conversation_id"
+            ))
             .map_err(db_error)?;
         let mut rows = statement.query([]).map_err(db_error)?;
         let mut sources = Vec::new();
@@ -259,6 +285,49 @@ impl UsageStore {
         Ok(())
     }
 
+    /// Fills in the details of records that are already stored. Only a record with the same key
+    /// and counts is the same request; nothing else about it, or the collection progress, changes.
+    pub(super) fn put_details(
+        &mut self,
+        key: &ConversationKey,
+        records: &[UsageRecord],
+        finished: bool,
+    ) -> Result<(), String> {
+        let transaction = self.0.transaction().map_err(db_error)?;
+        let id = conversation_id(&transaction, key)?;
+        for record in records {
+            transaction
+                .prepare_cached(
+                    "UPDATE records SET model = ?3, cache_write_1h_tokens = ?4, fast = ?5
+                     WHERE conversation_id = ?1 AND record_key = ?2
+                         AND input_tokens = ?6 AND output_tokens = ?7
+                         AND cache_read_tokens = ?8 AND cache_write_tokens = ?9",
+                )
+                .map_err(db_error)?
+                .execute(params![
+                    id,
+                    encode(&record.key)?,
+                    record.details.model,
+                    record.details.cache_write_1h as i64,
+                    record.details.fast,
+                    record.counts.input as i64,
+                    record.counts.output as i64,
+                    record.counts.cache_read as i64,
+                    record.counts.cache_write as i64,
+                ])
+                .map_err(db_error)?;
+        }
+        if finished {
+            transaction
+                .execute(
+                    "UPDATE progress SET details_pending = 0 WHERE conversation_id = ?1",
+                    [id],
+                )
+                .map_err(db_error)?;
+        }
+        transaction.commit().map_err(db_error)
+    }
+
     pub(super) fn commit_hooks(
         &mut self,
         records: &[(ConversationKey, UsageRecord)],
@@ -284,12 +353,16 @@ fn put_record(transaction: &Transaction<'_>, id: i64, record: &UsageRecord) -> R
     let revise = matches!(record.key, RecordKey::Message(_) | RecordKey::Step(_));
     transaction
         .prepare_cached(
-            "INSERT INTO records VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO records
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (conversation_id, record_key) DO UPDATE SET
                  input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
                  cache_read_tokens = excluded.cache_read_tokens,
-                 cache_write_tokens = excluded.cache_write_tokens
-             WHERE ?11",
+                 cache_write_tokens = excluded.cache_write_tokens,
+                 model = excluded.model,
+                 cache_write_1h_tokens = excluded.cache_write_1h_tokens,
+                 fast = excluded.fast
+             WHERE ?14",
         )
         .map_err(db_error)?
         .execute(params![
@@ -303,6 +376,9 @@ fn put_record(transaction: &Transaction<'_>, id: i64, record: &UsageRecord) -> R
             counts.output as i64,
             counts.cache_read as i64,
             counts.cache_write as i64,
+            record.details.model,
+            record.details.cache_write_1h as i64,
+            record.details.fast,
             revise,
         ])
         .map_err(db_error)?;
@@ -349,7 +425,8 @@ pub(super) fn visit(
     };
     let mut query = format!(
         "SELECT c.provider, r.project_path, r.time_kind, r.timestamp_ms, r.partial,
-                r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens
+                r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens,
+                r.model, r.cache_write_1h_tokens, r.fast
          FROM records r{index_hint} JOIN conversations c ON c.id = r.conversation_id
          WHERE (r.partial = 0 OR c.has_rollout = 0)"
     );
@@ -410,6 +487,11 @@ pub(super) fn visit(
             time,
             partial: row.get(4).map_err(db_error)?,
             counts,
+            details: UsageDetails {
+                model: row.get(9).map_err(db_error)?,
+                cache_write_1h: read_count(row, 10)?,
+                fast: row.get(11).map_err(db_error)?,
+            },
         });
     }
     Ok(())
@@ -495,15 +577,96 @@ fn identity(connection: &Connection) -> Result<(i64, i64), String> {
     Ok((id.map_err(db_error)?, version.map_err(db_error)?))
 }
 
-fn validate(connection: &Connection) -> Result<(), String> {
+/// The version of a database this daemon can read, or upgrade and then read.
+fn known_version(connection: &Connection) -> Result<i64, String> {
     let (id, version) = identity(connection)?;
     if id != APPLICATION_ID {
         return Err("文件不是 Tarmac 用量数据库".to_owned());
     }
-    if version != VERSION {
+    if !(1..=VERSION).contains(&version) {
         return Err(format!("不支持的用量数据库版本 {version}"));
     }
+    Ok(version)
+}
+
+fn validate(connection: &Connection) -> Result<(), String> {
+    match known_version(connection)? {
+        VERSION => Ok(()),
+        version => Err(format!("不支持的用量数据库版本 {version}")),
+    }
+}
+
+fn check_integrity(connection: &Connection) -> Result<(), String> {
+    let integrity: String = connection
+        .pragma_query_value(None, "quick_check", |row| row.get(0))
+        .map_err(db_error)?;
+    if integrity != "ok" {
+        return Err("用量数据库完整性检查失败".to_owned());
+    }
     Ok(())
+}
+
+/// Keeps a readable copy of the version 1 database beside it. An existing copy is never
+/// replaced; one that cannot be read stops the upgrade.
+fn back_up(connection: &Connection, path: &Path) -> Result<(), String> {
+    let backup = path.with_file_name(BACKUP_NAME);
+    if check_file(&backup)?.is_some() {
+        return check_backup(&backup);
+    }
+    // Only a finished copy gets the final name, so an interrupted one is never taken for it.
+    let partial = path.with_file_name(format!("{BACKUP_NAME}.partial"));
+    if check_file(&partial)?.is_some() {
+        fs::remove_file(&partial).map_err(file_error)?;
+    }
+    files::create_new_private(&partial).map_err(file_error)?;
+    let copied = copy_database(connection, &partial).and_then(|()| {
+        fs::rename(&partial, &backup).map_err(file_error)?;
+        files::sync_directory(path.parent().expect("database is in the data directory"))
+            .map_err(file_error)
+    });
+    if copied.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    copied
+}
+
+fn copy_database(connection: &Connection, target: &Path) -> Result<(), String> {
+    let mut copy = open(target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // One step copies everything, or reports a lock for the worker's next attempt.
+    let step = Backup::new(connection, &mut copy)
+        .and_then(|backup| backup.step(-1))
+        .map_err(db_error)?;
+    if step != StepResult::Done {
+        return Err("用量数据库正被占用，暂时无法备份".to_owned());
+    }
+    // The copy inherits WAL mode. Make it a single file that needs no companions.
+    copy.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+        .map_err(db_error)?;
+    copy.close().map_err(|(_, error)| db_error(error))?;
+    check_backup(target)?;
+    files::sync_file(target).map_err(file_error)
+}
+
+fn check_backup(path: &Path) -> Result<(), String> {
+    let readable = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|copy| {
+        check_integrity(&copy)?;
+        known_version(&copy)
+    });
+    match readable {
+        Ok(1) => Ok(()),
+        _ => Err(format!("用量数据库升级前的备份 {BACKUP_NAME} 无法使用")),
+    }
+}
+
+fn upgrade(connection: &mut Connection) -> Result<(), String> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    transaction.execute_batch(UPGRADE_V2).map_err(db_error)?;
+    transaction
+        .pragma_update(None, "user_version", VERSION)
+        .map_err(db_error)?;
+    transaction.commit().map_err(db_error)
 }
 
 fn check_sidecars(path: &Path) -> Result<bool, String> {

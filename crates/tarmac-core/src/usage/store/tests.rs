@@ -94,6 +94,7 @@ fn record(key: RecordKey, input: u64, time: RecordTime, project: Option<&str>) -
         },
         time,
         project_path: project.map(str::to_owned),
+        details: UsageDetails::default(),
     }
 }
 
@@ -308,4 +309,283 @@ fn leaves_corrupt_and_unsupported_files_untouched() {
     assert!(UsageStore::open(&path).is_err());
     assert!(!path.exists());
     assert_eq!(fs::read(wal).unwrap(), b"orphan fixture");
+}
+
+/// A database as version 1 daemons left it: one collected conversation and one still pending.
+fn version_1(path: &Path) -> (HistorySource, HistorySource) {
+    files::create_new_private(path).unwrap();
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute_batch(SCHEMA_V1).unwrap();
+    db.pragma_update(None, "application_id", APPLICATION_ID)
+        .unwrap();
+    db.pragma_update(None, "user_version", 1).unwrap();
+    db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+        .unwrap();
+    let dir = path.parent().unwrap();
+    let sources = (
+        source(dir, Provider::Claude, 1),
+        source(dir, Provider::Codex, 2),
+    );
+    for (id, source, pending) in [(1, &sources.0, false), (2, &sources.1, true)] {
+        let key = &source.conversation;
+        db.execute(
+            "INSERT INTO conversations VALUES (?1, ?2, ?3, ?4, 0)",
+            params![
+                id,
+                provider_name(key.provider),
+                &key.source_namespace[..],
+                key.native_id
+            ],
+        )
+        .unwrap();
+        let checkpoint = batch(source, 40, Vec::new()).checkpoint.unwrap();
+        db.execute(
+            "INSERT INTO progress VALUES (?1, ?2, ?3, ?4)",
+            params![
+                id,
+                encode(source).unwrap(),
+                pending,
+                encode(&checkpoint).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    for (id, key, at, input) in [
+        (1, RecordKey::Message("a".into()), Some(10), 100),
+        (1, RecordKey::Message("b".into()), None, 200),
+        (2, RecordKey::StreamOffset(5), Some(30), 300),
+    ] {
+        db.execute(
+            "INSERT INTO records VALUES (?1, ?2, 0, ?3, ?4, '/p', ?5, 2, 1, 4)",
+            params![
+                id,
+                encode(&key).unwrap(),
+                at,
+                i64::from(at.is_some()),
+                input
+            ],
+        )
+        .unwrap();
+    }
+    sources
+}
+
+/// Everything a version 1 daemon stored, in a fixed order.
+fn version_1_columns(path: &Path) -> Vec<String> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut rows = Vec::new();
+    for query in [
+        "SELECT json_array(conversation_id, record_key, partial, timestamp_ms, time_kind,
+             project_path, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+         FROM records ORDER BY 1",
+        "SELECT json_array(conversation_id, source, pending, checkpoint) FROM progress ORDER BY 1",
+        "SELECT json_array(id, provider, hex(source_namespace), native_id, has_rollout)
+         FROM conversations ORDER BY 1",
+    ] {
+        let mut statement = db.prepare(query).unwrap();
+        rows.extend(
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap),
+        );
+    }
+    rows
+}
+
+fn stored_version(path: &Path) -> i64 {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    identity(&db).unwrap().1
+}
+
+#[test]
+fn upgrading_keeps_a_readable_backup_and_every_stored_value() {
+    let (_dir, path) = database();
+    let (collected, pending) = version_1(&path);
+    let before = version_1_columns(&path);
+    assert_eq!(before.len(), 7);
+    // An earlier attempt that died while copying.
+    let partial = path.with_file_name("usage.sqlite3.v1.bak.partial");
+    files::create_new_private(&partial).unwrap();
+
+    let upgraded = UsageStore::open(&path).unwrap();
+    assert_eq!(identity(&upgraded.0).unwrap(), (APPLICATION_ID, 2));
+    assert_eq!(
+        upgraded.pending_sources().unwrap(),
+        std::slice::from_ref(&pending)
+    );
+    assert_eq!(upgraded.detail_sources().unwrap(), [collected, pending]);
+    drop(upgraded);
+    assert_eq!(version_1_columns(&path), before);
+    assert!(
+        rows(&path, UsageFilter::default())
+            .iter()
+            .all(|row| row.details == UsageDetails::default())
+    );
+
+    let backup = path.with_file_name(BACKUP_NAME);
+    assert_eq!(stored_version(&backup), 1);
+    assert_eq!(version_1_columns(&backup), before);
+    assert!(files::private_mode(&fs::metadata(&backup).unwrap()));
+    assert!(!partial.exists());
+    for sidecar in ["-wal", "-shm", "-journal"] {
+        assert!(
+            !path
+                .with_file_name(format!("{BACKUP_NAME}{sidecar}"))
+                .exists()
+        );
+    }
+
+    let bytes = fs::read(&backup).unwrap();
+    drop(UsageStore::open(&path).unwrap());
+    assert_eq!(fs::read(&backup).unwrap(), bytes);
+
+    // A new database has the same schema and nothing to reread.
+    let (_other, fresh) = database();
+    let created = UsageStore::open(&fresh).unwrap();
+    assert!(created.detail_sources().unwrap().is_empty());
+    let schema = |path: &Path| -> Vec<String> {
+        let db = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut statement = db
+            .prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(schema(&fresh), schema(&path));
+    assert!(!fresh.with_file_name(BACKUP_NAME).exists());
+}
+
+#[test]
+fn a_failed_backup_or_upgrade_leaves_version_1_in_place() {
+    // An unusable file already holds the backup's name.
+    let (_dir, path) = database();
+    version_1(&path);
+    let before = version_1_columns(&path);
+    let backup = path.with_file_name(BACKUP_NAME);
+    use std::io::Write;
+    files::create_new_private(&backup)
+        .unwrap()
+        .write_all(b"someone else's file")
+        .unwrap();
+    assert!(UsageStore::open(&path).err().unwrap().contains(BACKUP_NAME));
+    assert_eq!(fs::read(&backup).unwrap(), b"someone else's file");
+    assert_eq!(stored_version(&path), 1);
+    assert_eq!(version_1_columns(&path), before);
+
+    // The last statement of the upgrade fails after the others ran.
+    let (_dir, path) = database();
+    version_1(&path);
+    let before = version_1_columns(&path);
+    let db = open(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE ON progress
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    assert!(UsageStore::open(&path).is_err());
+    assert_eq!(stored_version(&path), 1);
+    assert_eq!(version_1_columns(&path), before);
+    assert!(db.prepare("SELECT model FROM records").is_err());
+
+    // The kept backup serves the next attempt, which waits for other writers.
+    let backup = path.with_file_name(BACKUP_NAME);
+    let copied = fs::read(&backup).unwrap();
+    db.execute_batch("DROP TRIGGER interrupt; BEGIN IMMEDIATE")
+        .unwrap();
+    assert!(UsageStore::open(&path).is_err());
+    assert_eq!(stored_version(&path), 1);
+    db.execute_batch("ROLLBACK").unwrap();
+    drop(db);
+    drop(UsageStore::open(&path).unwrap());
+    assert_eq!(stored_version(&path), 2);
+    assert_eq!(version_1_columns(&path), before);
+    assert_eq!(fs::read(&backup).unwrap(), copied);
+}
+
+#[test]
+fn rereading_fills_details_of_matching_records_only_and_can_be_repeated() {
+    let (_dir, path) = database();
+    let (collected, pending) = version_1(&path);
+    let mut db = UsageStore::open(&path).unwrap();
+    let before = version_1_columns(&path);
+    let found = |key: &str, input: u64, model: &str| UsageRecord {
+        counts: UsageCounts {
+            input,
+            output: 2,
+            cache_read: 1,
+            cache_write: 4,
+        },
+        // A reread may see other dates and projects; the stored ones stay.
+        time: RecordTime::Event(99),
+        project_path: Some("/other".into()),
+        details: UsageDetails {
+            model: Some(model.into()),
+            cache_write_1h: 3,
+            fast: true,
+        },
+        ..record(RecordKey::Message(key.into()), 0, RecordTime::Unknown, None)
+    };
+    let records = [
+        found("a", 90, "an-earlier-revision"),
+        found("a", 100, "model-a"),
+        found("b", 201, "other-counts"),
+        found("missing", 100, "not-collected"),
+    ];
+    let key = &collected.conversation;
+    db.put_details(key, &records, false).unwrap();
+    assert_eq!(
+        db.detail_sources().unwrap(),
+        [collected.clone(), pending.clone()],
+        "an interrupted reread starts over"
+    );
+    db.put_details(key, &records, true).unwrap();
+    assert_eq!(db.detail_sources().unwrap(), std::slice::from_ref(&pending));
+    drop(db);
+
+    assert_eq!(version_1_columns(&path), before);
+    let details: Vec<_> = rows(&path, UsageFilter::default())
+        .into_iter()
+        .map(|row| (row.counts.input, row.details))
+        .collect();
+    assert_eq!(details.len(), 3);
+    for (input, details) in details {
+        let expected = match input {
+            100 => records[1].details.clone(),
+            _ => UsageDetails::default(),
+        };
+        assert_eq!(details, expected, "{input}");
+    }
+}
+
+#[test]
+fn a_revised_message_takes_the_details_of_its_latest_row() {
+    let (dir, path) = database();
+    let source = source(dir.path(), Provider::Claude, 1);
+    let mut db = UsageStore::open(&path).unwrap();
+    db.register(&source).unwrap();
+    let revision = |input, cache_write, model: &str| {
+        let mut record = record(
+            RecordKey::Message("m".into()),
+            input,
+            RecordTime::Unknown,
+            None,
+        );
+        record.counts.cache_write = cache_write;
+        record.details = UsageDetails {
+            model: Some(model.into()),
+            cache_write_1h: cache_write,
+            fast: false,
+        };
+        record
+    };
+    let records = vec![revision(10, 5, "first"), revision(9, 2, "second")];
+    db.commit_batch(&source.conversation, &batch(&source, 20, records), true)
+        .unwrap();
+    let stored = rows(&path, UsageFilter::default());
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].details, revision(9, 2, "second").details);
 }

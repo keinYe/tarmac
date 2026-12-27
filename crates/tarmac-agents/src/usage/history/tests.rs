@@ -345,7 +345,7 @@ fn verified_hook_records_share_the_rollout_namespace_and_are_excluded_once_it_is
         hook_pid: None,
         hook_started_at: Some(LIVE_MS as u64 - 1),
         payload:
-            json!({"session_id":CODEX_ID, "hook_event_name":"PostModelRequest", "token_usage":{
+            json!({"session_id":CODEX_ID, "hook_event_name":"PostModelRequest", "model":"gpt-6.2-sol", "token_usage":{
                 "input_tokens":100, "output_tokens":20, "cached_input_tokens":80
             }})
             .as_object()
@@ -361,6 +361,7 @@ fn verified_hook_records_share_the_rollout_namespace_and_are_excluded_once_it_is
     assert_eq!(record.key, RecordKey::CodexHook("request-1".into()));
     assert_eq!(record.time, RecordTime::Observed(LIVE_MS - 1));
     assert_eq!(record.counts, counts(100, 20, 80, 0));
+    assert_eq!(record.details.model.as_deref(), Some("gpt-6.2-sol"));
     assert!(record.included(false));
     assert!(!record.included(true));
     let mut nested = event.clone();
@@ -446,6 +447,58 @@ fn damaged_rows_leave_a_durable_gap_and_later_records_are_collected() {
     assert!(batch.checkpoint.unwrap().has_gap);
 }
 
+/// Polls to the end of the log and returns the records with every checkpoint on the way.
+fn drain(
+    source: &HistorySource,
+    checkpoint: Option<HistoryCheckpoint>,
+) -> Result<(Vec<UsageRecord>, Vec<HistoryCheckpoint>), UsageError> {
+    let mut reader = source.open(checkpoint).unwrap();
+    let (mut records, mut checkpoints) = (Vec::new(), Vec::new());
+    loop {
+        let batch = reader.poll(LIVE_MS, None)?;
+        records.extend(batch.records);
+        checkpoints.extend(batch.checkpoint);
+        if batch.caught_up {
+            return Ok((records, checkpoints));
+        }
+    }
+}
+
+#[test]
+fn an_overlong_row_is_passed_without_a_gap_and_stays_part_of_the_verified_prefix() {
+    let root = temp_dir();
+    let (source, file) = source(root.path(), Provider::Kimi, "run", KIMI_FIXTURE);
+    let before = drain(&source, None).unwrap().0.len();
+    let long = json!({"type": "tool.output", "text": "x".repeat(9 * 1024 * 1024)});
+    append(&file, format!("{long}\n").as_bytes());
+
+    let (records, checkpoints) = drain(&source, None).unwrap();
+    assert_eq!(records.len(), before);
+    assert!(checkpoints.len() > 1, "the row spans several batches");
+    let last = checkpoints.last().unwrap().clone();
+    assert_eq!(last.end, fs::metadata(&file).unwrap().len());
+    assert!(!last.has_gap);
+
+    // Rows after it are collected, from the start as well as from any checkpoint on the way.
+    let usage = KIMI_FIXTURE
+        .lines()
+        .find(|line| line.contains("usage.record"))
+        .unwrap();
+    append(&file, format!("{usage}\n").as_bytes());
+    assert_eq!(drain(&source, None).unwrap().0.len(), before + 1);
+    for checkpoint in checkpoints {
+        assert_eq!(drain(&source, Some(checkpoint)).unwrap().0.len(), 1);
+    }
+
+    // A change inside the skipped row is noticed.
+    let changed = fs::read_to_string(&file).unwrap().replacen("xxx", "xyx", 1);
+    fs::write(&file, changed).unwrap();
+    assert!(matches!(
+        drain(&source, Some(last)),
+        Err(UsageError::Invalid(_))
+    ));
+}
+
 #[test]
 fn codex_does_not_assign_an_unverified_baseline_or_gap_to_the_current_project() {
     let dir = temp_dir();
@@ -480,4 +533,192 @@ fn codex_does_not_assign_an_unverified_baseline_or_gap_to_the_current_project() 
     }
     assert_eq!(batch.records[2].counts.input, 10);
     assert_eq!(batch.records[2].project_path.as_deref(), project.to_str());
+}
+
+#[test]
+fn kimi_backlog_is_dated_by_its_own_record_time() {
+    let dir = temp_dir();
+    let row = |time: serde_json::Value| {
+        format!(
+            "{}\n",
+            json!({"type":"usage.record", "time":time, "usage":{"inputOther":10,"output":2}})
+        )
+    };
+    let text = [
+        row(json!(LIVE_MS)),
+        // Seconds, text and missing values are not epoch milliseconds.
+        row(json!(LIVE_MS / 1000)),
+        row(json!("2026-11-15T01:00:00Z")),
+        KIMI_FIXTURE.lines().last().unwrap().to_owned() + "\n",
+    ]
+    .concat();
+    let (source, _) = source(dir.path(), Provider::Kimi, "1", &text);
+    let batch = source.open(None).unwrap().poll(LIVE_MS + 9, None).unwrap();
+    let times: Vec<_> = batch.records.iter().map(|record| record.time).collect();
+    assert_eq!(
+        times,
+        [
+            RecordTime::Event(LIVE_MS),
+            RecordTime::Unknown,
+            RecordTime::Unknown,
+            RecordTime::Unknown
+        ]
+    );
+}
+
+fn models(records: &[UsageRecord]) -> Vec<Option<&str>> {
+    records
+        .iter()
+        .map(|record| record.details.model.as_deref())
+        .collect()
+}
+
+fn read_all(source: &HistorySource) -> Vec<UsageRecord> {
+    source
+        .open(None)
+        .unwrap()
+        .poll(LIVE_MS, None)
+        .unwrap()
+        .records
+}
+
+#[test]
+fn the_shared_fixtures_name_only_the_models_their_rows_state() {
+    let dir = temp_dir();
+    for (provider, fixture, expected) in [
+        (Provider::Claude, CLAUDE_FIXTURE, None),
+        (Provider::Codex, CODEX_FIXTURE, None),
+        (Provider::Kimi, KIMI_FIXTURE, Some("kimi-code/k3")),
+        (Provider::Agy, AGY_FIXTURE, Some("gemini-3.8-flash")),
+    ] {
+        let (source, _) = source(dir.path(), provider, "1", fixture);
+        let records = read_all(&source);
+        assert!(!records.is_empty());
+        assert!(models(&records).iter().all(|model| *model == expected));
+    }
+}
+
+#[test]
+fn claude_details_carry_the_model_cache_lifetime_and_speed() {
+    let dir = temp_dir();
+    let row = |id: &str, model: serde_json::Value, extra: serde_json::Value| {
+        let mut usage = json!({
+            "input_tokens":10, "cache_creation_input_tokens":100, "output_tokens":2
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            usage[key] = value.clone();
+        }
+        let message = json!({"id":id, "model":model, "usage":usage});
+        format!(
+            "{}\n",
+            json!({"type":"assistant", "sessionId":CLAUDE_ID, "message":message})
+        )
+    };
+    let hour =
+        |tokens: u64| json!({"ephemeral_5m_input_tokens":0, "ephemeral_1h_input_tokens":tokens});
+    let text = [
+        row(
+            "a",
+            json!(" claude-opus-5-6 "),
+            json!({"speed":"fast", "cache_creation":hour(60)}),
+        ),
+        row("b", json!("claude-opus-5-6"), json!({"speed":"standard"})),
+        // More than was written at all says nothing about the split.
+        row(
+            "c",
+            json!("<synthetic>"),
+            json!({"cache_creation":hour(101)}),
+        ),
+        row("d", json!("x".repeat(129)), json!({})),
+        row("e", json!("a\nb"), json!({})),
+        row("f", json!(7), json!({})),
+    ]
+    .concat();
+    let (source, _) = source(dir.path(), Provider::Claude, "1", &text);
+    let records = read_all(&source);
+    assert_eq!(
+        records[0].details,
+        UsageDetails {
+            model: Some("claude-opus-5-6".into()),
+            cache_write_1h: 60,
+            fast: true,
+        }
+    );
+    assert_eq!(
+        records[1].details,
+        UsageDetails {
+            model: Some("claude-opus-5-6".into()),
+            ..UsageDetails::default()
+        }
+    );
+    assert_eq!(records.len(), 6);
+    for record in &records[2..] {
+        assert_eq!(record.details, UsageDetails::default());
+    }
+}
+
+#[test]
+fn codex_usage_takes_the_latest_turn_model_across_a_resume() {
+    let dir = temp_dir();
+    let at = |second: u32| format!("2026-11-15T01:00:{second:02}Z");
+    let meta = json!({"type":"session_meta", "timestamp":at(0), "payload":{"id":CODEX_ID}});
+    let turn =
+        |model: &str| json!({"type":"turn_context", "payload":{"cwd":"/project", "model":model}});
+    let sample = |input: u64, second: u32| {
+        let total = json!({"input_tokens":input, "output_tokens":1});
+        let info = json!({"total_token_usage":total, "last_token_usage":total});
+        json!({"type":"event_msg", "timestamp":at(second), "payload":{"type":"token_count", "info":info}})
+    };
+    let lines = |rows: &[serde_json::Value]| {
+        rows.iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>()
+    };
+    let text = lines(&[
+        meta.clone(),
+        turn("gpt-6.2-sol"),
+        sample(10, 1),
+        turn("gpt-6-luna"),
+        sample(30, 2),
+    ]);
+    let (source, file) = source(dir.path(), Provider::Codex, "1", &text);
+    let first = source.open(None).unwrap().poll(LIVE_MS, None).unwrap();
+    assert_eq!(
+        models(&first.records),
+        [Some("gpt-6.2-sol"), Some("gpt-6-luna")]
+    );
+
+    // The model precedes the checkpoint; reopening replays that prefix and recovers it.
+    append(&file, lines(&[sample(60, 3)]).as_bytes());
+    let resumed = source
+        .open(first.checkpoint)
+        .unwrap()
+        .poll(LIVE_MS, None)
+        .unwrap();
+    assert_eq!(models(&resumed.records), [Some("gpt-6-luna")]);
+
+    // A damaged line may have changed the model, and the next delta may span both.
+    append(
+        &file,
+        format!(
+            "not-json\n{}",
+            lines(&[
+                sample(70, 4),
+                sample(80, 5),
+                turn("gpt-6.2-sol"),
+                sample(90, 6)
+            ])
+        )
+        .as_bytes(),
+    );
+    assert_eq!(
+        models(&read_all(&source))[2..],
+        [Some("gpt-6-luna"), None, None, Some("gpt-6.2-sol")]
+    );
+
+    // A first total that is not the first request covers earlier, unseen ones.
+    let mut baseline = sample(500, 1);
+    baseline["payload"]["info"]["last_token_usage"]["input_tokens"] = json!(20);
+    fs::write(&file, lines(&[meta, turn("gpt-6.2-sol"), baseline])).unwrap();
+    assert_eq!(models(&read_all(&source)), [None]);
 }

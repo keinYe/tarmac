@@ -5,16 +5,14 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{
-    Action, AppContext, Context, Entity, FocusHandle, ScrollHandle, UniformListScrollHandle,
-    Window, point, px,
-};
+use gpui::{Action, AppContext, Context, Entity, FocusHandle, ScrollHandle, Window, point, px};
 use gpui_component::input::{EditorState, InputEvent, InputState, Position, RopeExt};
 use tarmac_proto::{CreateKind, FS_EDIT_MAX_BYTES};
 
 use super::search::{self, Ranked};
 use super::{FileBrowser, IndexState, ProjectKey, TabContent, TabMode, editor};
 use crate::app::TarmacAppView;
+use crate::widgets::diff::DiffPane;
 
 /// Up to this size an edit is compared with the disk text, so undoing all edits is clean.
 const CLEAN_CHECK_MAX_BYTES: u64 = 1024 * 1024;
@@ -157,8 +155,8 @@ pub struct FilesUi {
     pub tree_focus: HashMap<ProjectKey, FocusHandle>,
     /// The last insert per project: session id and label, shown with "switch to" until closed.
     pub insert_notice: HashMap<ProjectKey, (String, String)>,
-    /// Per-project Git diff view's list scroll handle and last hunk index.
-    pub diff_scroll: HashMap<ProjectKey, UniformListScrollHandle>,
+    /// Per-project diff area and last hunk index.
+    pub diff_panes: HashMap<ProjectKey, DiffPane>,
     pub diff_hunk: HashMap<ProjectKey, usize>,
 }
 
@@ -175,8 +173,8 @@ impl FilesUi {
         self.tabs_scroll.get(key).cloned().unwrap_or_default()
     }
 
-    pub fn diff_scroll_for(&self, key: &ProjectKey) -> UniformListScrollHandle {
-        self.diff_scroll.get(key).cloned().unwrap_or_default()
+    pub fn diff_pane_for(&self, key: &ProjectKey) -> DiffPane {
+        self.diff_panes.get(key).cloned().unwrap_or_default()
     }
 
     pub fn search_input_for(&self, key: &ProjectKey) -> Option<&Entity<InputState>> {
@@ -242,7 +240,7 @@ impl FilesUi {
             .entry(key.clone())
             .or_insert_with(|| cx.focus_handle());
         self.tabs_scroll.entry(key.clone()).or_default();
-        self.diff_scroll.entry(key.clone()).or_default();
+        self.diff_panes.entry(key.clone()).or_default();
 
         // Renamed files keep their editors (and unsaved edits) under the new path.
         for (rkey, from, to) in std::mem::take(&mut browser.renames) {
@@ -288,7 +286,7 @@ impl FilesUi {
             .retain(|k, _| browser.projects.contains_key(k));
         self.tabs_scroll
             .retain(|k, _| browser.projects.contains_key(k));
-        self.diff_scroll
+        self.diff_panes
             .retain(|k, _| browser.projects.contains_key(k));
         self.tree_focus
             .retain(|k, _| browser.projects.contains_key(k));

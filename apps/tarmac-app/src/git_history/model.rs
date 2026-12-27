@@ -47,8 +47,20 @@ pub struct ProjectGitHistory {
     pub state: GitLogState,
     pub selected_hash: Option<String>,
     pub details: HashMap<String, GitShowState>,
+    /// The only file shown on the right; `None` shows all of them.
     pub file_filter: Option<String>,
+    /// The commit list is shown.
+    pub list_open: bool,
+    /// The selected commit's files are listed under it.
+    pub files_open: bool,
+    /// All of them, not only the first `COMMIT_FILES_SHOWN`.
+    pub all_files: bool,
+    /// The whole commit message is shown.
+    pub body_open: bool,
 }
+
+/// Files listed under a commit before "show all".
+pub const COMMIT_FILES_SHOWN: usize = 10;
 
 impl ProjectGitHistory {
     pub fn new() -> Self {
@@ -64,12 +76,31 @@ impl ProjectGitHistory {
             selected_hash: None,
             details: HashMap::new(),
             file_filter: None,
+            list_open: true,
+            files_open: true,
+            all_files: false,
+            body_open: false,
         }
     }
 
     pub fn selected_detail(&self) -> Option<&GitShowState> {
         let hash = self.selected_hash.as_deref()?;
         self.details.get(hash)
+    }
+
+    /// How many files are listed under the selected commit.
+    pub fn listed_files(&self) -> usize {
+        match self.selected_detail() {
+            Some(GitShowState::Ready(detail)) if self.files_open => {
+                let limit = if self.all_files {
+                    usize::MAX
+                } else {
+                    COMMIT_FILES_SHOWN
+                };
+                detail.files.len().min(limit)
+            }
+            _ => 0,
+        }
     }
 
     fn rebuild_graph(&mut self) {
@@ -215,6 +246,18 @@ impl GitHistoryStore {
         );
     }
 
+    /// A click on a commit: selects it, or folds and unfolds the files of the selected one.
+    pub fn click_commit(&mut self, key: &ProjectKey, hash: String, supported: bool) {
+        if let Some(proj) = self.projects.get_mut(key)
+            && proj.selected_hash.as_deref() == Some(hash.as_str())
+            && matches!(proj.details.get(&hash), Some(GitShowState::Ready(_)))
+        {
+            proj.files_open = !proj.files_open;
+            return;
+        }
+        self.select_commit(key, hash, supported);
+    }
+
     pub fn select_commit(&mut self, key: &ProjectKey, hash: String, supported: bool) {
         let Some(proj) = self.projects.get_mut(key) else {
             return;
@@ -222,6 +265,9 @@ impl GitHistoryStore {
         if proj.selected_hash.as_deref() != Some(hash.as_str()) {
             proj.selected_hash = Some(hash.clone());
             proj.file_filter = None;
+            proj.files_open = true;
+            proj.all_files = false;
+            proj.body_open = false;
         }
         if !supported {
             return;
@@ -246,9 +292,10 @@ impl GitHistoryStore {
         );
     }
 
-    pub fn set_file_filter(&mut self, key: &ProjectKey, path: Option<String>) {
+    /// Changes how a project's window is shown: file filter, folded parts.
+    pub fn update_view(&mut self, key: &ProjectKey, change: impl FnOnce(&mut ProjectGitHistory)) {
         if let Some(proj) = self.projects.get_mut(key) {
-            proj.file_filter = path;
+            change(proj);
         }
     }
 
@@ -542,6 +589,61 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_second_click_folds_the_files_and_a_new_selection_starts_over() {
+        let mut store = GitHistoryStore::default();
+        let key = ProjectKey::new("local", "/home/me/app");
+        store.open(key.clone(), true);
+        let out = store.drain_outbox();
+        store.on_result(
+            out[0].ticket,
+            Ok(sample_log(&["aaaa1111", "bbbb2222"], None)),
+        );
+        let show = store.drain_outbox();
+        // Nothing to list, and nothing to fold, before the files are known.
+        store.click_commit(&key, "aaaa1111".to_owned(), true);
+        assert_eq!(store.get(&key).unwrap().listed_files(), 0);
+        assert!(store.get(&key).unwrap().files_open);
+
+        let mut detail: GitShowResult = serde_json::from_value(sample_show("aaaa1111")).unwrap();
+        let file = detail.files[0].clone();
+        detail.files = (0..12)
+            .map(|i| GitShowFile {
+                path: format!("src/f{i}.rs"),
+                ..file.clone()
+            })
+            .collect();
+        store.on_result(show[0].ticket, Ok(serde_json::to_value(detail).unwrap()));
+        assert_eq!(store.get(&key).unwrap().listed_files(), COMMIT_FILES_SHOWN);
+        store.update_view(&key, |proj| {
+            proj.all_files = true;
+            proj.body_open = true;
+            proj.file_filter = Some("src/f11.rs".to_owned());
+        });
+        assert_eq!(store.get(&key).unwrap().listed_files(), 12);
+
+        store.click_commit(&key, "aaaa1111".to_owned(), true);
+        let proj = store.get(&key).unwrap();
+        assert_eq!(proj.listed_files(), 0);
+        assert_eq!(proj.file_filter.as_deref(), Some("src/f11.rs"));
+        store.click_commit(&key, "aaaa1111".to_owned(), true);
+        assert_eq!(store.get(&key).unwrap().listed_files(), 12);
+        assert!(store.drain_outbox().is_empty());
+
+        store.click_commit(&key, "aaaa1111".to_owned(), true);
+        store.click_commit(&key, "bbbb2222".to_owned(), true);
+        let proj = store.get(&key).unwrap();
+        assert!(proj.files_open && !proj.all_files && !proj.body_open);
+        assert_eq!(proj.file_filter, None);
+
+        // A failed read is tried again by the next click instead of folding.
+        let show = store.drain_outbox();
+        store.on_result(show[0].ticket, Err(FileError::new("io", "x")));
+        store.click_commit(&key, "bbbb2222".to_owned(), true);
+        assert_eq!(store.drain_outbox().len(), 1);
+        assert!(store.get(&key).unwrap().files_open);
     }
 
     #[test]

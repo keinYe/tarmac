@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use tarmac_proto::{Activity, Provider, ReasoningEffort, SessionInfo};
 
+use crate::files::ProjectKey;
+use crate::files::changes::{ChangeCount, ChangeTracker};
 use crate::remote::config::{LOCAL_HOST, remote_id, split_id};
 use crate::remote::hosts::{HostState, HostView};
 use crate::state::AppState;
@@ -60,6 +62,11 @@ pub struct SidebarGroup {
     pub branch: String,
     pub collapsed: bool,
     pub sessions: Vec<SessionRow>,
+    pub changes: Option<ChangeCount>,
+    /// Main work tree of a linked Git worktree (section 15.10).
+    pub worktree_of: Option<String>,
+    /// Linked worktrees of this project, listed below its sessions.
+    pub worktrees: Vec<SidebarGroup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,12 +232,42 @@ fn last_input(info: &SessionInfo) -> String {
     String::new()
 }
 
+/// What the session's foreground agent is doing; nothing for a plain shell.
+pub fn agent_activity(info: &SessionInfo) -> Option<Activity> {
+    let provider = info.foreground.as_ref()?.provider?;
+    Some(match &info.agent {
+        Some(agent) if agent.provider == provider => agent.activity,
+        _ => Activity::Running,
+    })
+}
+
+/// Whether an agent stopped working between two reports of its session, exits included.
+pub fn turn_ended(before: Option<Activity>, after: Option<Activity>) -> bool {
+    let busy = |activity| {
+        matches!(
+            activity,
+            Some(Activity::Working | Activity::Permission | Activity::Running)
+        )
+    };
+    busy(before) && !busy(after)
+}
+
+/// The agent's own session id, usable with its resume command, or why there is none.
+pub fn resume_id(info: &SessionInfo) -> Result<String, &'static str> {
+    let Some(provider) = info.foreground.as_ref().and_then(|fg| fg.provider) else {
+        return Err("Shell 没有会话 ID");
+    };
+    info.agent
+        .as_ref()
+        .filter(|agent| agent.provider == provider)
+        .map(|agent| agent.agent_session_id.clone())
+        .filter(|id| !id.is_empty())
+        .ok_or("尚未取得")
+}
+
 pub fn session_row(info: &SessionInfo, active: bool) -> SessionRow {
     let provider = info.foreground.as_ref().and_then(|fg| fg.provider);
-    let activity = provider.map(|p| match &info.agent {
-        Some(agent) if agent.provider == p => agent.activity,
-        _ => Activity::Running,
-    });
+    let activity = agent_activity(info);
     let hint = activity == Some(Activity::Permission);
     let brand = match provider {
         Some(Provider::Claude) => Brand::Claude,
@@ -338,6 +375,30 @@ pub fn host_state_label(state: HostState) -> &'static str {
     }
 }
 
+/// Moves each worktree below its main project, when that is listed too. Groups keep their order.
+fn nest_worktrees(groups: Vec<SidebarGroup>) -> Vec<SidebarGroup> {
+    let paths: HashSet<String> = groups.iter().map(|group| group.path.clone()).collect();
+    let (nested, mut top): (Vec<_>, Vec<_>) = groups.into_iter().partition(|group| {
+        group
+            .worktree_of
+            .as_ref()
+            .is_some_and(|main| paths.contains(main))
+    });
+    for mut group in nested {
+        if !group.branch.is_empty() {
+            group.name = std::mem::take(&mut group.branch);
+        }
+        if let Some(main) = top
+            .iter_mut()
+            .find(|main| Some(&main.path) == group.worktree_of.as_ref())
+        {
+            main.worktrees.push(group);
+        }
+    }
+    top
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_host_section(
     host_view: Option<&HostView>,
     infos: &[SessionInfo],
@@ -345,6 +406,8 @@ fn build_host_section(
     branches: &HashMap<String, String>,
     projects: &[String],
     collapsed: &HashSet<String>,
+    changes: &ChangeTracker,
+    worktrees: &HashMap<ProjectKey, String>,
 ) -> HostSidebarSection {
     let (host_id, title, address, is_local, host_state, error) = match host_view {
         Some(view) => (
@@ -369,6 +432,9 @@ fn build_host_section(
     for group in &mut model.groups {
         let collapse_key = remote_id(&host_id, &group.path);
         group.collapsed = collapsed.contains(&collapse_key);
+        let project = ProjectKey::new(host_id.clone(), group.path.clone());
+        group.changes = changes.count(&project);
+        group.worktree_of = worktrees.get(&project).cloned();
         if disconnected {
             for row in &mut group.sessions {
                 row.unknown_state = true;
@@ -389,7 +455,7 @@ fn build_host_section(
         error,
         can_push,
         count: model.count,
-        groups: model.groups,
+        groups: nest_worktrees(model.groups),
         restorable: model.restorable,
         recent: model.recent,
     }
@@ -425,6 +491,8 @@ pub fn host_sections_model(state: &AppState) -> Vec<HostSidebarSection> {
             &host_branches,
             projects,
             &state.collapsed,
+            &state.files.changes,
+            &state.worktrees,
         ));
     }
 
@@ -441,6 +509,8 @@ pub fn host_sections_model(state: &AppState) -> Vec<HostSidebarSection> {
         &state.branches,
         &state.recent_projects,
         &state.collapsed,
+        &state.files.changes,
+        &state.worktrees,
     ));
     sections
 }
@@ -599,6 +669,9 @@ pub fn sidebar_model(
                     collapsed: collapsed.contains(&path),
                     path,
                     sessions: Vec::new(),
+                    changes: None,
+                    worktree_of: None,
+                    worktrees: Vec::new(),
                 });
                 idx
             }
@@ -828,6 +901,159 @@ mod tests {
         assert_eq!(sections[1].host_id, "local");
         assert!(sections[1].is_local);
         assert!(!sections[1].groups[0].sessions[0].unknown_state);
+    }
+
+    #[test]
+    fn worktrees_go_below_their_main_project_only_when_it_is_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(&tmp.path().join("tarmac-app/m0"), "/p".to_owned());
+        let session = |id: &str, cwd: &str| {
+            let mut info = sample_info();
+            info.session_id = id.to_owned();
+            info.cwd = cwd.to_owned();
+            info.foreground = None;
+            info
+        };
+        state.sessions = vec![
+            session("a", "/p/my-app-fix"),
+            session("b", "/p/my-app"),
+            session("c", "/p/other-fix"),
+            session("d", "/p/my-app-gone"),
+        ];
+        for (path, main, branch) in [
+            ("/p/my-app-fix", "/p/my-app", "fix/login"),
+            ("/p/my-app-gone", "/p/my-app", ""),
+            ("/p/other-fix", "/p/other", "fix/other"),
+        ] {
+            state.apply_directory_facts(
+                LOCAL_HOST,
+                vec![tarmac_proto::DirectoryFacts {
+                    path: path.to_owned(),
+                    exists: true,
+                    branch: branch.to_owned(),
+                    worktree_of: Some(main.to_owned()),
+                }],
+            );
+        }
+
+        let section = &host_sections_model(&state)[0];
+        assert_eq!(section.count, 4);
+        let top: Vec<&str> = section.groups.iter().map(|g| g.path.as_str()).collect();
+        assert_eq!(top, ["/p/my-app", "/p/other-fix"]);
+        assert_eq!(section.groups[1].name, "other-fix");
+        assert_eq!(section.groups[1].branch, "fix/other");
+        assert_eq!(section.groups[1].worktree_of.as_deref(), Some("/p/other"));
+        let nested: Vec<(&str, &str)> = section.groups[0]
+            .worktrees
+            .iter()
+            .map(|g| (g.name.as_str(), g.branch.as_str()))
+            .collect();
+        assert_eq!(nested, [("fix/login", ""), ("my-app-gone", "")]);
+
+        // The directory became an ordinary one.
+        state.apply_directory_facts(
+            LOCAL_HOST,
+            vec![tarmac_proto::DirectoryFacts {
+                path: "/p/my-app-fix".to_owned(),
+                exists: true,
+                branch: "main".to_owned(),
+                worktree_of: None,
+            }],
+        );
+        assert_eq!(host_sections_model(&state)[0].groups.len(), 3);
+    }
+
+    #[test]
+    fn a_turn_ends_when_an_agent_stops_being_busy() {
+        use Activity::{Exited, Idle, Permission, Running, Waiting, Working};
+        for (before, after) in [
+            (Some(Working), Some(Waiting)),
+            (Some(Permission), Some(Idle)),
+            (Some(Working), Some(Exited)),
+            (Some(Running), None),
+        ] {
+            assert!(turn_ended(before, after), "{before:?} -> {after:?}");
+        }
+        for (before, after) in [
+            (Some(Working), Some(Permission)),
+            (Some(Permission), Some(Working)),
+            (Some(Idle), Some(Working)),
+            (Some(Waiting), Some(Idle)),
+            (Some(Idle), None),
+            (None, None),
+        ] {
+            assert!(!turn_ended(before, after), "{before:?} -> {after:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_foreground_agents_own_session_id_can_be_copied() {
+        let mut info = sample_info();
+        info.foreground = None;
+        assert_eq!(resume_id(&info), Err("Shell 没有会话 ID"));
+        info.foreground = Some(tarmac_proto::Foreground {
+            pid: 1,
+            name: "claude".to_owned(),
+            cwd: "/p".to_owned(),
+            provider: Some(Provider::Claude),
+            profile: None,
+        });
+        info.agent = None;
+        assert_eq!(resume_id(&info), Err("尚未取得"));
+        let agent = |provider, id: &str| {
+            Some(tarmac_proto::AgentView {
+                provider,
+                agent_session_id: id.to_owned(),
+                agent_run_id: "1".to_owned(),
+                activity: Activity::Idle,
+                reason: None,
+                turn_id: None,
+                pending_tools: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+            })
+        };
+        info.agent = agent(Provider::Codex, "of-another-agent");
+        assert_eq!(resume_id(&info), Err("尚未取得"));
+        info.agent = agent(Provider::Claude, "abc-123");
+        assert_eq!(resume_id(&info), Ok("abc-123".to_owned()));
+    }
+
+    #[test]
+    fn a_session_menu_closes_with_the_instance_it_was_opened_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(&tmp.path().join("tarmac-app/m0"), "/p".to_owned());
+        state.sessions = vec![sample_info()];
+        let menu = |kind| {
+            Some(crate::state::ProjectMenu {
+                kind,
+                host: LOCAL_HOST.to_owned(),
+                root: "/p".to_owned(),
+                x: 0.0,
+                y: 0.0,
+            })
+        };
+        let kind = crate::state::ProjectMenuKind::Session {
+            session_id: state.sessions[0].session_id.clone(),
+            instance_id: state.sessions[0].instance_id.clone(),
+        };
+        state.project_menu = menu(kind.clone());
+        state.drop_stale_menu();
+        assert!(state.menu_session().is_some());
+
+        state.sessions[0].instance_id = "replaced".to_owned();
+        state.drop_stale_menu();
+        assert!(state.project_menu.is_none());
+
+        state.sessions = vec![sample_info()];
+        state.sessions[0].alive = false;
+        state.project_menu = menu(kind);
+        state.drop_stale_menu();
+        assert!(state.project_menu.is_none());
+
+        state.project_menu = menu(crate::state::ProjectMenuKind::Files);
+        state.drop_stale_menu();
+        assert!(state.project_menu.is_some(), "project menus stay");
     }
 
     #[test]

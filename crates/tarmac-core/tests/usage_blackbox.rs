@@ -693,3 +693,141 @@ async fn unreadable_store_is_reported_and_does_not_prevent_sessions() {
     assert_eq!(fs::read(preserved).unwrap(), b"previous file");
     td.stop().await;
 }
+
+/// Turns a stopped daemon's database back into what a version 1 daemon would have written.
+fn downgrade_to_version_1(data_dir: &Path) {
+    let db = Connection::open(data_dir.join(FILE_NAME)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE records DROP COLUMN cache_write_1h_tokens;
+         ALTER TABLE records DROP COLUMN fast;
+         ALTER TABLE records DROP COLUMN model;
+         ALTER TABLE progress DROP COLUMN details_pending;
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+}
+
+fn without_details(mut rows: Vec<StoredUsage>) -> Vec<StoredUsage> {
+    for row in &mut rows {
+        row.details = Default::default();
+    }
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upgrading_an_old_database_recovers_models_from_the_logs_that_remain() {
+    let td = TestDaemon::start().await;
+    let (client, _) = td.connect().await;
+    let home = td._dir.path().join("home");
+    let kimi = home.join(".kimi-code");
+    let wire = |id: &str| kimi.join(format!("sessions/workspace/{id}/agents/main/wire.jsonl"));
+    for (id, input) in [("kept", 1000), ("cleaned", 2000)] {
+        fs::create_dir_all(wire(id).parent().unwrap()).unwrap();
+        let row = json!({
+            "type":"usage.record", "model":"kimi-code/k3.1-pro", "time":1_794_704_400_000_i64,
+            "usage":{"inputOther":input, "output":100}
+        });
+        fs::write(wire(id), format!("{row}\n")).unwrap();
+        let session = fake_agent(
+            &client,
+            &td.work_dir,
+            Provider::Kimi,
+            "KIMI_CODE_HOME",
+            &kimi,
+        )
+        .await;
+        hook(
+            &client,
+            &session,
+            &format!("start-{id}"),
+            Provider::Kimi,
+            "SessionStart",
+            json!({"session_id":id}),
+        )
+        .await;
+    }
+    wait_for_count(&td.daemon, 2).await;
+    td.stop().await;
+    let collected = rows(&td.daemon, UsageFilter::default()).unwrap();
+    assert!(collected.iter().all(|row| {
+        row.time == RecordTime::Event(1_794_704_400_000)
+            && row.details.model.as_deref() == Some("kimi-code/k3.1-pro")
+    }));
+    downgrade_to_version_1(&td.data_dir);
+    fs::remove_file(wire("cleaned")).unwrap();
+    let progress = |db: &Connection| -> Vec<(String, i64)> {
+        let mut statement = db
+            .prepare("SELECT checkpoint, pending FROM progress ORDER BY conversation_id")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let before = progress(&Connection::open(td.data_dir.join(FILE_NAME)).unwrap());
+
+    let upgraded = Daemon::new(
+        &td.data_dir,
+        DaemonOptions {
+            home_dir: Some(home),
+            ..DaemonOptions::default()
+        },
+    )
+    .unwrap();
+    upgraded.start().await.unwrap();
+    let unread = || {
+        Connection::open(td.data_dir.join(FILE_NAME))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM progress WHERE details_pending = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(-1)
+    };
+    wait_until(WAIT, || async {
+        upgraded.usage_stats().status().state == CollectionState::Ready && unread() == 0
+    })
+    .await;
+    let now = rows(&upgraded, UsageFilter::default()).unwrap();
+    assert_eq!(
+        without_details(now.clone()),
+        without_details(collected.clone())
+    );
+    for row in &now {
+        let expected = (row.counts.input == 1000).then_some("kimi-code/k3.1-pro");
+        assert_eq!(row.details.model.as_deref(), expected);
+    }
+    let summary = upgraded
+        .usage_stats()
+        .summary(
+            &[1_794_700_800_000, 1_794_787_200_000],
+            tarmac_proto::UsageProjectFilter::All,
+            None,
+        )
+        .unwrap();
+    // 1,000 x $2 + 100 x $10 per million; the cleaned log's usage stays unpriced.
+    assert_eq!(
+        summary.totals.cost,
+        Some(tarmac_proto::UsageCost {
+            micro_usd: 3000,
+            priced_tokens: 1100
+        })
+    );
+    assert_eq!(summary.totals.usage.total_tokens, 3200);
+    let models: Vec<_> = summary
+        .by_model
+        .unwrap()
+        .into_iter()
+        .map(|item| (item.model, item.totals.usage.total_tokens))
+        .collect();
+    assert_eq!(
+        models,
+        [(None, 2100), (Some("kimi-code/k3.1-pro".to_owned()), 1100)]
+    );
+    upgraded.stop().await;
+    let after = progress(&Connection::open(td.data_dir.join(FILE_NAME)).unwrap());
+    assert_eq!(after, before);
+    assert!(td.data_dir.join("usage.sqlite3.v1.bak").is_file());
+}

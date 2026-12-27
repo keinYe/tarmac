@@ -15,6 +15,7 @@ pub(crate) const CHART: &str = "icons/chart.svg";
 pub(crate) const BELL: &str = "icons/bell.svg";
 pub(crate) const BELL_OFF: &str = "icons/bell-off.svg";
 pub(crate) const INSPECTOR: &str = "icons/inspector.svg";
+pub(crate) const SIDEBAR: &str = "icons/sidebar.svg";
 pub(crate) const SUN: &str = "icons/sun.svg";
 pub(crate) const MOON: &str = "icons/moon.svg";
 pub(crate) const WIN_MIN: &str = "icons/win-min.svg";
@@ -43,6 +44,7 @@ const ICONS: &[(&str, &[u8])] = &[
         INSPECTOR,
         include_bytes!("../../assets/icons/inspector.svg"),
     ),
+    (SIDEBAR, include_bytes!("../../assets/icons/sidebar.svg")),
     (SUN, include_bytes!("../../assets/icons/sun.svg")),
     (MOON, include_bytes!("../../assets/icons/moon.svg")),
     (WIN_MIN, include_bytes!("../../assets/icons/win-min.svg")),

@@ -13,19 +13,161 @@ pub enum LineKind {
     Gap,
 }
 
-/// A parsed Git diff with its counts; `hunks` are the indexes of the hunk headers.
+/// How a diff is laid out (section 15.11); persisted as `diffLayout` in `ui-state.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    Split,
+}
+
+/// Narrowest diff area that shows two columns side by side.
+pub const SPLIT_MIN_WIDTH: f32 = 800.0;
+
+impl DiffLayout {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "unified" => Some(Self::Unified),
+            "split" => Some(Self::Split),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unified => "unified",
+            Self::Split => "split",
+        }
+    }
+
+    /// The layout shown in an area `width` px wide; the stored preference stays as it is.
+    pub fn fitted(self, width: f32) -> Self {
+        if width < SPLIT_MIN_WIDTH {
+            Self::Unified
+        } else {
+            self
+        }
+    }
+}
+
+/// A diff ready to be shown; `hunks` are the indexes of the hunk headers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedDiff {
     pub lines: Vec<DiffLine>,
     pub hunks: Vec<usize>,
     pub added: usize,
     pub removed: usize,
+    /// The rows of the side-by-side layout.
+    pub split: Vec<SplitRow>,
+    /// Index of the line that needs the most columns.
+    pub widest: usize,
+}
+
+impl ParsedDiff {
+    pub fn from_lines(lines: Vec<DiffLine>) -> Self {
+        let count = |kind| lines.iter().filter(|l| l.kind == kind).count();
+        let hunks = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind == LineKind::Gap)
+            .map(|(index, _)| index)
+            .collect();
+        let widest = lines
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, l)| columns(&l.text))
+            .map_or(0, |(index, _)| index);
+        Self {
+            hunks,
+            added: count(LineKind::Added),
+            removed: count(LineKind::Removed),
+            split: split_rows(&lines),
+            widest,
+            lines,
+        }
+    }
+
+    /// The largest line number shown.
+    pub fn last_number(&self) -> usize {
+        let last =
+            |number: fn(&DiffLine) -> Option<usize>| self.lines.iter().rev().find_map(number);
+        last(|l| l.old).max(last(|l| l.new)).unwrap_or(0)
+    }
+}
+
+/// One row of the side-by-side layout: indexes into the diff's lines, `None` where a side has
+/// nothing to show. Unchanged lines and hunk headers are on both sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitRow {
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+}
+
+/// Pairs each run of removed lines with the run of added lines right after it, in order; the
+/// longer run leaves blanks on the other side.
+pub fn split_rows(lines: &[DiffLine]) -> Vec<SplitRow> {
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    while at < lines.len() {
+        let run = |from: usize, kind: LineKind| {
+            let rest = lines[from..].iter();
+            rest.take_while(|l| l.kind == kind).count()
+        };
+        let removed = run(at, LineKind::Removed);
+        let added = run(at + removed, LineKind::Added);
+        if removed + added == 0 {
+            rows.push(SplitRow {
+                old: Some(at),
+                new: Some(at),
+            });
+            at += 1;
+            continue;
+        }
+        rows.extend((0..removed.max(added)).map(|i| SplitRow {
+            old: (i < removed).then_some(at + i),
+            new: (i < added).then_some(at + removed + i),
+        }));
+        at += removed + added;
+    }
+    rows
+}
+
+/// Columns a tab advances to a multiple of.
+const TAB_COLUMNS: usize = 4;
+
+/// Columns `text` takes in a monospaced font, counting every non-ASCII character as two. Only
+/// used to pick the widest line, which is then measured.
+fn columns(text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
+    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// `text` with its tabs as spaces, so that a line is as wide as its characters.
+fn expand_tabs(text: &str) -> String {
+    if !text.contains('\t') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8 * TAB_COLUMNS);
+    let mut column = 0;
+    for c in text.chars() {
+        if c == '\t' {
+            let spaces = TAB_COLUMNS - column % TAB_COLUMNS;
+            out.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            out.push(c);
+            column += if c.is_ascii() { 1 } else { 2 };
+        }
+    }
+    out
 }
 
 /// Parses a unified diff (one file). Lines before the first `@@` (file headers) are skipped,
 /// as are `\ No newline at end of file` markers.
 pub fn parse_unified(text: &str) -> ParsedDiff {
-    let mut parsed = ParsedDiff::default();
+    let mut lines = Vec::new();
     let (mut old, mut new) = (0usize, 0usize);
     let mut in_hunk = false;
     for raw in text.split('\n') {
@@ -46,12 +188,11 @@ pub fn parse_unified(text: &str) -> ParsedDiff {
             old = o;
             new = n;
             in_hunk = true;
-            parsed.hunks.push(parsed.lines.len());
-            parsed.lines.push(DiffLine {
+            lines.push(DiffLine {
                 kind: LineKind::Gap,
                 old: None,
                 new: None,
-                text: rest.trim().to_owned(),
+                text: expand_tabs(rest.trim()),
             });
             continue;
         }
@@ -67,12 +208,10 @@ pub fn parse_unified(text: &str) -> ParsedDiff {
         };
         let (old_no, new_no) = match kind {
             LineKind::Added => {
-                parsed.added += 1;
                 new += 1;
                 (None, Some(new - 1))
             }
             LineKind::Removed => {
-                parsed.removed += 1;
                 old += 1;
                 (Some(old - 1), None)
             }
@@ -82,14 +221,14 @@ pub fn parse_unified(text: &str) -> ParsedDiff {
                 (Some(old - 1), Some(new - 1))
             }
         };
-        parsed.lines.push(DiffLine {
+        lines.push(DiffLine {
             kind,
             old: old_no,
             new: new_no,
-            text: body.to_owned(),
+            text: expand_tabs(body),
         });
     }
-    parsed
+    ParsedDiff::from_lines(lines)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +260,7 @@ pub fn unified(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
                     ChangeTag::Insert => LineKind::Added,
                     ChangeTag::Delete => LineKind::Removed,
                 };
-                let text = change.value().trim_end_matches(['\n', '\r']).to_owned();
+                let text = expand_tabs(change.value().trim_end_matches(['\n', '\r']));
                 lines.push(DiffLine {
                     kind,
                     old: change.old_index().map(|i| i + 1),
@@ -194,6 +333,97 @@ mod tests {
         assert_eq!((parsed.added, parsed.removed), (2, 0));
         assert_eq!(parsed.lines[1].new, Some(1));
         assert_eq!(parsed.lines[2].new, Some(2));
+    }
+
+    /// The rows of `diff` as (old text, new text), `None` for a blank side.
+    fn pairs(diff: &str) -> Vec<(Option<String>, Option<String>)> {
+        let parsed = parse_unified(diff);
+        let text = |index: Option<usize>| index.map(|i| parsed.lines[i].text.clone());
+        let rows = parsed.split.iter();
+        rows.map(|row| (text(row.old), text(row.new))).collect()
+    }
+
+    #[test]
+    fn removed_and_added_runs_pair_in_order_and_leave_blanks() {
+        let some = |s: &str| Some(s.to_owned());
+        // Two removed against three added, then three against one, around shared context.
+        assert_eq!(
+            pairs("@@ -1,8 +1,7 @@ fn a\n one\n-a\n-b\n+A\n+B\n+C\n two\n-x\n-y\n-z\n+X\n three\n"),
+            [
+                (some("fn a"), some("fn a")),
+                (some("one"), some("one")),
+                (some("a"), some("A")),
+                (some("b"), some("B")),
+                (None, some("C")),
+                (some("two"), some("two")),
+                (some("x"), some("X")),
+                (some("y"), None),
+                (some("z"), None),
+                (some("three"), some("three")),
+            ]
+        );
+        // Only added, only removed; the marker of a missing final newline does not split a run.
+        assert_eq!(
+            pairs("@@ -0,0 +1,2 @@\n+a\n+b\n"),
+            [(some(""), some("")), (None, some("a")), (None, some("b"))]
+        );
+        assert_eq!(
+            pairs("@@ -1,2 +0,0 @@\n-a\n-b\n"),
+            [(some(""), some("")), (some("a"), None), (some("b"), None)]
+        );
+        assert_eq!(
+            pairs("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n"),
+            [(some(""), some("")), (some("a"), some("b"))]
+        );
+        // A change at the end of one hunk does not pair with one at the start of the next.
+        assert_eq!(
+            pairs("@@ -1 +0,0 @@\n-a\n@@ -9,0 +9 @@\n+b\n"),
+            [
+                (some(""), some("")),
+                (some("a"), None),
+                (some(""), some("")),
+                (None, some("b"))
+            ]
+        );
+        assert!(pairs("").is_empty());
+        assert!(pairs("diff --git a/e b/e\nnew file mode 100644\n").is_empty());
+    }
+
+    #[test]
+    fn every_line_is_on_its_side_exactly_once_and_in_order() {
+        let old: String = (0..200).map(|i| format!("{}\n", i % 7)).collect();
+        let new: String = (0..220).map(|i| format!("{}\n", i % 5)).collect();
+        let lines = unified(&old, &new, 3);
+        let rows = split_rows(&lines);
+        let side = |hidden: LineKind| -> Vec<usize> {
+            let shown = lines.iter().enumerate().filter(|(_, l)| l.kind != hidden);
+            shown.map(|(index, _)| index).collect()
+        };
+        let old_side: Vec<usize> = rows.iter().filter_map(|r| r.old).collect();
+        let new_side: Vec<usize> = rows.iter().filter_map(|r| r.new).collect();
+        assert_eq!(old_side, side(LineKind::Added));
+        assert_eq!(new_side, side(LineKind::Removed));
+        assert!(rows.iter().all(|r| r.old.is_some() || r.new.is_some()));
+    }
+
+    #[test]
+    fn a_narrow_area_falls_back_to_the_unified_layout() {
+        assert_eq!(DiffLayout::Split.fitted(799.9), DiffLayout::Unified);
+        assert_eq!(DiffLayout::Split.fitted(800.0), DiffLayout::Split);
+        assert_eq!(DiffLayout::Unified.fitted(2000.0), DiffLayout::Unified);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            assert_eq!(DiffLayout::parse(layout.as_str()), Some(layout));
+        }
+        assert_eq!(DiffLayout::parse("columns"), None);
+    }
+
+    #[test]
+    fn tabs_are_shown_as_spaces_and_the_widest_line_is_known() {
+        let parsed = parse_unified("@@ -8,3 +98,3 @@\n \tx\n-ab\ty\n+一二\tz\n");
+        let texts: Vec<&str> = parsed.lines[1..].iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["    x", "ab  y", "一二    z"]);
+        assert_eq!(parsed.widest, 3);
+        assert_eq!(parsed.last_number(), 99);
     }
 
     #[test]

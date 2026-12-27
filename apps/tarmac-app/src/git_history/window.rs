@@ -26,6 +26,7 @@ pub struct GitHistoryWindowView {
     key: ProjectKey,
     focus: FocusHandle,
     titlebar_drag_origin: Option<gpui::Point<gpui::Pixels>>,
+    panes: view::GitPanes,
 }
 
 struct GitTitlebarMeta {
@@ -44,6 +45,7 @@ impl GitHistoryWindowView {
             key,
             focus: cx.focus_handle(),
             titlebar_drag_origin: None,
+            panes: view::GitPanes::new(),
         }
     }
 
@@ -473,6 +475,7 @@ impl Focusable for GitHistoryWindowView {
 impl Render for GitHistoryWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key.clone();
+        let panes = &mut self.panes;
         let (palette, meta, body, toast) = self.app.update(cx, |app_view, app_cx| {
             let palette = app_view.state.palette();
             let is_local = key.host == LOCAL_HOST;
@@ -520,9 +523,13 @@ impl Render for GitHistoryWindowView {
                 &key,
                 &app_view.state,
                 hist,
-                &host_label,
-                branch.as_deref(),
-                utc_offset,
+                view::GitPlace {
+                    host_label: &host_label,
+                    branch: branch.as_deref(),
+                    utc_offset,
+                },
+                panes,
+                window,
                 app_cx,
             );
             let toast = app_view

@@ -15,7 +15,7 @@ use gpui_component::input::Editor;
 use gpui_component::text::TextView;
 use tarmac_proto::{FS_EDIT_MAX_BYTES, GitFileStatus};
 
-use super::diff::{self, LineKind};
+use super::diff::{self, DiffLayout, DiffLine, ParsedDiff};
 use super::ui::{FileOp, FilesUi, ImageZoom};
 use super::{
     Asset, DiffState, DiskCopy, FileBrowser, ProjectKey, ProjectView, SideView, Tab, TabContent,
@@ -25,15 +25,17 @@ use crate::app::TarmacAppView;
 use crate::sidebar::icons;
 use crate::state::AppState;
 use crate::theme::{self, ThemePalette, with_alpha};
+use crate::widgets::diff::{DiffArea, DiffFile, layout_switch};
 
 const EXPLORER_WIDTH: f32 = 248.0;
+const COLLAPSED_WIDTH: f32 = 36.0;
 const ROW_HEIGHT: f32 = 26.0;
 
 pub fn render_for(
     key: &ProjectKey,
     state: &AppState,
     ui: &FilesUi,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let palette = state.palette();
@@ -51,7 +53,16 @@ pub fn render_for(
         .min_h_0()
         .min_w_0()
         .child(render_explorer(project, browser, ui, &palette, cx))
-        .child(render_main(project, browser, ui, &targets, &palette, cx));
+        .child(render_main(
+            project,
+            browser,
+            ui,
+            &targets,
+            state.diff_layout,
+            &palette,
+            window,
+            cx,
+        ));
     let status = render_status(project, ui, &palette, cx);
     let close_key = project.key.clone();
     let notice = ui
@@ -148,7 +159,7 @@ fn render_explorer(
     if project.tree_collapsed {
         let key = project.key.clone();
         return div()
-            .w(px(36.0))
+            .w(px(COLLAPSED_WIDTH))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -1022,12 +1033,15 @@ fn tree_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_main(
     project: &ProjectView,
     browser: &FileBrowser,
     ui: &FilesUi,
     targets: &[super::ops::Target],
+    layout: DiffLayout,
     palette: &ThemePalette,
+    window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let tabs_scroll = ui.tabs_scroll_for(&project.key);
@@ -1193,7 +1207,9 @@ fn render_main(
     }
     if tab.mode == TabMode::Diff {
         return column
-            .child(git_diff_view(project, tab, browser, ui, palette, cx))
+            .child(git_diff_view(
+                project, tab, browser, ui, layout, palette, window, cx,
+            ))
             .into_any_element();
     }
     if diff_shown {
@@ -1202,7 +1218,10 @@ fn render_main(
             .disk_copies
             .get(&(project.key.clone(), tab.path.clone()))
         {
-            Some(DiskCopy::Ready(disk)) => diff_view(disk, &mine, palette),
+            Some(DiskCopy::Ready(disk)) => {
+                let lines = diff::unified(disk, &mine, 3);
+                conflict_diff_view(project, tab, lines, ui, palette, window, cx)
+            }
             Some(DiskCopy::Failed(error)) => center_note("无法读取磁盘上的版本", error, palette),
             _ => center_note("正在读取磁盘上的版本…", "", palette),
         };
@@ -1791,9 +1810,26 @@ fn markdown_view(
     )
 }
 
-/// Read-only unified diff: removed lines red, added green; only visible lines are laid out.
-fn diff_view(disk: &str, mine: &str, palette: &ThemePalette) -> AnyElement {
-    let lines = Rc::new(diff::unified(disk, mine, 3));
+/// The width left for the active tab beside the explorer.
+fn content_width(project: &ProjectView, window: &Window) -> f32 {
+    let explorer = if project.tree_collapsed {
+        COLLAPSED_WIDTH
+    } else {
+        EXPLORER_WIDTH
+    };
+    window.viewport_size().width.as_f32() - explorer
+}
+
+/// The disk version of a conflicting file against the editor; always in one column.
+fn conflict_diff_view(
+    project: &ProjectView,
+    tab: &Tab,
+    lines: Vec<DiffLine>,
+    ui: &FilesUi,
+    palette: &ThemePalette,
+    window: &mut Window,
+    cx: &mut Context<TarmacAppView>,
+) -> AnyElement {
     if lines.is_empty() {
         return center_note("没有差异", "磁盘上的内容与编辑器中的相同。", palette);
     }
@@ -1814,80 +1850,39 @@ fn diff_view(disk: &str, mine: &str, palette: &ThemePalette) -> AnyElement {
                 .text_color(palette.sys_green)
                 .child("+ 编辑器中的版本"),
         );
+    let area = DiffArea {
+        id: format!("conflict:{}", tab.path),
+        files: vec![DiffFile {
+            diff: Arc::new(ParsedDiff::from_lines(lines)),
+            note: None,
+        }],
+        head: None,
+        layout: DiffLayout::Unified,
+        width: content_width(project, window),
+    };
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .child(header)
-        .child(diff_list("conflict-diff", lines, None, palette))
+        .child(
+            ui.diff_pane_for(&project.key)
+                .render(area, palette, window, cx),
+        )
         .into_any_element()
 }
 
-/// The rows of a diff; Git hunk headers show their section text.
-fn diff_list(
-    id: &'static str,
-    lines: Rc<Vec<diff::DiffLine>>,
-    scroll: Option<&gpui::UniformListScrollHandle>,
-    palette: &ThemePalette,
-) -> impl IntoElement {
-    let pal = *palette;
-    let list = uniform_list(id, lines.len(), move |range: Range<usize>, _, _| {
-        range
-            .map(|index| {
-                let line = &lines[index];
-                let (mark, fg, bg) = match line.kind {
-                    LineKind::Added => ("+", pal.diff_add_fg, Some(pal.diff_add_bg)),
-                    LineKind::Removed => ("−", pal.diff_del_fg, Some(pal.diff_del_bg)),
-                    LineKind::Same => (" ", pal.text_primary, None),
-                    LineKind::Gap => ("⋯", pal.diff_hunk_fg, Some(pal.diff_hunk_bg)),
-                };
-                let number = |n: Option<usize>| {
-                    div()
-                        .w(px(44.0))
-                        .flex_shrink_0()
-                        .pr(px(8.0))
-                        .flex()
-                        .justify_end()
-                        .text_color(pal.text_tertiary)
-                        .child(n.map(|n| n.to_string()).unwrap_or_default())
-                };
-                div()
-                    .h(px(ROW_HEIGHT - 6.0))
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(12.5))
-                    .when_some(bg, |el, bg| el.bg(bg))
-                    .child(number(line.old))
-                    .child(number(line.new))
-                    .child(div().w(px(18.0)).flex_shrink_0().text_color(fg).child(mark))
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .text_color(fg)
-                            .child(SharedString::from(line.text.clone())),
-                    )
-            })
-            .collect::<Vec<_>>()
-    })
-    .flex_1()
-    .py(px(6.0));
-    match scroll {
-        Some(handle) => list.track_scroll(handle),
-        None => list,
-    }
-}
-
 /// The Git diff of a changed file against HEAD (section 15.3).
+#[allow(clippy::too_many_arguments)]
 fn git_diff_view(
     project: &ProjectView,
     tab: &Tab,
     browser: &FileBrowser,
     ui: &FilesUi,
+    layout: DiffLayout,
     palette: &ThemePalette,
+    window: &mut Window,
     cx: &mut Context<TarmacAppView>,
 ) -> AnyElement {
     let state = browser.diffs.get(&(project.key.clone(), tab.path.clone()));
@@ -1908,6 +1903,7 @@ fn git_diff_view(
     }
     let k1 = project.key.clone();
     let k2 = project.key.clone();
+    let width = content_width(project, window);
     let header = div()
         .flex()
         .flex_row()
@@ -1961,20 +1957,34 @@ fn git_diff_view(
                     this.files_diff_step(1, cx);
                 },
             )),
-        );
-    let scroll = ui.diff_scroll_for(&project.key);
+        )
+        .child(layout_switch(
+            "file-diff-layout",
+            layout,
+            width,
+            palette,
+            cx,
+        ));
+    let area = DiffArea {
+        id: format!("git:{}", tab.path),
+        files: vec![DiffFile {
+            diff,
+            note: truncated.then_some("差异较长，仅展示前一部分内容"),
+        }],
+        head: None,
+        layout: layout.fitted(width),
+        width,
+    };
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .child(header)
-        .child(diff_list(
-            "git-diff",
-            Rc::new(diff.lines.clone()),
-            Some(&scroll),
-            palette,
-        ))
+        .child(
+            ui.diff_pane_for(&project.key)
+                .render(area, palette, window, cx),
+        )
         .into_any_element()
 }
 

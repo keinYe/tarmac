@@ -441,6 +441,64 @@ fn tree_rows_follow_expansion_git_and_loading_state() {
 }
 
 #[test]
+fn sidebar_counts_read_closed_projects_and_reuse_the_status_of_open_ones() {
+    let mut browser = FileBrowser::default();
+    let (closed, open) = (local("/closed"), local("/open"));
+    let remote = ProjectKey::new("h1", "/srv");
+    let live = BTreeSet::from([closed.clone(), open.clone(), remote.clone()]);
+    browser.host_disconnected("h1");
+    browser.open_window(open.clone(), None);
+    let mut queued = browser.drain_outbox();
+    let status = |files: &[&str], branch: Option<&str>| {
+        let files: Vec<Value> = files
+            .iter()
+            .map(|path| json!({"path": path, "status": "M"}))
+            .collect();
+        Ok(json!({"available": true, "branch": branch, "files": files, "truncated": false}))
+    };
+
+    browser.tick_changes(live.clone(), Instant::now(), true);
+    queued.extend(browser.drain_outbox());
+    let asked: Vec<&str> = queued
+        .iter()
+        .filter_map(|out| match &out.request {
+            Request::GitStatus { root } => Some(root.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, ["/open", "/closed"], "one each, none offline");
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::GitStatus { root } if root == "/open"),
+        status(&["a", "b"], Some("main")),
+    );
+    answer(
+        &mut browser,
+        &mut queued,
+        |r| matches!(r, Request::GitStatus { root } if root == "/closed"),
+        status(&["a"], None),
+    );
+    assert_eq!(browser.changes.count(&open).unwrap().files, 2);
+    assert_eq!(browser.changes.count(&closed).unwrap().files, 1);
+    assert_eq!(
+        std::mem::take(&mut browser.branches),
+        [(open, Some("main".to_owned())), (closed.clone(), None)]
+    );
+    assert!(browser.notices.is_empty());
+
+    // The reconnected host is read; losing it again drops the request and shows no message.
+    browser.host_connected("h1");
+    browser.tick_changes(live, Instant::now(), true);
+    let out = browser.drain_outbox();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].host, "h1");
+    browser.host_disconnected("h1");
+    assert_eq!(browser.changes.count(&remote), None);
+    assert!(browser.notices.is_empty() && browser.branches.is_empty());
+}
+
+#[test]
 fn git_status_of_the_showing_project_refreshes_periodically_one_at_a_time() {
     let mut browser = FileBrowser::default();
     let key = local("/p");

@@ -16,8 +16,8 @@ use crate::{
     Agent, AgentEnv, Identity, Payload, SessionMetadata, UsageContext, config::HookConfig, hook,
 };
 
-pub(crate) use record::transcript_usage;
 pub use record::{AccountQuota, AgentsCommand, ClaudeCli, Transcript, account_of, discover};
+pub(crate) use record::{transcript_usage, usage_details};
 pub use settings::{ClaudeHooks, EVENTS};
 
 #[derive(Debug, Clone, Copy, Default)]

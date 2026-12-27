@@ -13,7 +13,7 @@ pub mod history;
 
 /// Each poll reads at most this much, so a large first load catches up over later polls.
 pub const POLL_BYTES: u64 = 4 * 1024 * 1024;
-/// A record line longer than this fails the reader.
+/// A longer line is skipped: tool output, images or compacted history, never a token count.
 pub const LINE_BYTES: usize = 8 * 1024 * 1024;
 const CHUNK_BYTES: u64 = 256 * 1024;
 
@@ -23,8 +23,6 @@ pub enum UsageError {
     RelativePath,
     #[error("record is not a regular file")]
     NotRegularFile,
-    #[error("record line exceeds the read limit")]
-    LineTooLong,
     /// The record contradicts the session or holds an invalid count; the reader stays failed
     /// until the file is replaced.
     #[error("{0}")]
@@ -88,6 +86,8 @@ pub struct JsonlTail {
     identity: Option<(u64, u64)>,
     modified: Option<SystemTime>,
     pending: Vec<u8>,
+    /// Inside a line that already exceeded [`LINE_BYTES`].
+    skipping: bool,
     anchors: Option<Anchors>,
 }
 
@@ -128,6 +128,15 @@ impl Anchors {
     }
 }
 
+/// What [`JsonlTail::poll_positioned`] hands over, in file order.
+enum Piece<'a> {
+    /// A complete line without its newline.
+    Line { start: u64, bytes: &'a [u8] },
+    /// Part of a line longer than [`LINE_BYTES`], newline included. `end` is the offset after the
+    /// line once it is complete.
+    Skipped { bytes: &'a [u8], end: Option<u64> },
+}
+
 /// What one [`JsonlTail::poll`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Polled {
@@ -149,6 +158,7 @@ impl JsonlTail {
             identity: None,
             modified: None,
             pending: Vec::new(),
+            skipping: false,
             anchors: None,
         })
     }
@@ -162,7 +172,8 @@ impl JsonlTail {
     }
 
     /// Reads appended bytes (at most [`POLL_BYTES`]) and hands each complete line to `line`.
-    /// `restart` runs first when the file was replaced. A line longer than [`LINE_BYTES`] fails.
+    /// `restart` runs first when the file was replaced. Lines longer than [`LINE_BYTES`] are
+    /// skipped.
     pub fn poll(
         &mut self,
         mut restart: impl FnMut(),
@@ -174,14 +185,18 @@ impl JsonlTail {
                     restart();
                 }
             },
-            |_, bytes| line(bytes),
+            |piece| {
+                if let Piece::Line { bytes, .. } = piece {
+                    line(bytes);
+                }
+            },
         )
     }
 
     fn poll_positioned(
         &mut self,
         mut opened: impl FnMut(bool, u64),
-        mut line: impl FnMut(u64, &[u8]),
+        mut piece: impl FnMut(Piece),
     ) -> Result<Polled, UsageError> {
         let mut file = File::open(&self.file)?;
         let info = file.metadata()?;
@@ -202,6 +217,7 @@ impl JsonlTail {
         if restarted {
             self.offset = 0;
             self.pending.clear();
+            self.skipping = false;
             if let Some(anchors) = &mut self.anchors {
                 *anchors = Anchors::default();
             }
@@ -224,18 +240,36 @@ impl JsonlTail {
             if let Some(anchors) = &mut self.anchors {
                 anchors.append(&buffer[..read]);
             }
+            // What was already pending holds no newline.
+            let mut searched = self.pending.len();
             self.pending.extend_from_slice(&buffer[..read]);
             let mut start = 0;
-            while let Some(end) = self.pending[start..].iter().position(|&b| b == b'\n') {
-                if end > LINE_BYTES && self.anchors.is_some() {
-                    return Err(UsageError::LineTooLong);
-                }
-                line(line_start + start as u64, &self.pending[start..start + end]);
-                start += end + 1;
+            while let Some(at) = self.pending[searched..].iter().position(|&b| b == b'\n') {
+                let end = searched + at;
+                piece(
+                    if std::mem::take(&mut self.skipping) || end - start > LINE_BYTES {
+                        Piece::Skipped {
+                            bytes: &self.pending[start..=end],
+                            end: Some(line_start + end as u64 + 1),
+                        }
+                    } else {
+                        Piece::Line {
+                            start: line_start + start as u64,
+                            bytes: &self.pending[start..end],
+                        }
+                    },
+                );
+                start = end + 1;
+                searched = start;
             }
             self.pending.drain(..start);
-            if self.pending.len() > LINE_BYTES {
-                return Err(UsageError::LineTooLong);
+            if self.skipping || self.pending.len() > LINE_BYTES {
+                self.skipping = true;
+                piece(Piece::Skipped {
+                    bytes: &self.pending,
+                    end: None,
+                });
+                self.pending.clear();
             }
         }
         Ok(Polled {
